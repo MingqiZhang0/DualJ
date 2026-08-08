@@ -11,3 +11,6 @@ add_mlir_dialect_library(MLIRDualJ
   LINK_LIBS PUBLIC
   MLIRIR
 )
+
+add_subdirectory(Conversion)
+

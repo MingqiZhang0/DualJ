@@ -14,6 +14,9 @@
 #include "mlir/Support/FileUtilities.h"
 #include "mlir/Tools/mlir-opt/MlirOptMain.h"
 
+#include "mlir/Conversion/MemRefToLLVM/MemRefToLLVM.h"
+#include "mlir/Conversion/FuncToLLVM/ConvertFuncToLLVM.h"
+#include "DualJ/Conversion/DualJToLLVM.h"
 #include "DualJ/DualJDialect.h"
 #include "Standalone/StandaloneDialect.h"
 #include "Standalone/StandalonePasses.h"
@@ -24,6 +27,9 @@ int main(int argc, char **argv) {
   // TODO: Register standalone passes here.
 
   mlir::DialectRegistry registry;
+  mlir::registerConvertFuncToLLVMInterface(registry);
+  mlir::registerConvertMemRefToLLVMInterface(registry);
+  mlir::duj::registerConvertDualJToLLVMInterface(registry);
   registry.insert<mlir::duj::DualJDialect,
                   mlir::standalone::StandaloneDialect,
                   mlir::arith::ArithDialect,

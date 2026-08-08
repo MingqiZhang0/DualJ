@@ -5,6 +5,9 @@ set(LIBS
     MLIRRegisterAllPasses
     MLIRStandalone
     MLIRDualJ
+    MLIRDualJToLLVM
+    MLIRFuncToLLVM
+    MLIRMemRefToLLVM
   )
 add_llvm_executable(standalone-opt standalone-opt.cpp)
 
