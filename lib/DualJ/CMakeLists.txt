@@ -1,0 +1,13 @@
+add_mlir_dialect_library(MLIRDualJ
+  DualJDialect.cpp
+  DualJOps.cpp
+
+  ADDITIONAL_HEADER_DIRS
+  ${PROJECT_SOURCE_DIR}/include/DualJ
+
+  DEPENDS
+  MLIRDualJOpsIncGen
+
+  LINK_LIBS PUBLIC
+  MLIRIR
+)

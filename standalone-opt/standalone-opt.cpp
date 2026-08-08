@@ -14,6 +14,7 @@
 #include "mlir/Support/FileUtilities.h"
 #include "mlir/Tools/mlir-opt/MlirOptMain.h"
 
+#include "DualJ/DualJDialect.h"
 #include "Standalone/StandaloneDialect.h"
 #include "Standalone/StandalonePasses.h"
 
@@ -23,8 +24,10 @@ int main(int argc, char **argv) {
   // TODO: Register standalone passes here.
 
   mlir::DialectRegistry registry;
-  registry.insert<mlir::standalone::StandaloneDialect,
-                  mlir::arith::ArithDialect, mlir::func::FuncDialect>();
+  registry.insert<mlir::duj::DualJDialect,
+                  mlir::standalone::StandaloneDialect,
+                  mlir::arith::ArithDialect,
+                  mlir::func::FuncDialect>();
   // Add the following to include *all* MLIR Core dialects, or selectively
   // include what you need like above. You only need to register dialects that
   // will be *parsed* by the tool, not the one generated

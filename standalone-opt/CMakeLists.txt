@@ -4,6 +4,7 @@ set(LIBS
     MLIRRegisterAllDialects
     MLIRRegisterAllPasses
     MLIRStandalone
+    MLIRDualJ
   )
 add_llvm_executable(standalone-opt standalone-opt.cpp)
 
