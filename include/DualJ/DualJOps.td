@@ -1,7 +1,7 @@
 #ifndef DUALJ_OPS
 #define DUALJ_OPS
 
-include "DualJ/DualJDialect.td"
+include "DualJ/DualJTypes.td"
 include "mlir/IR/CommonTypeConstraints.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
 

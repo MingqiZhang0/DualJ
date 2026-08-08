@@ -15,6 +15,12 @@ def DualJ_Dialect : Dialect {
   }];
 
   let cppNamespace = "::mlir::duj";
+
+  let useDefaultTypePrinterParser = 1;
+
+  let extraClassDeclaration = [{
+    void registerTypes();
+  }];
 }
 
 class DualJ_Op<string mnemonic, list<Trait> traits = []>

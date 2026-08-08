@@ -1,5 +1,6 @@
 #include "DualJ/DualJDialect.h"
 #include "DualJ/DualJOps.h"
+#include "DualJ/DualJTypes.h"
 
 using namespace mlir;
 using namespace mlir::duj;
@@ -11,4 +12,6 @@ void DualJDialect::initialize() {
 #define GET_OP_LIST
 #include "DualJ/DualJOps.cpp.inc"
       >();
+
+  registerTypes();
 }
