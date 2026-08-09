@@ -6,6 +6,7 @@ add_mlir_library(DualJMLIRDataflowAdapter
 
   LINK_LIBS PUBLIC
     DualJSemantics
+    MLIRDualJ
     MLIRAnalysis
     MLIRIR
 )

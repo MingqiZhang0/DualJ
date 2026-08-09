@@ -4,8 +4,17 @@
 #include "DualJ/Semantics/DataflowState.h"
 
 #include "mlir/Analysis/DataFlow/DenseAnalysis.h"
+#include "mlir/IR/Value.h"
+
+#include <optional>
+#include <vector>
 
 namespace dualj::semantics::mlir_adapter {
+
+struct BindingHandleMapping {
+  mlir::Value handle;
+  BindingId binding;
+};
 
 class EnvironmentLattice final
     : public mlir::dataflow::AbstractDenseLattice {
@@ -56,7 +65,9 @@ class InitIdentityDenseAnalysis final
 public:
   InitIdentityDenseAnalysis(
       mlir::DataFlowSolver& solver,
-      DataflowEnvironment entryEnvironment);
+      DataflowEnvironment entryEnvironment,
+      std::vector<BindingHandleMapping>
+          bindingMappings = {});
 
   mlir::LogicalResult visitOperation(
       mlir::Operation* op,
@@ -67,7 +78,11 @@ public:
       EnvironmentLattice* lattice) override;
 
 private:
+  [[nodiscard]] std::optional<BindingId>
+  lookupBindingId(mlir::Value handle) const;
+
   DataflowEnvironment entryEnvironment;
+  std::vector<BindingHandleMapping> bindingMappings;
 };
 
 } // namespace dualj::semantics::mlir_adapter

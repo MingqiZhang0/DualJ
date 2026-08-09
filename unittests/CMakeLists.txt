@@ -27,6 +27,7 @@ add_executable(DualJMLIRDataflowAdapterTests EXCLUDE_FROM_ALL
 target_link_libraries(DualJMLIRDataflowAdapterTests
   PRIVATE
     DualJMLIRDataflowAdapter
+    MLIRDualJ
     MLIRAnalysis
     MLIRArithDialect
     MLIRIR
