@@ -1,6 +1,7 @@
 add_executable(DualJSemanticsTests EXCLUDE_FROM_ALL
   DualJ/Semantics/SemanticTypesTest.cpp
   DualJ/Semantics/DataflowStateTest.cpp
+  DualJ/Semantics/DataflowTransferTest.cpp
 )
 
 target_link_libraries(DualJSemanticsTests
