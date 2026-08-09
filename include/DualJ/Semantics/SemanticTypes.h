@@ -23,6 +23,7 @@ enum class AssignmentMode : std::uint8_t {
 enum class InitState : std::uint8_t {
   Uninitialized,
   Initialized,
+  MaybeInitialized,
 };
 
 [[nodiscard]] constexpr AssignmentMode

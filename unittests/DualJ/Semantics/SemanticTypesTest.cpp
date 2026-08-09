@@ -1514,6 +1514,18 @@ constexpr auto rejectedCopySameBinding =
 static_assert(
     !rejectedCopySameBinding.has_value());
 
+
+constexpr BindingFact invalidStraightLineMaybeInitialized{
+    BindingId{1199},
+    MvmTypeKind::Float64,
+    InitState::MaybeInitialized,
+    IdentityState::exact(ValueInstanceId{7999}),
+};
+
+static_assert(
+    !isStraightLineBindingFactWellFormed(
+        invalidStraightLineMaybeInitialized));
+
 int main() {
   if (BindingId{4} != BindingId{4})
     return 1;

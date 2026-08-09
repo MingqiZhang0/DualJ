@@ -71,6 +71,9 @@ isStraightLineBindingFactWellFormed(const BindingFact& fact) {
   case InitState::Initialized:
     return fact.identity.kind() == IdentityState::Kind::Exact &&
            fact.identity.exactValue().has_value();
+
+  case InitState::MaybeInitialized:
+    return false;
   }
 
   return false;
