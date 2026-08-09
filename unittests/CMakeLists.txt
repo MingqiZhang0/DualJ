@@ -2,6 +2,8 @@ add_executable(DualJSemanticsTests EXCLUDE_FROM_ALL
   DualJ/Semantics/SemanticTypesTest.cpp
   DualJ/Semantics/DataflowStateTest.cpp
   DualJ/Semantics/DataflowTransferTest.cpp
+  DualJ/Semantics/PublicContractTest.cpp
+  DualJ/Semantics/PublicContractOriginTest.cpp
 )
 
 target_link_libraries(DualJSemanticsTests
@@ -14,9 +16,26 @@ target_compile_features(DualJSemanticsTests
     cxx_std_20
 )
 
+add_executable(DualJSemanticsRuntimeTests EXCLUDE_FROM_ALL
+  DualJ/Semantics/PublicContractExplainTest.cpp
+)
+
+target_link_libraries(DualJSemanticsRuntimeTests
+  PRIVATE
+    DualJSemantics
+)
+
+target_compile_features(DualJSemanticsRuntimeTests
+  PRIVATE
+    cxx_std_20
+)
+
 add_custom_target(check-dualj-semantics
   COMMAND $<TARGET_FILE:DualJSemanticsTests>
-  DEPENDS DualJSemanticsTests
+  COMMAND $<TARGET_FILE:DualJSemanticsRuntimeTests>
+  DEPENDS
+    DualJSemanticsTests
+    DualJSemanticsRuntimeTests
   USES_TERMINAL
 )
 

@@ -1,5 +1,6 @@
 add_library(DualJSemantics STATIC
   SemanticTypes.cpp
+  PublicContractExplain.cpp
 )
 
 target_include_directories(DualJSemantics
