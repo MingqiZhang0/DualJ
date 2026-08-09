@@ -73,4 +73,58 @@ def DualJ_GuardDistinctBackingStorageOp
   let hasVerifier = 1;
 }
 
+
+def DualJ_BindingDeclareOp
+    : DualJ_Op<"binding.declare"> {
+
+  let summary = "Declares one compiler-internal DualJ binding handle";
+
+  let description = [{
+    Creates the IR identity of one source-language binding.
+
+    This operation is intentionally not Pure: separate declarations denote
+    separate bindings and must not be merged by common-subexpression
+    elimination.
+
+    The result is a binding handle, not the current runtime value.
+  }];
+
+  let results = (outs
+    DualJ_BindingType:$binding
+  );
+
+  let assemblyFormat = [{
+    attr-dict `:` type($binding)
+  }];
+
+  let hasVerifier = 1;
+}
+
+def DualJ_BindingAssignOp
+    : DualJ_Op<"binding.assign", [SameTypeOperands]> {
+
+  let summary = "Records one DualJ assignment between binding handles";
+
+  let description = [{
+    Represents the semantic event `destination = source`.
+
+    The operation does not choose Copy versus Move. Assignment mode is
+    determined exclusively by the authoritative semantic type rules.
+
+    ValueInstanceId generation and ownership/dataflow state remain in the
+    semantic analysis layer.
+  }];
+
+  let arguments = (ins
+    DualJ_BindingType:$source,
+    DualJ_BindingType:$destination
+  );
+
+  let assemblyFormat = [{
+    $source `,` $destination attr-dict `:` type($source)
+  }];
+
+  let hasVerifier = 1;
+}
+
 #endif // DUALJ_OPS

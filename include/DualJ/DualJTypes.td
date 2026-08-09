@@ -27,4 +27,24 @@ def DualJ_GuardCertType
   let assemblyFormat = "`<` $kind `>`";
 }
 
+
+def DualJ_BindingType
+    : DualJ_Type<"Binding", "binding"> {
+  let summary = "Compiler-internal source binding identity handle";
+
+  let description = [{
+    Identifies one source-language binding inside DualJ compiler IR.
+
+    This is not the runtime value stored in the binding and is not a
+    ValueInstanceId. Value-instance identity remains analysis-internal.
+
+    The parameter names the canonical DUJ-0003 MVM semantic type kind.
+  }];
+
+  let parameters =
+      (ins StringRefParameter<"MVM semantic type kind">:$kind);
+
+  let assemblyFormat = "`<` $kind `>`";
+}
+
 #endif // DUALJ_TYPES
