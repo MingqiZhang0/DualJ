@@ -1,0 +1,968 @@
+#ifndef DUALJ_SEMANTICS_SEMANTICSTATE_H
+#define DUALJ_SEMANTICS_SEMANTICSTATE_H
+
+#include "DualJ/Semantics/SemanticTypes.h"
+
+#include <array>
+#include <cstddef>
+#include <optional>
+#include <span>
+#include <variant>
+
+namespace dualj::semantics {
+
+enum class UninitializedCause : std::uint8_t {
+  NeverInitialized,
+  MovedFrom,
+};
+
+struct UninitializedDiagnosticFact {
+  BindingId binding;
+  UninitializedCause cause;
+
+  friend constexpr bool operator==(
+      const UninitializedDiagnosticFact&,
+      const UninitializedDiagnosticFact&) = default;
+};
+
+struct BindingFact {
+  BindingId binding;
+  MvmTypeKind type;
+  InitState init;
+  IdentityState identity;
+
+  friend constexpr bool operator==(const BindingFact&,
+                                   const BindingFact&) = default;
+};
+
+struct UninitializedBindingResult {
+  BindingFact binding;
+  UninitializedDiagnosticFact diagnostic;
+
+  friend constexpr bool operator==(
+      const UninitializedBindingResult&,
+      const UninitializedBindingResult&) = default;
+};
+
+[[nodiscard]] constexpr UninitializedBindingResult
+declareUninitializedBinding(
+    BindingId binding,
+    MvmTypeKind type) {
+  return UninitializedBindingResult{
+      BindingFact{
+          binding,
+          type,
+          InitState::Uninitialized,
+          IdentityState::none(),
+      },
+      UninitializedDiagnosticFact{
+          binding,
+          UninitializedCause::NeverInitialized,
+      },
+  };
+}
+
+[[nodiscard]] constexpr bool
+isStraightLineBindingFactWellFormed(const BindingFact& fact) {
+  switch (fact.init) {
+  case InitState::Uninitialized:
+    return fact.identity.kind() == IdentityState::Kind::None;
+
+  case InitState::Initialized:
+    return fact.identity.kind() == IdentityState::Kind::Exact &&
+           fact.identity.exactValue().has_value();
+  }
+
+  return false;
+}
+
+struct ValueRecord {
+  ValueInstanceId value;
+  MvmTypeKind type;
+  std::optional<StorageObjectId> storage;
+
+  friend constexpr bool operator==(const ValueRecord&,
+                                   const ValueRecord&) = default;
+};
+
+[[nodiscard]] constexpr bool
+isValueRegistryWellFormed(
+    std::span<const ValueRecord> valueRegistry) {
+  for (std::size_t i = 0; i < valueRegistry.size(); ++i) {
+    for (std::size_t j = i + 1; j < valueRegistry.size(); ++j) {
+      if (valueRegistry[i].value == valueRegistry[j].value)
+        return false;
+    }
+  }
+
+  return true;
+}
+
+[[nodiscard]] constexpr bool
+isFreshValueInstanceId(std::span<const ValueRecord> valueRegistry,
+                       ValueInstanceId candidate) {
+  for (const auto& record : valueRegistry) {
+    if (record.value == candidate)
+      return false;
+  }
+
+  return true;
+}
+
+struct CopyAssignmentResult {
+  BindingFact source;
+  BindingFact destination;
+  ValueRecord createdValue;
+
+  friend constexpr bool operator==(const CopyAssignmentResult&,
+                                   const CopyAssignmentResult&) = default;
+};
+
+[[nodiscard]] constexpr std::optional<CopyAssignmentResult>
+copyAssignIntoUninitialized(std::span<const ValueRecord> valueRegistry,
+                            const BindingFact& source,
+                            const BindingFact& destination,
+                            ValueInstanceId freshValue) {
+  if (!isValueRegistryWellFormed(valueRegistry))
+    return std::nullopt;
+
+  if (!isStraightLineBindingFactWellFormed(source) ||
+      !isStraightLineBindingFactWellFormed(destination))
+    return std::nullopt;
+
+  if (source.init != InitState::Initialized ||
+      destination.init != InitState::Uninitialized)
+    return std::nullopt;
+
+  if (source.binding == destination.binding)
+    return std::nullopt;
+
+  if (source.type != destination.type)
+    return std::nullopt;
+
+  if (assignmentModeForType(source.type) != AssignmentMode::Copy)
+    return std::nullopt;
+
+  const auto sourceValue = source.identity.exactValue();
+  if (!sourceValue.has_value())
+    return std::nullopt;
+
+  bool sourceRecordFound = false;
+  for (const auto& record : valueRegistry) {
+    if (record.value != *sourceValue)
+      continue;
+
+    if (record.type != source.type)
+      return std::nullopt;
+
+    sourceRecordFound = true;
+    break;
+  }
+
+  if (!sourceRecordFound)
+    return std::nullopt;
+
+  if (!isFreshValueInstanceId(valueRegistry, freshValue))
+    return std::nullopt;
+
+  return CopyAssignmentResult{
+      source,
+      BindingFact{
+          destination.binding,
+          destination.type,
+          InitState::Initialized,
+          IdentityState::exact(freshValue),
+      },
+      ValueRecord{
+          freshValue,
+          destination.type,
+          std::nullopt,
+      },
+  };
+}
+
+struct MoveBindingResult {
+  BindingFact source;
+  BindingFact destination;
+  ValueInstanceId movedValue;
+  UninitializedDiagnosticFact sourceDiagnostic;
+
+  friend constexpr bool operator==(const MoveBindingResult&,
+                                   const MoveBindingResult&) = default;
+};
+
+[[nodiscard]] constexpr std::optional<MoveBindingResult>
+moveBindingIdentityIntoUninitialized(
+    std::span<const ValueRecord> valueRegistry,
+    const BindingFact& source,
+    const BindingFact& destination) {
+  if (!isValueRegistryWellFormed(valueRegistry))
+    return std::nullopt;
+
+  if (!isStraightLineBindingFactWellFormed(source) ||
+      !isStraightLineBindingFactWellFormed(destination))
+    return std::nullopt;
+
+  if (source.init != InitState::Initialized ||
+      destination.init != InitState::Uninitialized)
+    return std::nullopt;
+
+  if (source.binding == destination.binding)
+    return std::nullopt;
+
+  if (source.type != destination.type)
+    return std::nullopt;
+
+  if (assignmentModeForType(source.type) != AssignmentMode::Move)
+    return std::nullopt;
+
+  const auto sourceValue = source.identity.exactValue();
+  if (!sourceValue.has_value())
+    return std::nullopt;
+
+  bool sourceRecordFound = false;
+  for (const auto& record : valueRegistry) {
+    if (record.value != *sourceValue)
+      continue;
+
+    if (record.type != source.type)
+      return std::nullopt;
+
+    sourceRecordFound = true;
+    break;
+  }
+
+  if (!sourceRecordFound)
+    return std::nullopt;
+
+  return MoveBindingResult{
+      BindingFact{
+          source.binding,
+          source.type,
+          InitState::Uninitialized,
+          IdentityState::none(),
+      },
+      BindingFact{
+          destination.binding,
+          destination.type,
+          InitState::Initialized,
+          IdentityState::exact(*sourceValue),
+      },
+      *sourceValue,
+      UninitializedDiagnosticFact{
+          source.binding,
+          UninitializedCause::MovedFrom,
+      },
+  };
+}
+
+using OwnerCarrier = std::variant<BindingId, StagingId>;
+
+struct CleanupObligation {
+  ValueInstanceId value;
+  CleanupScopeId scope;
+  OwnerCarrier carrier;
+  bool active;
+
+  friend constexpr bool operator==(const CleanupObligation&,
+                                   const CleanupObligation&) = default;
+};
+
+[[nodiscard]] constexpr bool
+isCleanupRegistryWellFormed(
+    std::span<const CleanupObligation> cleanupRegistry) {
+  for (std::size_t i = 0; i < cleanupRegistry.size(); ++i) {
+    for (std::size_t j = i + 1; j < cleanupRegistry.size(); ++j) {
+      if (cleanupRegistry[i].value == cleanupRegistry[j].value)
+        return false;
+    }
+  }
+
+  return true;
+}
+
+[[nodiscard]] constexpr std::optional<CleanupObligation>
+transferActiveCleanupCarrierForMove(
+    std::span<const CleanupObligation> cleanupRegistry,
+    ValueInstanceId movedValue,
+    BindingId sourceBinding,
+    BindingId destinationBinding) {
+  if (!isCleanupRegistryWellFormed(cleanupRegistry))
+    return std::nullopt;
+
+  if (sourceBinding == destinationBinding)
+    return std::nullopt;
+
+  for (const auto& obligation : cleanupRegistry) {
+    if (obligation.value != movedValue)
+      continue;
+
+    if (!obligation.active)
+      return std::nullopt;
+
+    if (!std::holds_alternative<BindingId>(obligation.carrier))
+      return std::nullopt;
+
+    if (std::get<BindingId>(obligation.carrier) != sourceBinding)
+      return std::nullopt;
+
+    return CleanupObligation{
+        obligation.value,
+        obligation.scope,
+        destinationBinding,
+        true,
+    };
+  }
+
+  return std::nullopt;
+}
+
+[[nodiscard]] constexpr std::optional<BindingFact>
+retireDestinationBindingForOverwrite(
+    const BindingFact& destination) {
+  if (!isStraightLineBindingFactWellFormed(destination))
+    return std::nullopt;
+
+  if (destination.init != InitState::Initialized)
+    return std::nullopt;
+
+  if (!destination.identity.exactValue().has_value())
+    return std::nullopt;
+
+  return BindingFact{
+      destination.binding,
+      destination.type,
+      InitState::Uninitialized,
+      IdentityState::none(),
+  };
+}
+
+[[nodiscard]] constexpr std::optional<CleanupObligation>
+retireActiveCleanupForOverwrite(
+    std::span<const CleanupObligation> cleanupRegistry,
+    ValueInstanceId overwrittenValue,
+    BindingId destinationBinding) {
+  if (!isCleanupRegistryWellFormed(cleanupRegistry))
+    return std::nullopt;
+
+  for (const auto& obligation : cleanupRegistry) {
+    if (obligation.value != overwrittenValue)
+      continue;
+
+    if (!obligation.active)
+      return std::nullopt;
+
+    if (!std::holds_alternative<BindingId>(obligation.carrier))
+      return std::nullopt;
+
+    if (std::get<BindingId>(obligation.carrier) != destinationBinding)
+      return std::nullopt;
+
+    return CleanupObligation{
+        obligation.value,
+        obligation.scope,
+        obligation.carrier,
+        false,
+    };
+  }
+
+  return std::nullopt;
+}
+
+struct OldDestinationRetirementResult {
+  BindingFact destination;
+  ValueInstanceId overwrittenValue;
+  std::optional<CleanupObligation> cleanup;
+
+  friend constexpr bool operator==(
+      const OldDestinationRetirementResult&,
+      const OldDestinationRetirementResult&) = default;
+};
+
+[[nodiscard]] constexpr std::optional<OldDestinationRetirementResult>
+retireOldDestinationForOverwrite(
+    std::span<const ValueRecord> valueRegistry,
+    std::span<const CleanupObligation> cleanupRegistry,
+    const BindingFact& destination) {
+  if (!isValueRegistryWellFormed(valueRegistry) ||
+      !isCleanupRegistryWellFormed(cleanupRegistry))
+    return std::nullopt;
+
+  if (!isStraightLineBindingFactWellFormed(destination) ||
+      destination.init != InitState::Initialized)
+    return std::nullopt;
+
+  const auto overwrittenValue =
+      destination.identity.exactValue();
+  if (!overwrittenValue.has_value())
+    return std::nullopt;
+
+  bool valueRecordFound = false;
+  for (const auto& record : valueRegistry) {
+    if (record.value != *overwrittenValue)
+      continue;
+
+    if (record.type != destination.type)
+      return std::nullopt;
+
+    valueRecordFound = true;
+    break;
+  }
+
+  if (!valueRecordFound)
+    return std::nullopt;
+
+  const auto retiredDestination =
+      retireDestinationBindingForOverwrite(destination);
+  if (!retiredDestination.has_value())
+    return std::nullopt;
+
+  if (requiresCleanupForType(destination.type)) {
+    const auto retiredCleanup =
+        retireActiveCleanupForOverwrite(
+            cleanupRegistry,
+            *overwrittenValue,
+            destination.binding);
+
+    if (!retiredCleanup.has_value())
+      return std::nullopt;
+
+    return OldDestinationRetirementResult{
+        *retiredDestination,
+        *overwrittenValue,
+        *retiredCleanup,
+    };
+  }
+
+  for (const auto& obligation : cleanupRegistry) {
+    if (obligation.value == *overwrittenValue)
+      return std::nullopt;
+  }
+
+  return OldDestinationRetirementResult{
+      *retiredDestination,
+      *overwrittenValue,
+      std::nullopt,
+  };
+}
+
+struct CopyOverwriteResult {
+  BindingFact source;
+  BindingFact destination;
+  ValueInstanceId overwrittenValue;
+  ValueRecord createdValue;
+
+  friend constexpr bool operator==(const CopyOverwriteResult&,
+                                   const CopyOverwriteResult&) = default;
+};
+
+[[nodiscard]] constexpr std::optional<CopyOverwriteResult>
+copyAssignOverwritingInitializedDestination(
+    std::span<const ValueRecord> valueRegistry,
+    std::span<const CleanupObligation> cleanupRegistry,
+    const BindingFact& source,
+    const BindingFact& destination,
+    ValueInstanceId freshValue) {
+  if (source.type != destination.type)
+    return std::nullopt;
+
+  if (assignmentModeForType(source.type) != AssignmentMode::Copy)
+    return std::nullopt;
+
+  const auto retirement =
+      retireOldDestinationForOverwrite(
+          valueRegistry,
+          cleanupRegistry,
+          destination);
+
+  if (!retirement.has_value())
+    return std::nullopt;
+
+  if (retirement->cleanup.has_value())
+    return std::nullopt;
+
+  const auto copy =
+      copyAssignIntoUninitialized(
+          valueRegistry,
+          source,
+          retirement->destination,
+          freshValue);
+
+  if (!copy.has_value())
+    return std::nullopt;
+
+  return CopyOverwriteResult{
+      copy->source,
+      copy->destination,
+      retirement->overwrittenValue,
+      copy->createdValue,
+  };
+}
+
+struct MoveAssignmentResult {
+  BindingFact source;
+  BindingFact destination;
+  ValueInstanceId movedValue;
+  CleanupObligation cleanup;
+  UninitializedDiagnosticFact sourceDiagnostic;
+
+  friend constexpr bool operator==(const MoveAssignmentResult&,
+                                   const MoveAssignmentResult&) = default;
+};
+
+[[nodiscard]] constexpr std::optional<MoveAssignmentResult>
+moveAssignIntoUninitialized(
+    std::span<const ValueRecord> valueRegistry,
+    std::span<const CleanupObligation> cleanupRegistry,
+    const BindingFact& source,
+    const BindingFact& destination) {
+  const auto bindingMove =
+      moveBindingIdentityIntoUninitialized(
+          valueRegistry,
+          source,
+          destination);
+
+  if (!bindingMove.has_value())
+    return std::nullopt;
+
+  const auto cleanupTransfer =
+      transferActiveCleanupCarrierForMove(
+          cleanupRegistry,
+          bindingMove->movedValue,
+          source.binding,
+          destination.binding);
+
+  if (!cleanupTransfer.has_value())
+    return std::nullopt;
+
+  return MoveAssignmentResult{
+      bindingMove->source,
+      bindingMove->destination,
+      bindingMove->movedValue,
+      *cleanupTransfer,
+      bindingMove->sourceDiagnostic,
+  };
+}
+
+struct MoveOverwriteResult {
+  BindingFact source;
+  BindingFact destination;
+  ValueInstanceId movedValue;
+  ValueInstanceId overwrittenValue;
+  CleanupObligation retiredCleanup;
+  CleanupObligation movedCleanup;
+  UninitializedDiagnosticFact sourceDiagnostic;
+
+  friend constexpr bool operator==(const MoveOverwriteResult&,
+                                   const MoveOverwriteResult&) = default;
+};
+
+[[nodiscard]] constexpr std::optional<MoveOverwriteResult>
+moveAssignOverwritingInitializedDestination(
+    std::span<const ValueRecord> valueRegistry,
+    std::span<const CleanupObligation> cleanupRegistry,
+    const BindingFact& source,
+    const BindingFact& destination) {
+  if (source.type != destination.type)
+    return std::nullopt;
+
+  if (assignmentModeForType(source.type) != AssignmentMode::Move)
+    return std::nullopt;
+
+  const auto retirement =
+      retireOldDestinationForOverwrite(
+          valueRegistry,
+          cleanupRegistry,
+          destination);
+
+  if (!retirement.has_value())
+    return std::nullopt;
+
+  if (!retirement->cleanup.has_value())
+    return std::nullopt;
+
+  const auto move =
+      moveAssignIntoUninitialized(
+          valueRegistry,
+          cleanupRegistry,
+          source,
+          retirement->destination);
+
+  if (!move.has_value())
+    return std::nullopt;
+
+  return MoveOverwriteResult{
+      move->source,
+      move->destination,
+      move->movedValue,
+      retirement->overwrittenValue,
+      *retirement->cleanup,
+      move->cleanup,
+      move->sourceDiagnostic,
+  };
+}
+
+struct SelfAssignmentStageResult {
+  BindingFact binding;
+  ValueInstanceId stagedValue;
+  CleanupObligation cleanup;
+
+  friend constexpr bool operator==(const SelfAssignmentStageResult&,
+                                   const SelfAssignmentStageResult&) = default;
+};
+
+[[nodiscard]] constexpr std::optional<SelfAssignmentStageResult>
+stageVectorSelfAssignment(
+    std::span<const ValueRecord> valueRegistry,
+    std::span<const CleanupObligation> cleanupRegistry,
+    const BindingFact& binding,
+    StagingId staging) {
+  if (!isValueRegistryWellFormed(valueRegistry) ||
+      !isCleanupRegistryWellFormed(cleanupRegistry))
+    return std::nullopt;
+
+  if (!isStraightLineBindingFactWellFormed(binding) ||
+      binding.init != InitState::Initialized)
+    return std::nullopt;
+
+  if (assignmentModeForType(binding.type) != AssignmentMode::Move ||
+      !requiresCleanupForType(binding.type))
+    return std::nullopt;
+
+  const auto value = binding.identity.exactValue();
+  if (!value.has_value())
+    return std::nullopt;
+
+  bool matchingValueRecord = false;
+  for (const auto& record : valueRegistry) {
+    if (record.value != *value)
+      continue;
+
+    if (record.type != binding.type)
+      return std::nullopt;
+
+    matchingValueRecord = true;
+    break;
+  }
+
+  if (!matchingValueRecord)
+    return std::nullopt;
+
+  for (const auto& obligation : cleanupRegistry) {
+    if (obligation.value != *value)
+      continue;
+
+    if (!obligation.active)
+      return std::nullopt;
+
+    if (!std::holds_alternative<BindingId>(obligation.carrier))
+      return std::nullopt;
+
+    if (std::get<BindingId>(obligation.carrier) != binding.binding)
+      return std::nullopt;
+
+    return SelfAssignmentStageResult{
+        BindingFact{
+            binding.binding,
+            binding.type,
+            InitState::Uninitialized,
+            IdentityState::none(),
+        },
+        *value,
+        CleanupObligation{
+            obligation.value,
+            obligation.scope,
+            staging,
+            true,
+        },
+    };
+  }
+
+  return std::nullopt;
+}
+
+struct SelfAssignmentReinstallResult {
+  BindingFact binding;
+  ValueInstanceId reinstalledValue;
+  CleanupObligation cleanup;
+
+  friend constexpr bool operator==(const SelfAssignmentReinstallResult&,
+                                   const SelfAssignmentReinstallResult&) = default;
+};
+
+[[nodiscard]] constexpr std::optional<SelfAssignmentReinstallResult>
+reinstallVectorSelfAssignmentFromStaging(
+    std::span<const ValueRecord> valueRegistry,
+    std::span<const CleanupObligation> cleanupRegistry,
+    const BindingFact& binding,
+    ValueInstanceId stagedValue,
+    StagingId staging) {
+  if (!isValueRegistryWellFormed(valueRegistry) ||
+      !isCleanupRegistryWellFormed(cleanupRegistry))
+    return std::nullopt;
+
+  if (!isStraightLineBindingFactWellFormed(binding) ||
+      binding.init != InitState::Uninitialized ||
+      binding.identity != IdentityState::none())
+    return std::nullopt;
+
+  if (assignmentModeForType(binding.type) != AssignmentMode::Move ||
+      !requiresCleanupForType(binding.type))
+    return std::nullopt;
+
+  bool matchingValueRecord = false;
+  for (const auto& record : valueRegistry) {
+    if (record.value != stagedValue)
+      continue;
+
+    if (record.type != binding.type)
+      return std::nullopt;
+
+    matchingValueRecord = true;
+    break;
+  }
+
+  if (!matchingValueRecord)
+    return std::nullopt;
+
+  for (const auto& obligation : cleanupRegistry) {
+    if (obligation.value != stagedValue)
+      continue;
+
+    if (!obligation.active)
+      return std::nullopt;
+
+    if (!std::holds_alternative<StagingId>(obligation.carrier))
+      return std::nullopt;
+
+    if (std::get<StagingId>(obligation.carrier) != staging)
+      return std::nullopt;
+
+    return SelfAssignmentReinstallResult{
+        BindingFact{
+            binding.binding,
+            binding.type,
+            InitState::Initialized,
+            IdentityState::exact(stagedValue),
+        },
+        stagedValue,
+        CleanupObligation{
+            obligation.value,
+            obligation.scope,
+            binding.binding,
+            true,
+        },
+    };
+  }
+
+  return std::nullopt;
+}
+
+struct VectorSelfAssignmentResult {
+  BindingFact binding;
+  ValueInstanceId value;
+  CleanupObligation cleanup;
+
+  friend constexpr bool operator==(const VectorSelfAssignmentResult&,
+                                   const VectorSelfAssignmentResult&) = default;
+};
+
+[[nodiscard]] constexpr std::optional<VectorSelfAssignmentResult>
+selfAssignVectorWithStaging(
+    std::span<const ValueRecord> valueRegistry,
+    std::span<const CleanupObligation> cleanupRegistry,
+    const BindingFact& binding,
+    StagingId staging) {
+  const auto staged =
+      stageVectorSelfAssignment(
+          valueRegistry,
+          cleanupRegistry,
+          binding,
+          staging);
+
+  if (!staged.has_value())
+    return std::nullopt;
+
+  const std::array<CleanupObligation, 1> stagedCleanupRegistry{{
+      staged->cleanup,
+  }};
+
+  const auto reinstalled =
+      reinstallVectorSelfAssignmentFromStaging(
+          valueRegistry,
+          std::span<const CleanupObligation>{stagedCleanupRegistry},
+          staged->binding,
+          staged->stagedValue,
+          staging);
+
+  if (!reinstalled.has_value())
+    return std::nullopt;
+
+  return VectorSelfAssignmentResult{
+      reinstalled->binding,
+      reinstalled->reinstalledValue,
+      reinstalled->cleanup,
+  };
+}
+
+struct FreshInitializationResult {
+  BindingFact binding;
+  ValueRecord createdValue;
+  std::optional<CleanupObligation> cleanup;
+  std::optional<UninitializedDiagnosticFact> diagnostic;
+
+  friend constexpr bool operator==(const FreshInitializationResult&,
+                                   const FreshInitializationResult&) = default;
+};
+
+[[nodiscard]] constexpr std::optional<FreshInitializationResult>
+initializeFreshValueIntoUninitializedBinding(
+    std::span<const ValueRecord> valueRegistry,
+    std::span<const CleanupObligation> cleanupRegistry,
+    const BindingFact& binding,
+    ValueInstanceId freshValue,
+    CleanupScopeId cleanupScope) {
+  if (!isValueRegistryWellFormed(valueRegistry) ||
+      !isCleanupRegistryWellFormed(cleanupRegistry))
+    return std::nullopt;
+
+  if (!isStraightLineBindingFactWellFormed(binding) ||
+      binding.init != InitState::Uninitialized ||
+      binding.identity != IdentityState::none())
+    return std::nullopt;
+
+  if (!isFreshValueInstanceId(valueRegistry, freshValue))
+    return std::nullopt;
+
+  for (const auto& obligation : cleanupRegistry) {
+    if (obligation.value == freshValue)
+      return std::nullopt;
+  }
+
+  const ValueRecord createdValue{
+      freshValue,
+      binding.type,
+      std::nullopt,
+  };
+
+  const BindingFact initializedBinding{
+      binding.binding,
+      binding.type,
+      InitState::Initialized,
+      IdentityState::exact(freshValue),
+  };
+
+  if (requiresCleanupForType(binding.type)) {
+    return FreshInitializationResult{
+        initializedBinding,
+        createdValue,
+        CleanupObligation{
+            freshValue,
+            cleanupScope,
+            binding.binding,
+            true,
+        },
+        std::nullopt,
+    };
+  }
+
+  return FreshInitializationResult{
+      initializedBinding,
+      createdValue,
+      std::nullopt,
+      std::nullopt,
+  };
+}
+
+enum class BindingUseStatus : std::uint8_t {
+  Valid,
+  UseOfUninitialized,
+  UseAfterMove,
+};
+
+[[nodiscard]] constexpr std::optional<BindingUseStatus>
+classifyBindingUse(
+    const BindingFact& binding,
+    std::optional<UninitializedDiagnosticFact> diagnostic) {
+  if (!isStraightLineBindingFactWellFormed(binding))
+    return std::nullopt;
+
+  if (binding.init == InitState::Initialized) {
+    if (diagnostic.has_value())
+      return std::nullopt;
+
+    return BindingUseStatus::Valid;
+  }
+
+  if (!diagnostic.has_value())
+    return std::nullopt;
+
+  if (diagnostic->binding != binding.binding)
+    return std::nullopt;
+
+  switch (diagnostic->cause) {
+  case UninitializedCause::NeverInitialized:
+    return BindingUseStatus::UseOfUninitialized;
+
+  case UninitializedCause::MovedFrom:
+    return BindingUseStatus::UseAfterMove;
+  }
+
+  std::abort();
+}
+
+struct CopySelfAssignmentResult {
+  BindingFact binding;
+  ValueInstanceId overwrittenValue;
+  ValueRecord createdValue;
+
+  friend constexpr bool operator==(const CopySelfAssignmentResult&,
+                                   const CopySelfAssignmentResult&) = default;
+};
+
+[[nodiscard]] constexpr std::optional<CopySelfAssignmentResult>
+selfAssignCopyWithFreshValue(
+    std::span<const ValueRecord> valueRegistry,
+    std::span<const CleanupObligation> cleanupRegistry,
+    const BindingFact& binding,
+    ValueInstanceId freshValue) {
+  if (!isStraightLineBindingFactWellFormed(binding) ||
+      binding.init != InitState::Initialized)
+    return std::nullopt;
+
+  if (assignmentModeForType(binding.type) != AssignmentMode::Copy ||
+      requiresCleanupForType(binding.type))
+    return std::nullopt;
+
+  const auto retirement =
+      retireOldDestinationForOverwrite(
+          valueRegistry,
+          cleanupRegistry,
+          binding);
+
+  if (!retirement.has_value() ||
+      retirement->cleanup.has_value())
+    return std::nullopt;
+
+  if (!isFreshValueInstanceId(valueRegistry, freshValue))
+    return std::nullopt;
+
+  return CopySelfAssignmentResult{
+      BindingFact{
+          binding.binding,
+          binding.type,
+          InitState::Initialized,
+          IdentityState::exact(freshValue),
+      },
+      retirement->overwrittenValue,
+      ValueRecord{
+          freshValue,
+          binding.type,
+          std::nullopt,
+      },
+  };
+}
+
+} // namespace dualj::semantics
+
+#endif // DUALJ_SEMANTICS_SEMANTICSTATE_H

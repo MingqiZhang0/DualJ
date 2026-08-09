@@ -1,3 +1,5 @@
+add_subdirectory(Semantics)
+
 add_mlir_dialect_library(MLIRDualJ
   DualJDialect.cpp
   DualJOps.cpp
