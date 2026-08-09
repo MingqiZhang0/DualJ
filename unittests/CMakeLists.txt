@@ -18,3 +18,28 @@ add_custom_target(check-dualj-semantics
   DEPENDS DualJSemanticsTests
   USES_TERMINAL
 )
+
+add_executable(DualJMLIRDataflowAdapterTests EXCLUDE_FROM_ALL
+  DualJ/Semantics/MLIRDataflowAdapterTest.cpp
+)
+
+target_link_libraries(DualJMLIRDataflowAdapterTests
+  PRIVATE
+    DualJMLIRDataflowAdapter
+    MLIRAnalysis
+    MLIRArithDialect
+    MLIRIR
+)
+
+target_compile_features(DualJMLIRDataflowAdapterTests
+  PRIVATE
+    cxx_std_20
+)
+
+llvm_update_compile_flags(DualJMLIRDataflowAdapterTests)
+
+add_custom_target(check-dualj-mlir-dataflow
+  COMMAND $<TARGET_FILE:DualJMLIRDataflowAdapterTests>
+  DEPENDS DualJMLIRDataflowAdapterTests
+  USES_TERMINAL
+)

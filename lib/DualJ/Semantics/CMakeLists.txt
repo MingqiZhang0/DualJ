@@ -11,3 +11,5 @@ target_compile_features(DualJSemantics
   PUBLIC
     cxx_std_20
 )
+
+add_subdirectory(MLIR)
