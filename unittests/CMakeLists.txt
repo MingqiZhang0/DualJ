@@ -2,6 +2,10 @@ add_executable(DualJSemanticsTests EXCLUDE_FROM_ALL
   DualJ/Semantics/SemanticTypesTest.cpp
   DualJ/Semantics/DataflowStateTest.cpp
   DualJ/Semantics/DataflowTransferTest.cpp
+  DualJ/Semantics/FunctionBoundaryAnalysisTest.cpp
+  DualJ/Semantics/ParameterAccessAnalysisTest.cpp
+  DualJ/Semantics/CallerVisibleParameterAttributionTest.cpp
+  DualJ/Semantics/FunctionBoundaryAccessAnalysisTest.cpp
   DualJ/Semantics/FunctionBodySummaryTest.cpp
   DualJ/Semantics/ContractProjectionReadinessTest.cpp
   DualJ/Semantics/PublicContractTest.cpp
