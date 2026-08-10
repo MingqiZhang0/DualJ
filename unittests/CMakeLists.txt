@@ -6,6 +6,8 @@ add_executable(DualJSemanticsTests EXCLUDE_FROM_ALL
   DualJ/Semantics/ParameterAccessAnalysisTest.cpp
   DualJ/Semantics/CallerVisibleParameterAttributionTest.cpp
   DualJ/Semantics/FunctionBoundaryAccessAnalysisTest.cpp
+  DualJ/Semantics/NumericContractAnalysisTest.cpp
+  DualJ/Semantics/FunctionNumericContractCompositionTest.cpp
   DualJ/Semantics/FunctionBodySummaryTest.cpp
   DualJ/Semantics/ContractProjectionReadinessTest.cpp
   DualJ/Semantics/PublicContractTest.cpp
