@@ -6,6 +6,7 @@
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -66,9 +67,93 @@ struct FunctionParameterSemantic {
       const FunctionParameterSemantic&) = default;
 };
 
+// Function-result value types are a distinct language-semantic layer.
+//
+// Unit is a real produced source/function result value, but it is deliberately
+// not an MvmTypeKind. MvmTypeKind continues to describe the current MVM value
+// universe only.
+//
+// Divergence / future Never is not represented here: it is control-flow
+// bottom, not a produced value type.
+enum class FunctionResultValueTypeKind
+    : std::uint8_t {
+  Unit,
+  Mvm,
+};
+
+struct FunctionResultValueType {
+  FunctionResultValueTypeKind kind;
+  std::optional<MvmTypeKind> mvmType;
+
+  [[nodiscard]] static constexpr
+  FunctionResultValueType unit() {
+    return FunctionResultValueType{
+        FunctionResultValueTypeKind::Unit,
+        std::nullopt,
+    };
+  }
+
+  [[nodiscard]] static constexpr
+  FunctionResultValueType mvm(
+      MvmTypeKind type) {
+    return FunctionResultValueType{
+        FunctionResultValueTypeKind::Mvm,
+        type,
+    };
+  }
+
+  friend constexpr bool operator==(
+      const FunctionResultValueType&,
+      const FunctionResultValueType&) = default;
+};
+
+// Result expectation is signature authority, not dispatch authority.
+//
+// Infer means the eventual function-body result analysis must infer the value
+// type from producing completion paths.
+//
+// Explicit means `-> T` is an expected semantic result contract. It does not
+// authorize a post-hoc conversion of the produced result.
+enum class FunctionResultExpectationKind
+    : std::uint8_t {
+  Infer,
+  Explicit,
+};
+
+struct FunctionResultExpectation {
+  FunctionResultExpectationKind kind;
+  std::optional<FunctionResultValueType> valueType;
+
+  [[nodiscard]] static constexpr
+  FunctionResultExpectation infer() {
+    return FunctionResultExpectation{
+        FunctionResultExpectationKind::Infer,
+        std::nullopt,
+    };
+  }
+
+  [[nodiscard]] static constexpr
+  FunctionResultExpectation explicitType(
+      FunctionResultValueType type) {
+    return FunctionResultExpectation{
+        FunctionResultExpectationKind::Explicit,
+        type,
+    };
+  }
+
+  friend constexpr bool operator==(
+      const FunctionResultExpectation&,
+      const FunctionResultExpectation&) = default;
+};
+
 struct FunctionSignatureSemanticView {
   std::span<const FunctionParameterSemantic>
       parameters;
+
+  // Keep existing aggregate view construction source-compatible while the
+  // parser/HIR result producer remains intentionally absent.
+  FunctionResultExpectation resultExpectation =
+      FunctionResultExpectation::infer();
 };
 
 // Owning semantic representation of one function signature.
@@ -76,19 +161,24 @@ struct FunctionSignatureSemanticView {
 // This is not AST/HIR/MLIR. It is the minimal language-semantic substrate
 // that those representations may later produce.
 //
-// v0 intentionally owns only parameters. Function result/body semantics are
-// added only when their authoritative representation has been designed.
+// The signature now owns parameter entry semantics and function-result
+// expectation. Function-body completion/result evidence remains a separate
+// analysis authority.
 class FunctionSignatureSemantic {
 public:
   explicit FunctionSignatureSemantic(
-      std::vector<FunctionParameterSemantic> parameters)
-      : parameters_(std::move(parameters)) {}
+      std::vector<FunctionParameterSemantic> parameters,
+      FunctionResultExpectation resultExpectation =
+          FunctionResultExpectation::infer())
+      : parameters_(std::move(parameters)),
+        resultExpectation_(resultExpectation) {}
 
   [[nodiscard]]
   FunctionSignatureSemanticView view() const {
     return FunctionSignatureSemanticView{
         std::span<const FunctionParameterSemantic>{
             parameters_},
+        resultExpectation_,
     };
   }
 
@@ -98,9 +188,18 @@ public:
     return parameters_;
   }
 
+  [[nodiscard]] constexpr
+  FunctionResultExpectation
+  resultExpectation() const {
+    return resultExpectation_;
+  }
+
 private:
   std::vector<FunctionParameterSemantic>
       parameters_;
+
+  FunctionResultExpectation
+      resultExpectation_;
 };
 
 namespace function_semantics_validation_detail {
@@ -130,7 +229,74 @@ isKnown(
   return false;
 }
 
+[[nodiscard]] constexpr bool
+isKnown(
+    FunctionResultValueTypeKind kind) {
+  switch (kind) {
+  case FunctionResultValueTypeKind::Unit:
+  case FunctionResultValueTypeKind::Mvm:
+    return true;
+  }
+
+  return false;
+}
+
+[[nodiscard]] constexpr bool
+isKnown(
+    FunctionResultExpectationKind kind) {
+  switch (kind) {
+  case FunctionResultExpectationKind::Infer:
+  case FunctionResultExpectationKind::Explicit:
+    return true;
+  }
+
+  return false;
+}
+
 } // namespace function_semantics_validation_detail
+
+[[nodiscard]] constexpr bool
+isFunctionResultValueTypeWellFormed(
+    const FunctionResultValueType& type) {
+  using namespace
+      function_semantics_validation_detail;
+
+  if (!isKnown(type.kind))
+    return false;
+
+  switch (type.kind) {
+  case FunctionResultValueTypeKind::Unit:
+    return !type.mvmType.has_value();
+
+  case FunctionResultValueTypeKind::Mvm:
+    return type.mvmType.has_value() &&
+           isKnown(*type.mvmType);
+  }
+
+  return false;
+}
+
+[[nodiscard]] constexpr bool
+isFunctionResultExpectationWellFormed(
+    const FunctionResultExpectation& expectation) {
+  using namespace
+      function_semantics_validation_detail;
+
+  if (!isKnown(expectation.kind))
+    return false;
+
+  switch (expectation.kind) {
+  case FunctionResultExpectationKind::Infer:
+    return !expectation.valueType.has_value();
+
+  case FunctionResultExpectationKind::Explicit:
+    return expectation.valueType.has_value() &&
+           isFunctionResultValueTypeWellFormed(
+               *expectation.valueType);
+  }
+
+  return false;
+}
 
 [[nodiscard]] constexpr bool
 isFunctionParameterSemanticWellFormed(
@@ -148,6 +314,10 @@ isFunctionParameterSemanticWellFormed(
 [[nodiscard]] constexpr bool
 isFunctionSignatureSemanticWellFormed(
     const FunctionSignatureSemanticView& signature) {
+  if (!isFunctionResultExpectationWellFormed(
+          signature.resultExpectation))
+    return false;
+
   for (std::size_t i = 0;
        i < signature.parameters.size();
        ++i) {
