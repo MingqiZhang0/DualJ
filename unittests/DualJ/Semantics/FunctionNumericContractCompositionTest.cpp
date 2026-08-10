@@ -105,8 +105,8 @@ bool strictCompositionHolds() {
     return false;
 
   // Composition must not invent any unrelated body fact.
-  if (composed->body.result.ownership.isKnown() ||
-      composed->body.result.relation.isKnown() ||
+  if (composed->body.result.ownership != ResultOwnershipAnalysis::unknown() ||
+      composed->body.result.relation != ResultRelationAnalysis::unknown() ||
       composed->body.lifetimeDependencies.isKnown() ||
       composed->body.capabilityRetentions.isKnown() ||
       composed->body.callableUses.isKnown() ||

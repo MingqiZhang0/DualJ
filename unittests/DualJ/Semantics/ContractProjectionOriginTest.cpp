@@ -63,9 +63,9 @@ constexpr FunctionBodySummaryView
         std::span<const ParameterBodySummary>{
             bodyParameters},
         ResultBodySummary{
-            AnalysisFact<ResultOwnership>::known(
+            ResultOwnershipAnalysis::completeUniform(
                 ResultOwnership::Borrowed),
-            AnalysisFact<ResultRelation>::known(
+            ResultRelationAnalysis::completeUniform(
                 ResultRelation::
                     sameValueInstanceAs(parameter0)),
         },

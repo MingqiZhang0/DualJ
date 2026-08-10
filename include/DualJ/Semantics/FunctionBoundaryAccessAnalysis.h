@@ -58,8 +58,8 @@ public:
         std::span<const ParameterBodySummary>{
             bodyParameters_},
         ResultBodySummary{
-            AnalysisFact<ResultOwnership>::unknown(),
-            AnalysisFact<ResultRelation>::unknown(),
+            ResultOwnershipAnalysis::unknown(),
+            ResultRelationAnalysis::unknown(),
         },
         AnalysisSetView<LifetimeDependency>::unknown(),
         AnalysisSetView<CapabilityRetention>::unknown(),

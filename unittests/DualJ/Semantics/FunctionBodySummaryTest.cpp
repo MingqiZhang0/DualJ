@@ -69,8 +69,8 @@ constexpr FunctionBodySummaryView
         std::span<const ParameterBodySummary>{
             unknownParameterSummaries},
         ResultBodySummary{
-            AnalysisFact<ResultOwnership>::unknown(),
-            AnalysisFact<ResultRelation>::unknown(),
+            ResultOwnershipAnalysis::unknown(),
+            ResultRelationAnalysis::unknown(),
         },
         AnalysisSetView<LifetimeDependency>::unknown(),
         AnalysisSetView<CapabilityRetention>::unknown(),
@@ -93,9 +93,9 @@ constexpr FunctionBodySummaryView
         std::span<const ParameterBodySummary>{
             unknownParameterSummaries},
         ResultBodySummary{
-            AnalysisFact<ResultOwnership>::known(
+            ResultOwnershipAnalysis::completeUniform(
                 ResultOwnership::Owned),
-            AnalysisFact<ResultRelation>::known(
+            ResultRelationAnalysis::completeUniform(
                 ResultRelation::
                     sameValueInstanceAs(parameter0)),
         },
@@ -125,8 +125,8 @@ constexpr FunctionBodySummaryView
         std::span<const ParameterBodySummary>{
             unknownParameterSummaries},
         ResultBodySummary{
-            AnalysisFact<ResultOwnership>::unknown(),
-            AnalysisFact<ResultRelation>::known(
+            ResultOwnershipAnalysis::unknown(),
+            ResultRelationAnalysis::completeUniform(
                 ResultRelation::unspecified()),
         },
         AnalysisSetView<LifetimeDependency>::unknown(),
@@ -150,8 +150,8 @@ constexpr FunctionBodySummaryView
         std::span<const ParameterBodySummary>{
             unknownParameterSummaries},
         ResultBodySummary{
-            AnalysisFact<ResultOwnership>::unknown(),
-            AnalysisFact<ResultRelation>::known(
+            ResultOwnershipAnalysis::unknown(),
+            ResultRelationAnalysis::completeUniform(
                 ResultRelation::
                     viewOf(parameter1)),
         },
@@ -184,8 +184,8 @@ constexpr FunctionBodySummaryView
         std::span<const ParameterBodySummary>{
             wrongParameterOrder},
         ResultBodySummary{
-            AnalysisFact<ResultOwnership>::unknown(),
-            AnalysisFact<ResultRelation>::unknown(),
+            ResultOwnershipAnalysis::unknown(),
+            ResultRelationAnalysis::unknown(),
         },
         AnalysisSetView<LifetimeDependency>::unknown(),
         AnalysisSetView<CapabilityRetention>::unknown(),
@@ -222,8 +222,8 @@ constexpr FunctionBodySummaryView
         std::span<const ParameterBodySummary>{
             unknownParameterSummaries},
         ResultBodySummary{
-            AnalysisFact<ResultOwnership>::unknown(),
-            AnalysisFact<ResultRelation>::unknown(),
+            ResultOwnershipAnalysis::unknown(),
+            ResultRelationAnalysis::unknown(),
         },
         AnalysisSetView<LifetimeDependency>::known(
             std::span<const LifetimeDependency>{
@@ -260,8 +260,8 @@ constexpr FunctionBodySummaryView
         std::span<const ParameterBodySummary>{
             unknownParameterSummaries},
         ResultBodySummary{
-            AnalysisFact<ResultOwnership>::unknown(),
-            AnalysisFact<ResultRelation>::unknown(),
+            ResultOwnershipAnalysis::unknown(),
+            ResultRelationAnalysis::unknown(),
         },
         AnalysisSetView<LifetimeDependency>::unknown(),
         AnalysisSetView<CapabilityRetention>::known(
@@ -298,8 +298,8 @@ constexpr FunctionBodySummaryView
         std::span<const ParameterBodySummary>{
             unknownParameterSummaries},
         ResultBodySummary{
-            AnalysisFact<ResultOwnership>::unknown(),
-            AnalysisFact<ResultRelation>::unknown(),
+            ResultOwnershipAnalysis::unknown(),
+            ResultRelationAnalysis::unknown(),
         },
         AnalysisSetView<LifetimeDependency>::unknown(),
         AnalysisSetView<CapabilityRetention>::unknown(),
@@ -334,8 +334,8 @@ constexpr FunctionBodySummaryView
         std::span<const ParameterBodySummary>{
             invalidAccessParameters},
         ResultBodySummary{
-            AnalysisFact<ResultOwnership>::unknown(),
-            AnalysisFact<ResultRelation>::unknown(),
+            ResultOwnershipAnalysis::unknown(),
+            ResultRelationAnalysis::unknown(),
         },
         AnalysisSetView<LifetimeDependency>::unknown(),
         AnalysisSetView<CapabilityRetention>::unknown(),

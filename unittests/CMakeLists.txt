@@ -8,6 +8,7 @@ add_executable(DualJSemanticsTests EXCLUDE_FROM_ALL
   DualJ/Semantics/FunctionBoundaryAccessAnalysisTest.cpp
   DualJ/Semantics/NumericContractAnalysisTest.cpp
   DualJ/Semantics/FunctionNumericContractCompositionTest.cpp
+  DualJ/Semantics/ResultAnalysisTest.cpp
   DualJ/Semantics/FunctionBodySummaryTest.cpp
   DualJ/Semantics/ContractProjectionReadinessTest.cpp
   DualJ/Semantics/PublicContractTest.cpp
@@ -66,15 +67,31 @@ target_compile_features(DualJContractProjectionOriginRuntimeTests
     cxx_std_20
 )
 
+add_executable(DualJResultProjectionRuntimeTests EXCLUDE_FROM_ALL
+  DualJ/Semantics/ResultProjectionIntegrationTest.cpp
+)
+
+target_link_libraries(DualJResultProjectionRuntimeTests
+  PRIVATE
+    DualJSemantics
+)
+
+target_compile_features(DualJResultProjectionRuntimeTests
+  PRIVATE
+    cxx_std_20
+)
+
 add_custom_target(check-dualj-semantics
   COMMAND $<TARGET_FILE:DualJSemanticsTests>
   COMMAND $<TARGET_FILE:DualJSemanticsRuntimeTests>
   COMMAND $<TARGET_FILE:DualJContractProjectionRuntimeTests>
+  COMMAND $<TARGET_FILE:DualJResultProjectionRuntimeTests>
   COMMAND $<TARGET_FILE:DualJContractProjectionOriginRuntimeTests>
   DEPENDS
     DualJSemanticsTests
     DualJSemanticsRuntimeTests
     DualJContractProjectionRuntimeTests
+    DualJResultProjectionRuntimeTests
     DualJContractProjectionOriginRuntimeTests
   USES_TERMINAL
 )

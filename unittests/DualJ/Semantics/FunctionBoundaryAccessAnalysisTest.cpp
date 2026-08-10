@@ -150,8 +150,8 @@ bool knownAttributionIntegrationHolds() {
     return false;
 
   // All non-access body axes must remain Unknown.
-  if (body.result.ownership.isKnown() ||
-      body.result.relation.isKnown() ||
+  if (body.result.ownership != ResultOwnershipAnalysis::unknown() ||
+      body.result.relation != ResultRelationAnalysis::unknown() ||
       body.lifetimeDependencies.isKnown() ||
       body.capabilityRetentions.isKnown() ||
       body.callableUses.isKnown() ||

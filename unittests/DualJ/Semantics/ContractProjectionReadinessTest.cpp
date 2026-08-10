@@ -25,8 +25,8 @@ constexpr FunctionBodySummaryView
         std::span<const ParameterBodySummary>{
             unknownBodyParameters},
         ResultBodySummary{
-            AnalysisFact<ResultOwnership>::unknown(),
-            AnalysisFact<ResultRelation>::unknown(),
+            ResultOwnershipAnalysis::unknown(),
+            ResultRelationAnalysis::unknown(),
         },
         AnalysisSetView<LifetimeDependency>::unknown(),
         AnalysisSetView<CapabilityRetention>::unknown(),
@@ -213,9 +213,9 @@ constexpr FunctionBodySummaryView
         std::span<const ParameterBodySummary>{
             completeBodyParameters},
         ResultBodySummary{
-            AnalysisFact<ResultOwnership>::known(
+            ResultOwnershipAnalysis::completeUniform(
                 ResultOwnership::Borrowed),
-            AnalysisFact<ResultRelation>::known(
+            ResultRelationAnalysis::completeUniform(
                 ResultRelation::
                     sameValueInstanceAs(parameter0)),
         },

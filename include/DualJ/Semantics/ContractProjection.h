@@ -78,6 +78,7 @@ enum class ContractProjectionFailureKind
     : std::uint8_t {
   InvalidInput,
   KnowledgeIncomplete,
+  NotRepresentable,
   ProjectedContractInvalid,
 };
 
@@ -98,6 +99,7 @@ isContractProjectionFailureWellFormed(
     const ContractProjectionFailure& failure) {
   switch (failure.kind) {
   case ContractProjectionFailureKind::InvalidInput:
+  case ContractProjectionFailureKind::NotRepresentable:
   case ContractProjectionFailureKind::
       ProjectedContractInvalid:
     return !failure.firstKnowledgeGap.has_value();
@@ -114,6 +116,106 @@ using ContractProjectionResult =
     std::variant<
         ProjectedCanonicalFunctionContract,
         ContractProjectionFailure>;
+
+namespace contract_projection_result_detail {
+
+enum class ResultReductionKind : std::uint8_t {
+  Projectable,
+  InvalidInput,
+  KnowledgeIncomplete,
+  NotRepresentable,
+};
+
+struct ResultReduction {
+  ResultReductionKind kind;
+  std::optional<ResultContract> result;
+};
+
+[[nodiscard]] constexpr ResultReduction
+reduceResultBodySummary(
+    const ResultBodySummary& body,
+    std::size_t parameterCount) {
+  if (!isResultOwnershipAnalysisWellFormed(
+          body.ownership) ||
+      !isResultRelationAnalysisWellFormed(
+          body.relation,
+          parameterCount)) {
+    return ResultReduction{
+        ResultReductionKind::InvalidInput,
+        std::nullopt,
+    };
+  }
+
+  // A proven Owned/Borrowed conflict is decisive even if analysis
+  // coverage elsewhere remains incomplete. Contract Core v0 has no
+  // single public ResultOwnership envelope for this evidence.
+  if (body.ownership.evidence ==
+      ResultOwnershipEvidenceKind::ProvenConflict) {
+    return ResultReduction{
+        ResultReductionKind::NotRepresentable,
+        std::nullopt,
+    };
+  }
+
+  if (body.ownership.coverage !=
+          ResultAnalysisCoverage::Complete ||
+      body.ownership.evidence !=
+          ResultOwnershipEvidenceKind::Uniform ||
+      !body.ownership.witness.has_value()) {
+    return ResultReduction{
+        ResultReductionKind::KnowledgeIncomplete,
+        std::nullopt,
+    };
+  }
+
+  std::optional<ResultRelation> projectedRelation;
+
+  switch (body.relation.evidence) {
+  case ResultRelationEvidenceKind::None:
+    return ResultReduction{
+        ResultReductionKind::KnowledgeIncomplete,
+        std::nullopt,
+    };
+
+  case ResultRelationEvidenceKind::Uniform:
+    if (body.relation.coverage !=
+            ResultAnalysisCoverage::Complete ||
+        !body.relation.witness.has_value()) {
+      return ResultReduction{
+          ResultReductionKind::KnowledgeIncomplete,
+          std::nullopt,
+      };
+    }
+
+    projectedRelation =
+        body.relation.witness;
+    break;
+
+  case ResultRelationEvidenceKind::ProvenNonUniform:
+    // Different precise relations have already been observed.
+    // Future paths cannot restore one uniform precise relation.
+    projectedRelation =
+        ResultRelation::unspecified();
+    break;
+  }
+
+  if (!projectedRelation.has_value()) {
+    return ResultReduction{
+        ResultReductionKind::InvalidInput,
+        std::nullopt,
+    };
+  }
+
+  return ResultReduction{
+      ResultReductionKind::Projectable,
+      ResultContract{
+          *body.ownership.witness,
+          *projectedRelation,
+      },
+  };
+}
+
+} // namespace contract_projection_result_detail
 
 // Produces an inferred semantic CCIR projection only when:
 //
@@ -135,6 +237,36 @@ projectInferredCanonicalFunctionContract(
             InvalidInput,
         std::nullopt,
     };
+  }
+
+  const auto reducedResult =
+      contract_projection_result_detail::
+          reduceResultBodySummary(
+              input.body.result,
+              input.body.parameters.size());
+
+  switch (reducedResult.kind) {
+  case contract_projection_result_detail::
+      ResultReductionKind::InvalidInput:
+    return ContractProjectionFailure{
+        ContractProjectionFailureKind::
+            InvalidInput,
+        std::nullopt,
+    };
+
+  case contract_projection_result_detail::
+      ResultReductionKind::NotRepresentable:
+    return ContractProjectionFailure{
+        ContractProjectionFailureKind::
+            NotRepresentable,
+        std::nullopt,
+    };
+
+  case contract_projection_result_detail::
+      ResultReductionKind::KnowledgeIncomplete:
+  case contract_projection_result_detail::
+      ResultReductionKind::Projectable:
+    break;
   }
 
   const auto ready =
@@ -217,10 +349,22 @@ projectInferredCanonicalFunctionContract(
         });
   }
 
-  const ResultContract result{
-      *input.body.result.ownership.value(),
-      *input.body.result.relation.value(),
-  };
+  if (reducedResult.kind !=
+          contract_projection_result_detail::
+              ResultReductionKind::Projectable ||
+      !reducedResult.result.has_value()) {
+    // Projection readiness and result reduction must agree.
+    // If readiness reached this point while the result is still not
+    // projectable, the projection pipeline itself is inconsistent.
+    return ContractProjectionFailure{
+        ContractProjectionFailureKind::
+            InvalidInput,
+        std::nullopt,
+    };
+  }
+
+  const ResultContract result =
+      *reducedResult.result;
 
   std::vector<LifetimeDependency>
       lifetimeDependencies{

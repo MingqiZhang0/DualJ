@@ -2,6 +2,7 @@
 #define DUALJ_SEMANTICS_FUNCTIONBODYSUMMARY_H
 
 #include "DualJ/Semantics/PublicContract.h"
+#include "DualJ/Semantics/ResultAnalysis.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -123,8 +124,8 @@ struct ParameterBodySummary {
 };
 
 struct ResultBodySummary {
-  AnalysisFact<ResultOwnership> ownership;
-  AnalysisFact<ResultRelation> relation;
+  ResultOwnershipAnalysis ownership;
+  ResultRelationAnalysis relation;
 };
 
 struct ObservableBodySummary {
@@ -149,32 +150,6 @@ struct FunctionBodySummaryView {
 
   ObservableBodySummary observable;
 };
-
-[[nodiscard]] constexpr bool
-isPreciseBodyResultRelation(
-    const ResultRelation& relation,
-    std::size_t parameterCount) {
-  switch (relation.kind()) {
-  case ResultRelation::Kind::SemanticallyIndependent:
-    return !relation.parameterIndex().has_value();
-
-  case ResultRelation::Kind::SameValueInstanceAsParameter:
-  case ResultRelation::Kind::ViewOfParameter: {
-    const auto parameter =
-        relation.parameterIndex();
-
-    return parameter.has_value() &&
-           parameter->value() <
-               parameterCount;
-  }
-
-  case ResultRelation::Kind::Unspecified:
-    // Public Unspecified is not an analysis fact.
-    return false;
-  }
-
-  return false;
-}
 
 namespace function_body_summary_validation_detail {
 
@@ -341,20 +316,14 @@ isFunctionBodySummaryWellFormed(
       return false;
   }
 
-  if (!function_body_summary_validation_detail::
-          isKnownAnalysisFactValueWellFormed(
-              summary.result.ownership))
+  if (!isResultOwnershipAnalysisWellFormed(
+          summary.result.ownership))
     return false;
 
-  if (summary.result.relation.isKnown()) {
-    if (!summary.result.relation.value().has_value())
-      return false;
-
-    if (!isPreciseBodyResultRelation(
-            *summary.result.relation.value(),
-            parameterCount))
-      return false;
-  }
+  if (!isResultRelationAnalysisWellFormed(
+          summary.result.relation,
+          parameterCount))
+    return false;
 
   if (summary.lifetimeDependencies.isKnown()) {
     for (const auto& dependency :

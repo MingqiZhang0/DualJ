@@ -221,9 +221,13 @@ isFunctionContractProjectionInputWellFormed(
       return false;
   }
 
-  if (!contract_projection_readiness_detail::
-          isKnownAnalysisFactValueWellFormed(
-              input.body.result.ownership))
+  if (!isResultOwnershipAnalysisWellFormed(
+          input.body.result.ownership))
+    return false;
+
+  if (!isResultRelationAnalysisWellFormed(
+          input.body.result.relation,
+          input.body.parameters.size()))
     return false;
 
   if (!contract_projection_readiness_detail::
@@ -337,7 +341,8 @@ contractProjectionKnowledgeGapAt(
     }
   }
 
-  if (!input.body.result.ownership.isKnown()) {
+  if (!isResultOwnershipAnalysisConclusive(
+          input.body.result.ownership)) {
     if (contract_projection_readiness_detail::
             selectGap(
                 current,
@@ -350,7 +355,9 @@ contractProjectionKnowledgeGapAt(
     }
   }
 
-  if (!input.body.result.relation.isKnown()) {
+  if (!isResultRelationAnalysisConclusive(
+          input.body.result.relation,
+          input.body.parameters.size())) {
     if (contract_projection_readiness_detail::
             selectGap(
                 current,
