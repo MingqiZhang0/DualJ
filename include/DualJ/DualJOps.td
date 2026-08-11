@@ -94,7 +94,7 @@ def DualJ_BindingDeclareOp
   );
 
   let assemblyFormat = [{
-    attr-dict `:` type($binding)
+    attr-dict `:` qualified(type($binding))
   }];
 
   let hasVerifier = 1;
@@ -121,7 +121,7 @@ def DualJ_BindingAssignOp
   );
 
   let assemblyFormat = [{
-    $source `,` $destination attr-dict `:` type($source)
+    $source `,` $destination attr-dict `:` qualified(type($source))
   }];
 
   let hasVerifier = 1;
