@@ -197,6 +197,7 @@ add_custom_target(check-dualj-source-results
   COMMAND $<TARGET_FILE:DualJSourceSyntaxTests>
   COMMAND $<TARGET_FILE:DualJLexicalResolutionTests>
   COMMAND $<TARGET_FILE:DualJQuantitySymbolTests>
+  COMMAND $<TARGET_FILE:DualJSourceControlFlowTests>
   COMMAND $<TARGET_FILE:DualJSourceResultTests>
   DEPENDS
     DualJSourceSyntaxTests
@@ -204,6 +205,35 @@ add_custom_target(check-dualj-source-results
     DualJQuantitySymbolTests
     DualJSourceResultTests
   USES_TERMINAL
+)
+
+add_executable(DualJSourceControlFlowTests EXCLUDE_FROM_ALL
+  DualJ/Source/SourceControlFlowAnalysisTest.cpp
+)
+
+target_link_libraries(DualJSourceControlFlowTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJSourceControlFlowTests
+  PRIVATE
+    cxx_std_20
+)
+
+target_compile_definitions(DualJSourceControlFlowTests
+  PRIVATE
+    DUALJ_SOURCE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/DualJ/Source/Fixtures"
+)
+
+add_custom_target(check-dualj-source-control-flow
+  COMMAND $<TARGET_FILE:DualJSourceControlFlowTests>
+  DEPENDS DualJSourceControlFlowTests
+  USES_TERMINAL
+)
+
+add_dependencies(check-dualj-source-results
+  DualJSourceControlFlowTests
 )
 
 add_executable(DualJMLIRDataflowAdapterTests EXCLUDE_FROM_ALL

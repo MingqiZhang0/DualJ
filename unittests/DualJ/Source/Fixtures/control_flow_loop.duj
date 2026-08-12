@@ -1,0 +1,8 @@
+function control_flow_loop(cond: Bool)
+  x: Int64
+  while cond
+    x = 1
+    break
+  end
+  ()
+end

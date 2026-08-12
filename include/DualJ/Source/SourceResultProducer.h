@@ -11,6 +11,7 @@
 #include "DualJ/Semantics/FunctionResultEvidence.h"
 #include "DualJ/Semantics/FunctionResultTypeChecking.h"
 #include "DualJ/Semantics/SemanticState.h"
+#include "DualJ/Source/SourceControlFlowAnalysis.h"
 #include "DualJ/Source/SourceLexicalResolution.h"
 #include "DualJ/Source/SourceSyntax.h"
 
@@ -35,9 +36,14 @@ enum class SourceDiagnosticKind : std::uint8_t {
   InvalidOperandType,
   UseOfUninitializedBinding,
   UseAfterMove,
+  PossiblyUninitializedUse,
+  PossiblyMovedUse,
+  LoopCarriedMovedValue,
   AssignmentTypeMismatch,
   AssignmentTransferUnavailable,
   AssignmentControlFlowUnsupported,
+  ExpressionEffectUnavailable,
+  IterableEffectUnavailable,
   DuplicateBindingInScope,
   AssignmentTargetResolutionError,
   CaptureSemanticsUnavailable,
@@ -89,7 +95,7 @@ public:
   virtual ~SourceDiscardabilityAuthority() = default;
 
   [[nodiscard]] virtual SourceDiscardabilityDecision
-  query(const SourceDiscardQuery& query) const = 0;
+  query(const SourceDiscardQuery &query) const = 0;
 };
 
 // The production fallback is deliberately conservative. Embedders must
@@ -98,7 +104,7 @@ class ConservativeSourceDiscardabilityAuthority final
     : public SourceDiscardabilityAuthority {
 public:
   [[nodiscard]] SourceDiscardabilityDecision
-  query(const SourceDiscardQuery&) const override {
+  query(const SourceDiscardQuery &) const override {
     return SourceDiscardabilityDecision::Unknown;
   }
 };
@@ -133,14 +139,14 @@ public:
   virtual ~SourceIterationAuthority() = default;
 
   [[nodiscard]] virtual SourceIterationResolution
-  resolve(const SourceIterationQuery& query) const = 0;
+  resolve(const SourceIterationQuery &query) const = 0;
 };
 
 class ConservativeSourceIterationAuthority final
     : public SourceIterationAuthority {
 public:
   [[nodiscard]] SourceIterationResolution
-  resolve(const SourceIterationQuery&) const override {
+  resolve(const SourceIterationQuery &) const override {
     return SourceIterationResolution::unknown();
   }
 };
@@ -191,14 +197,22 @@ struct SourceKnownCallable {
 
 struct SourceSemanticAuthorities {
   std::span<const SourceKnownCallable> callables;
-  const SourceDiscardabilityAuthority& discardability;
-  const SourceIterationAuthority& iteration;
+  const SourceDiscardabilityAuthority &discardability;
+  const SourceIterationAuthority &iteration;
 };
 
 struct SourceResultObservation {
   SourceResultOrigin origin;
   SourceSpan span;
   semantics::FunctionResultExitObservation step230;
+  // Concrete on straight-line paths; CurrentBinding after an abstract join.
+  // The latter is a lowering carrier fact, never a ValueInstanceId alias.
+  enum class CarrierKind : std::uint8_t { None, ConcreteValue, CurrentBinding };
+  enum class CarrierTransfer : std::uint8_t { None, Copy, Move };
+  CarrierKind carrierKind = CarrierKind::None;
+  CarrierTransfer carrierTransfer = CarrierTransfer::None;
+  std::optional<semantics::ValueInstanceId> concreteValue;
+  std::optional<semantics::BindingId> currentBinding;
 };
 
 struct SourceCallableDiscipline {
@@ -230,12 +244,14 @@ struct SourceFunctionResultAnalysis {
   std::vector<SourceBindingStateSnapshot> finalBindings;
   std::size_t activeCleanupCount = 0;
   std::size_t retiredCleanupCount = 0;
+  std::size_t semanticValueCount = 0;
 };
 
 struct SourceProgramResultAnalysis {
   std::vector<SourceSyntaxDiagnostic> syntaxDiagnostics;
   std::vector<SourceDiagnostic> programDiagnostics;
   SourceLexicalResolutionResult lexical;
+  SourceControlFlowAnalysisResult controlFlow;
   // Preorder by callable declaration; nested callables are independent entries.
   std::vector<SourceFunctionResultAnalysis> functions;
 
@@ -244,7 +260,7 @@ struct SourceProgramResultAnalysis {
 
 [[nodiscard]] SourceProgramResultAnalysis
 analyzeDualJSourceResults(std::string_view source,
-                          const SourceSemanticAuthorities& authorities);
+                          const SourceSemanticAuthorities &authorities);
 
 } // namespace dualj::source
 

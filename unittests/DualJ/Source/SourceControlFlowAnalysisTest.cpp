@@ -1,0 +1,795 @@
+#include <algorithm>
+#include <chrono>
+#include <fstream>
+#include <iostream>
+#include <source_location>
+#include <span>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "DualJ/Source/SourceControlFlowAnalysis.h"
+
+using namespace dualj::semantics;
+using namespace dualj::source;
+
+namespace {
+
+std::size_t assertions = 0;
+std::size_t generatedBranchCases = 0;
+std::size_t generatedLoopCases = 0;
+std::size_t fixedPointCertificates = 0;
+std::size_t joinLawCertificates = 0;
+std::size_t quantityCases = 0;
+std::size_t cleanupCases = 0;
+std::size_t postJoinCases = 0;
+constexpr std::size_t fixtureCases = 5;
+
+[[nodiscard]] bool
+expect(bool condition,
+       std::source_location location = std::source_location::current()) {
+  ++assertions;
+  if (!condition)
+    std::cerr << "failed assertion at " << location.line() << "\n";
+  return condition;
+}
+
+class Authority final : public SourceControlFlowAuthority {
+public:
+  [[nodiscard]] SourceFlowCallResolution
+  resolveCall(std::string_view name,
+              std::span<const SourceFlowValueType> arguments,
+              SourceSpan) const override {
+    if (name == "make_vector" && arguments.empty())
+      return {SourceFlowCallCompletion::Normal,
+              SourceFlowValueType::mvm(MvmTypeKind::VectorFloat64),
+              {}};
+    if (name == "panic" && arguments.empty())
+      return {SourceFlowCallCompletion::Diverges, std::nullopt, {}};
+    if (name == "touch" && arguments.size() == 1)
+      return {SourceFlowCallCompletion::Normal,
+              arguments.front(),
+              {SourceFlowArgumentEffect::Read}};
+    if (name == "read_vector" && arguments.size() == 1 &&
+        arguments.front() ==
+            SourceFlowValueType::mvm(MvmTypeKind::VectorFloat64))
+      return {SourceFlowCallCompletion::Normal,
+              SourceFlowValueType::mvm(MvmTypeKind::Bool),
+              {SourceFlowArgumentEffect::Read}};
+    if (name == "consume" && arguments.size() == 1 &&
+        arguments.front() ==
+            SourceFlowValueType::mvm(MvmTypeKind::VectorFloat64))
+      return {SourceFlowCallCompletion::Normal,
+              SourceFlowValueType::unit(),
+              {SourceFlowArgumentEffect::Consume}};
+    if (name == "consume_condition" && arguments.size() == 1 &&
+        arguments.front() ==
+            SourceFlowValueType::mvm(MvmTypeKind::VectorFloat64))
+      return {SourceFlowCallCompletion::Normal,
+              SourceFlowValueType::mvm(MvmTypeKind::Bool),
+              {SourceFlowArgumentEffect::Consume}};
+    if (name == "consume_iterable" && arguments.size() == 1 &&
+        arguments.front() ==
+            SourceFlowValueType::mvm(MvmTypeKind::VectorFloat64))
+      return {SourceFlowCallCompletion::Normal,
+              SourceFlowValueType::mvm(MvmTypeKind::Int64),
+              {SourceFlowArgumentEffect::Consume}};
+    if (name == "unknown_effect")
+      return {SourceFlowCallCompletion::Unavailable, std::nullopt,
+              std::vector<SourceFlowArgumentEffect>(
+                  arguments.size(), SourceFlowArgumentEffect::Unavailable)};
+    return {SourceFlowCallCompletion::Invalid, std::nullopt,
+            std::vector<SourceFlowArgumentEffect>(
+                arguments.size(), SourceFlowArgumentEffect::Read)};
+  }
+
+  [[nodiscard]] SourceFlowIterationResolution
+  resolveIteration(SourceFlowValueType iterable, SourceSpan) const override {
+    if (iterable == SourceFlowValueType::mvm(MvmTypeKind::Int64))
+      return {SourceFlowIterationResolutionKind::KnownFreshOwnedElement,
+              MvmTypeKind::Float64};
+    return {SourceFlowIterationResolutionKind::Unknown, std::nullopt};
+  }
+};
+
+const Authority authority;
+
+[[nodiscard]] std::string fixture(std::string_view name) {
+  std::ifstream input(std::string{DUALJ_SOURCE_FIXTURE_DIR} + "/" +
+                      std::string{name});
+  std::ostringstream contents;
+  contents << input.rdbuf();
+  return contents.str();
+}
+
+struct Analysis {
+  SourceParseResult syntax;
+  SourceLexicalResolutionResult lexical;
+  SourceControlFlowAnalysisResult flow;
+};
+
+[[nodiscard]] Analysis analyze(std::string_view source) {
+  Analysis result;
+  result.syntax = parseDualJSource(source);
+  result.lexical = resolveSourceSyntaxLexically(result.syntax);
+  result.flow =
+      analyzeSourceControlFlow(result.syntax, result.lexical, authority);
+  return result;
+}
+
+[[nodiscard]] const SourceControlFlowFunctionResult *
+function(const Analysis &analysis, std::string_view name) {
+  for (const auto &callable : analysis.lexical.callables)
+    if (callable.name == name)
+      return analysis.flow.findFunction(callable.id);
+  return nullptr;
+}
+
+[[nodiscard]] const SourceBindingFlowFact *
+binding(const SourceFlowEnvironment &environment,
+        const SourceLexicalResolutionResult &lexical, std::string_view name) {
+  for (const auto &declaration : lexical.declarations) {
+    if (declaration.name != name || !declaration.binding.has_value())
+      continue;
+    for (const auto &fact : environment.bindings)
+      if (fact.core.binding == *declaration.binding)
+        return &fact;
+  }
+  return nullptr;
+}
+
+[[nodiscard]] bool hasDiagnostic(const SourceControlFlowFunctionResult &result,
+                                 SourceControlFlowDiagnosticKind kind) {
+  for (const auto &diagnostic : result.diagnostics)
+    if (diagnostic.kind == kind)
+      return true;
+  return false;
+}
+
+[[nodiscard]] bool branchCasesHold() {
+  constexpr std::string_view source = R"duj(
+function both(flag: Bool)
+  x: Int64
+  if flag
+    x = 1
+  else
+    x = 2
+  end
+  touch(x)
+end
+function one(flag: Bool)
+  x: Int64
+  if flag
+    x = 1
+  end
+  touch(x)
+end
+function returned(flag: Bool)
+  x: Int64
+  if flag
+    return 1
+  else
+    x = 2
+  end
+  touch(x)
+end
+function all_return(flag: Bool)
+  if flag
+    return 1
+  else
+    return 2
+  end
+end
+function local(flag: Bool)
+  if flag
+    x = 1
+  else
+    x = 2
+  end
+end
+)duj";
+  const auto analysis = analyze(source);
+  const auto *both = function(analysis, "both");
+  const auto *one = function(analysis, "one");
+  const auto *returned = function(analysis, "returned");
+  const auto *allReturn = function(analysis, "all_return");
+  const auto *local = function(analysis, "local");
+  if (!expect(analysis.syntax.complete()) ||
+      !expect(both != nullptr && one != nullptr && returned != nullptr &&
+              allReturn != nullptr && local != nullptr) ||
+      !expect(!hasDiagnostic(
+          *both, SourceControlFlowDiagnosticKind::PossiblyUninitializedUse)) ||
+      !expect(hasDiagnostic(
+          *one, SourceControlFlowDiagnosticKind::PossiblyUninitializedUse)) ||
+      !expect(!hasDiagnostic(
+          *returned,
+          SourceControlFlowDiagnosticKind::PossiblyUninitializedUse)) ||
+      !expect(!allReturn->normal.reachable()) ||
+      !expect(allReturn->abrupt.size() == 2) ||
+      !expect(local->normal.reachable()))
+    return false;
+  // Sibling locals are absent from the enclosing post-if domain.
+  return expect(binding(*local->normal.environment, analysis.lexical, "x") ==
+                nullptr);
+}
+
+[[nodiscard]] bool sourceEnvironmentLawsHold() {
+  const SourceSpan first{{0, 1, 1}, {1, 1, 2}};
+  const SourceSpan second{{2, 1, 3}, {3, 1, 4}};
+  const auto causes = [&](std::uint8_t bits) {
+    return SourceAbsentCauseSummary{
+        bits,
+        (bits & static_cast<std::uint8_t>(SourceAbsentCause::NeverInitialized))
+            ? std::optional<SourceSpan>{first}
+            : std::nullopt,
+        (bits & static_cast<std::uint8_t>(SourceAbsentCause::MovedFrom))
+            ? std::optional<SourceSpan>{second}
+            : std::nullopt};
+  };
+  const auto env = [&](InitState init, IdentityState identity,
+                       std::uint8_t bits) {
+    return SourceFlowEnvironment{{SourceBindingFlowFact{
+        DataflowBindingFact{BindingId{1}, MvmTypeKind::VectorFloat64, init,
+                            identity},
+        causes(bits), first, SourceOwnershipFlowState::Owned}}};
+  };
+  const std::uint8_t never =
+      static_cast<std::uint8_t>(SourceAbsentCause::NeverInitialized);
+  const std::uint8_t moved =
+      static_cast<std::uint8_t>(SourceAbsentCause::MovedFrom);
+  const std::vector<SourceFlowEnvironment> states{
+      env(InitState::Uninitialized, IdentityState::none(), never),
+      env(InitState::Uninitialized, IdentityState::none(), moved),
+      env(InitState::Initialized, IdentityState::exact(ValueInstanceId{1}), 0),
+      env(InitState::Initialized, IdentityState::exact(ValueInstanceId{2}), 0),
+      env(InitState::Initialized, IdentityState::choice(), 0),
+      env(InitState::Initialized, IdentityState::unknown(), 0),
+      env(InitState::MaybeInitialized, IdentityState::exact(ValueInstanceId{1}),
+          never),
+      env(InitState::MaybeInitialized, IdentityState::choice(), never | moved),
+      env(InitState::MaybeInitialized, IdentityState::unknown(), moved)};
+  for (const auto &lhs : states) {
+    if (!expect(isSourceFlowEnvironmentWellFormed(lhs)))
+      return false;
+    const auto idempotent = joinSourceFlowEnvironments(lhs, lhs);
+    if (!expect(idempotent.has_value() && *idempotent == lhs))
+      return false;
+    for (const auto &rhs : states) {
+      const auto forward = joinSourceFlowEnvironments(lhs, rhs);
+      const auto reverse = joinSourceFlowEnvironments(rhs, lhs);
+      if (!expect(forward.has_value() && reverse.has_value() &&
+                  *forward == *reverse))
+        return false;
+      for (const auto &third : states) {
+        const auto left = joinSourceFlowEnvironments(*forward, third);
+        const auto rightPair = joinSourceFlowEnvironments(rhs, third);
+        const auto right = joinSourceFlowEnvironments(lhs, *rightPair);
+        ++joinLawCertificates;
+        if (!expect(left.has_value() && right.has_value() && *left == *right))
+          return false;
+      }
+    }
+  }
+  const auto reachable = SourceNormalFlow::reachable(states.front());
+  const auto bottom = SourceNormalFlow::noNormalFlow();
+  if (!expect(joinSourceNormalFlows(bottom, reachable).environment ==
+              reachable.environment) ||
+      !expect(joinSourceNormalFlows(reachable, bottom).environment ==
+              reachable.environment))
+    return false;
+  auto missing = states.front();
+  missing.bindings.clear();
+  auto wrongType = states.front();
+  wrongType.bindings.front().core.type = MvmTypeKind::Int64;
+  return expect(!joinSourceFlowEnvironments(states.front(), missing)
+                     .has_value()) &&
+         expect(!joinSourceFlowEnvironments(states.front(), wrongType)
+                     .has_value());
+}
+
+[[nodiscard]] bool fixtureCasesHold() {
+  constexpr std::string_view names[] = {
+      "control_flow_branch.duj", "control_flow_loop.duj",
+      "control_flow_move.duj", "control_flow_abrupt.duj",
+      "control_flow_quantity.duj"};
+  for (const auto name : names) {
+    const auto source = fixture(name);
+    const auto analysis = analyze(source);
+    if (!expect(!source.empty()) || !expect(analysis.syntax.complete()) ||
+        !expect(analysis.flow.functions.size() == 1) ||
+        !expect(analysis.flow.functions.front().valueInstanceAllocations == 0))
+      return false;
+  }
+  for (const auto &entry : quantitySymbolCatalog()) {
+    const std::string name =
+        std::string{"\\\\"} + std::string{entry.sourceCommand};
+    const auto source =
+        std::string{"function catalog_q(flag: Bool, cond: Bool)\n  "} + name +
+        ": Int64\n  if flag\n    " + name + " = 1\n  else\n    " + name +
+        " = 2\n  end\n  while cond\n    " + name +
+        " = 3\n    break\n  end\n  touch(" + name + ")\nend\n";
+    const auto analysis = analyze(source);
+    const auto *result = function(analysis, "catalog_q");
+    ++quantityCases;
+    if (!expect(analysis.syntax.complete() && result != nullptr) ||
+        !expect(result->diagnostics.empty() && result->loops.size() == 1))
+      return false;
+  }
+  return true;
+}
+
+[[nodiscard]] bool postJoinAndCleanupCasesHold() {
+  constexpr std::string_view source = R"duj(
+function move_after(flag: Bool)
+  x: VectorFloat64
+  if flag
+    x = make_vector()
+  else
+    x = make_vector()
+  end
+  y = x
+  y
+end
+function maybe_overwrite(flag: Bool)
+  x: VectorFloat64
+  if flag
+    x = make_vector()
+  end
+  x = make_vector()
+  x
+end
+function branch_return(flag: Bool)
+  x: VectorFloat64
+  if flag
+    x = make_vector()
+  else
+    x = make_vector()
+  end
+  return x
+end
+function one_arm_owned(flag: Bool)
+  x: VectorFloat64
+  if flag
+    x = make_vector()
+  end
+  ()
+end
+function one_arm_move(flag: Bool)
+  v = make_vector()
+  if flag
+    y = v
+  end
+  ()
+end
+function branch_local_owned(flag: Bool)
+  if flag
+    local = make_vector()
+  else
+    ()
+  end
+  ()
+end
+function loop_owned(cond: Bool)
+  x: VectorFloat64
+  while cond
+    x = make_vector()
+  end
+  ()
+end
+function both_arm_owned(flag: Bool)
+  x: VectorFloat64
+  if flag
+    x = make_vector()
+  else
+    x = make_vector()
+  end
+  ()
+end
+function loop_reinitialize(cond: Bool)
+  v = make_vector()
+  while cond
+    consume(v)
+    v = make_vector()
+  end
+  ()
+end
+function scalar_copy(flag: Bool)
+  x: Int64
+  if flag
+    x = 1
+  else
+    x = 2
+  end
+  y = x
+  touch(y)
+end
+function parameter_rebind(x: VectorFloat64, flag: Bool)
+  if flag
+    x = make_vector()
+  end
+  read_vector(x)
+end
+function parameter_return(x: VectorFloat64, flag: Bool)
+  if flag
+    x = make_vector()
+  end
+  return x
+end
+function borrowed_parameter_cleanup(x: VectorFloat64)
+  read_vector(x)
+  ()
+end
+)duj";
+  const auto analysis = analyze(source);
+  const auto *moved = function(analysis, "move_after");
+  const auto *overwrite = function(analysis, "maybe_overwrite");
+  const auto *returned = function(analysis, "branch_return");
+  const auto *oneArmOwned = function(analysis, "one_arm_owned");
+  const auto *oneArmMove = function(analysis, "one_arm_move");
+  const auto *branchLocal = function(analysis, "branch_local_owned");
+  const auto *loopOwned = function(analysis, "loop_owned");
+  const auto *bothArmOwned = function(analysis, "both_arm_owned");
+  const auto *loopReinitialize = function(analysis, "loop_reinitialize");
+  const auto *scalarCopy = function(analysis, "scalar_copy");
+  const auto *parameterRebind = function(analysis, "parameter_rebind");
+  const auto *parameterReturn = function(analysis, "parameter_return");
+  const auto *borrowedParameterCleanup =
+      function(analysis, "borrowed_parameter_cleanup");
+  if (!expect(moved != nullptr && overwrite != nullptr &&
+              returned != nullptr) ||
+      !expect(oneArmOwned != nullptr && oneArmMove != nullptr &&
+              branchLocal != nullptr && loopOwned != nullptr &&
+              bothArmOwned != nullptr && loopReinitialize != nullptr &&
+              scalarCopy != nullptr && parameterRebind != nullptr &&
+              parameterReturn != nullptr &&
+              borrowedParameterCleanup != nullptr) ||
+      !expect(moved->valueInstanceAllocations == 0 &&
+              overwrite->valueInstanceAllocations == 0 &&
+              returned->valueInstanceAllocations == 0))
+    return false;
+  const auto *x = binding(*moved->normal.environment, analysis.lexical, "x");
+  const auto *y = binding(*moved->normal.environment, analysis.lexical, "y");
+  if (!expect(x != nullptr && y != nullptr) ||
+      !expect(x->core.init == InitState::Uninitialized &&
+              x->absentCauses.contains(SourceAbsentCause::MovedFrom)) ||
+      !expect(y->core.init == InitState::Initialized))
+    return false;
+  bool conditionalRetire = false;
+  for (const auto &action : overwrite->cleanup)
+    conditionalRetire =
+        conditionalRetire ||
+        action.action == SourceCleanupFlowActionKind::RetireCurrentIfPresent;
+  bool stageCurrent = false;
+  for (const auto &action : returned->cleanup)
+    stageCurrent =
+        stageCurrent ||
+        action.action == SourceCleanupFlowActionKind::StageCurrentResult;
+  const auto hasAction = [](const SourceControlFlowFunctionResult &function,
+                            SourceCleanupFlowActionKind kind) {
+    for (const auto &action : function.cleanup)
+      if (action.action == kind)
+        return true;
+    return false;
+  };
+  cleanupCases += 11;
+  postJoinCases += 6;
+  return expect(conditionalRetire) && expect(stageCurrent) &&
+         expect(returned->abrupt.size() == 1 &&
+                returned->abrupt.front().kind ==
+                    SourceAbruptFlowKind::Return) &&
+         expect(hasAction(
+             *oneArmOwned,
+             SourceCleanupFlowActionKind::DischargeCurrentIfPresent)) &&
+         expect(hasAction(
+             *oneArmMove,
+             SourceCleanupFlowActionKind::DischargeCurrentIfPresent)) &&
+         expect(hasAction(*branchLocal,
+                          SourceCleanupFlowActionKind::DischargeCurrent)) &&
+         expect(hasAction(
+             *loopOwned,
+             SourceCleanupFlowActionKind::DischargeCurrentIfPresent)) &&
+         expect(hasAction(*bothArmOwned,
+                          SourceCleanupFlowActionKind::DischargeCurrent)) &&
+         expect(hasAction(*loopReinitialize,
+                          SourceCleanupFlowActionKind::DischargeCurrent)) &&
+         expect(!hasDiagnostic(
+             *scalarCopy,
+             SourceControlFlowDiagnosticKind::PossiblyUninitializedUse)) &&
+         expect(
+             !hasDiagnostic(
+                 *parameterRebind,
+                 SourceControlFlowDiagnosticKind::PossiblyUninitializedUse) &&
+             binding(*parameterRebind->normal.environment, analysis.lexical,
+                     "x")
+                     ->ownership == SourceOwnershipFlowState::MaybeOwned) &&
+         expect(hasDiagnostic(
+             *parameterReturn,
+             SourceControlFlowDiagnosticKind::AssignmentTransferUnavailable)) &&
+         expect(borrowedParameterCleanup->cleanup.empty());
+}
+
+[[nodiscard]] bool loopCasesHold() {
+  constexpr std::string_view source = R"duj(
+function zero(cond: Bool)
+  x: Int64
+  while cond
+    x = 1
+  end
+  touch(x)
+end
+function carried(cond: Bool)
+  v = make_vector()
+  while cond
+    consume(v)
+  end
+end
+function repaired(cond: Bool)
+  v = make_vector()
+  while cond
+    consume(v)
+    v = make_vector()
+  end
+  touch(v)
+end
+function targets(outer: Bool, inner: Bool)
+  x = 0
+  while outer
+    while inner
+      x = 1
+      break
+    end
+    continue
+  end
+  x
+end
+function loop_local_cleanup(cond: Bool)
+  while cond
+    local = make_vector()
+  end
+  ()
+end
+)duj";
+  const auto analysis = analyze(source);
+  const auto *zero = function(analysis, "zero");
+  const auto *carried = function(analysis, "carried");
+  const auto *repaired = function(analysis, "repaired");
+  const auto *targets = function(analysis, "targets");
+  const auto *loopLocalCleanup = function(analysis, "loop_local_cleanup");
+  if (!expect(zero != nullptr && carried != nullptr && repaired != nullptr &&
+              targets != nullptr && loopLocalCleanup != nullptr) ||
+      !expect(hasDiagnostic(
+          *zero, SourceControlFlowDiagnosticKind::PossiblyUninitializedUse)) ||
+      !expect(hasDiagnostic(
+          *carried, SourceControlFlowDiagnosticKind::LoopCarriedMovedValue)) ||
+      !expect(!hasDiagnostic(
+          *repaired, SourceControlFlowDiagnosticKind::LoopCarriedMovedValue)) ||
+      !expect(targets->loops.size() == 2))
+    return false;
+  for (const auto *item : {zero, carried, repaired, targets}) {
+    for (const auto &loop : item->loops) {
+      ++fixedPointCertificates;
+      if (!expect(loop.iterations > 0 &&
+                  loop.iterations <= loop.iterationBudget))
+        return false;
+    }
+  }
+  bool hasBackedgeDischarge = false;
+  for (const auto &action : loopLocalCleanup->cleanup)
+    hasBackedgeDischarge =
+        hasBackedgeDischarge ||
+        (action.edge == SourceCleanupFlowEdgeKind::LoopBackedge &&
+         action.action == SourceCleanupFlowActionKind::DischargeCurrent);
+  ++cleanupCases;
+  return expect(targets->loops[0].target != targets->loops[1].target) &&
+         expect(hasBackedgeDischarge);
+}
+
+[[nodiscard]] bool conditionAndIterableCasesHold() {
+  constexpr std::string_view source = R"duj(
+function diverging_condition()
+  if panic()
+    1
+  else
+    2
+  end
+end
+function unavailable_condition(x: Bool)
+  if unknown_effect(x)
+    1
+  else
+    2
+  end
+end
+function iterable_before_binder(xs: Int64)
+  for x in xs
+    touch(x)
+  end
+end
+function unavailable_iterable(xs: VectorFloat64)
+  for x in xs
+    touch(x)
+  end
+end
+function condition_transfer()
+  v = make_vector()
+  while consume_condition(v)
+    v = make_vector()
+  end
+end
+function iterable_transfer()
+  v = make_vector()
+  for x in consume_iterable(v)
+    touch(x)
+  end
+end
+)duj";
+  const auto analysis = analyze(source);
+  const auto *divergence = function(analysis, "diverging_condition");
+  const auto *unavailable = function(analysis, "unavailable_condition");
+  const auto *iterable = function(analysis, "iterable_before_binder");
+  const auto *unavailableIterable = function(analysis, "unavailable_iterable");
+  const auto *conditionTransfer = function(analysis, "condition_transfer");
+  const auto *iterableTransfer = function(analysis, "iterable_transfer");
+  const auto *conditionV =
+      conditionTransfer == nullptr || !conditionTransfer->normal.reachable()
+          ? nullptr
+          : binding(*conditionTransfer->normal.environment, analysis.lexical,
+                    "v");
+  const auto *iterableV =
+      iterableTransfer == nullptr || !iterableTransfer->normal.reachable()
+          ? nullptr
+          : binding(*iterableTransfer->normal.environment, analysis.lexical,
+                    "v");
+  return expect(divergence != nullptr && unavailable != nullptr &&
+                iterable != nullptr && unavailableIterable != nullptr &&
+                conditionTransfer != nullptr && iterableTransfer != nullptr) &&
+         expect(!divergence->normal.reachable() &&
+                !divergence->abrupt.empty() &&
+                divergence->abrupt.front().kind ==
+                    SourceAbruptFlowKind::Divergence) &&
+         expect(hasDiagnostic(
+             *unavailable,
+             SourceControlFlowDiagnosticKind::ExpressionEffectUnavailable)) &&
+         expect(iterable->loops.size() == 1) &&
+         expect(hasDiagnostic(
+             *unavailableIterable,
+             SourceControlFlowDiagnosticKind::IterableEffectUnavailable)) &&
+         expect(
+             conditionV != nullptr &&
+             conditionV->core.init == InitState::Uninitialized &&
+             conditionV->absentCauses.contains(SourceAbsentCause::MovedFrom)) &&
+         expect(iterableV != nullptr &&
+                iterableV->core.init == InitState::Uninitialized &&
+                iterableV->absentCauses.contains(SourceAbsentCause::MovedFrom));
+}
+
+[[nodiscard]] bool quantityCasesHold() {
+  constexpr std::string_view names[] = {"x", R"(\\psi)", R"(\\Sigma)",
+                                        R"(\\pi)", R"(\\hbar)"};
+  for (const auto name : names) {
+    const auto source = std::string{"function q(flag: Bool)\n  "} +
+                        std::string{name} + ": Int64\n  if flag\n    " +
+                        std::string{name} + " = 1\n  else\n    " +
+                        std::string{name} + " = 2\n  end\n  touch(" +
+                        std::string{name} + ")\nend\n";
+    const auto analysis = analyze(source);
+    const auto *result = function(analysis, "q");
+    ++quantityCases;
+    if (!expect(analysis.syntax.complete() && result != nullptr) ||
+        !expect(result->diagnostics.empty()))
+      return false;
+  }
+  return true;
+}
+
+[[nodiscard]] bool generatedCasesHold() {
+  for (std::size_t mask = 0; mask < 256; ++mask) {
+    const bool thenAssign = (mask & 1) != 0;
+    const bool elseAssign = (mask & 2) != 0;
+    const bool missingElse = (mask & 4) != 0;
+    const bool vector = (mask & 8) != 0;
+    std::string source = "function generated(flag: Bool)\n  x: ";
+    source += vector ? "VectorFloat64\n" : "Int64\n";
+    source += "  if flag\n";
+    if (thenAssign)
+      source += vector ? "    x = make_vector()\n" : "    x = 1\n";
+    else
+      source += "    ()\n";
+    if (!missingElse) {
+      source += "  else\n";
+      if (elseAssign)
+        source += vector ? "    x = make_vector()\n" : "    x = 2\n";
+      else
+        source += "    ()\n";
+    }
+    source += "  end\n  discard " + std::to_string(mask) + "\nend\n";
+    const auto analysis = analyze(source);
+    const auto *result = function(analysis, "generated");
+    ++generatedBranchCases;
+    if (!expect(analysis.syntax.complete() && result != nullptr) ||
+        !expect(result->valueInstanceAllocations == 0))
+      return false;
+  }
+  for (std::size_t mask = 0; mask < 160; ++mask) {
+    const bool initialize = (mask & 1) != 0;
+    const bool useContinue = (mask & 2) != 0;
+    const bool useBreak = (mask & 4) != 0;
+    std::string source =
+        "function generated_loop(cond: Bool)\n  x: Int64\n  while cond\n";
+    if (initialize)
+      source += "    x = 1\n";
+    if (useContinue)
+      source += "    continue\n";
+    if (useBreak)
+      source += "    break\n";
+    source += "  end\n  discard " + std::to_string(mask) + "\nend\n";
+    const auto analysis = analyze(source);
+    const auto *result = function(analysis, "generated_loop");
+    ++generatedLoopCases;
+    ++fixedPointCertificates;
+    if (!expect(analysis.syntax.complete() && result != nullptr) ||
+        !expect(result->loops.size() == 1 &&
+                result->loops.front().iterations <=
+                    result->loops.front().iterationBudget))
+      return false;
+  }
+  return true;
+}
+
+[[nodiscard]] bool largeStressHolds(double &elapsedMs, std::size_t &sourceBytes,
+                                    std::size_t &maximumLoopIterations) {
+  std::string source = "function stress(flag: Bool, cond: Bool)\n  x = 0\n";
+  constexpr std::size_t constructs = 400;
+  for (std::size_t index = 0; index < constructs; ++index) {
+    source += "  if flag\n    x = 1\n  else\n    x = 2\n  end\n";
+    if (index % 20 == 0)
+      source += "  while cond\n    x = 3\n    break\n  end\n";
+  }
+  source += "  x\nend\n";
+  sourceBytes = source.size();
+  const auto start = std::chrono::steady_clock::now();
+  const auto first = analyze(source);
+  const auto second = analyze(source);
+  elapsedMs = std::chrono::duration<double, std::milli>(
+                  std::chrono::steady_clock::now() - start)
+                  .count();
+  const auto *lhs = function(first, "stress");
+  const auto *rhs = function(second, "stress");
+  if (lhs != nullptr)
+    for (const auto &loop : lhs->loops)
+      maximumLoopIterations = std::max(maximumLoopIterations, loop.iterations);
+  return expect(lhs != nullptr && rhs != nullptr) &&
+         expect(lhs->normal.environment == rhs->normal.environment) &&
+         expect(lhs->diagnostics.size() == rhs->diagnostics.size()) &&
+         expect(lhs->valueInstanceAllocations == 0 &&
+                rhs->valueInstanceAllocations == 0);
+}
+
+} // namespace
+
+int main() {
+  double largeMs = 0.0;
+  std::size_t largeSourceBytes = 0;
+  std::size_t largeMaximumLoopIterations = 0;
+  if (!sourceEnvironmentLawsHold() || !fixtureCasesHold() ||
+      !branchCasesHold() || !postJoinAndCleanupCasesHold() ||
+      !loopCasesHold() || !conditionAndIterableCasesHold() ||
+      !quantityCasesHold() || !generatedCasesHold() ||
+      !largeStressHolds(largeMs, largeSourceBytes, largeMaximumLoopIterations))
+    return 1;
+  std::cout << "SOURCE_CONTROL_FLOW_ANALYSIS_TESTS_PASS assertions="
+            << assertions << " fixtures=" << fixtureCases
+            << " generated_branch_cases=" << generatedBranchCases
+            << " generated_loop_cases=" << generatedLoopCases
+            << " fixed_point_certificates=" << fixedPointCertificates
+            << " join_law_certificates=" << joinLawCertificates
+            << " quantity_cases=" << quantityCases
+            << " cleanup_cases=" << cleanupCases
+            << " post_join_operation_cases=" << postJoinCases
+            << " large_constructs=400 large_source_bytes=" << largeSourceBytes
+            << " large_max_fixed_point_iterations="
+            << largeMaximumLoopIterations << " large_two_pass_ms=" << largeMs
+            << "\n";
+  return 0;
+}

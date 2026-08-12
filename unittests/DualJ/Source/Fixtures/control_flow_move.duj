@@ -1,0 +1,10 @@
+function control_flow_move(flag: Bool)
+  x: VectorFloat64
+  if flag
+    x = make_vector()
+  else
+    x = make_vector()
+  end
+  y = x
+  y
+end

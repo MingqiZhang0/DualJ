@@ -12,8 +12,7 @@ namespace dualj::source {
 using namespace semantics;
 
 SourceExternalResultSemantic SourceExternalResultSemantic::normal(
-    FunctionResultValueType type,
-    FunctionResultOwnership ownership,
+    FunctionResultValueType type, FunctionResultOwnership ownership,
     SourceExternalRelationKind relation,
     std::optional<std::size_t> argumentIndex,
     std::optional<SourceExternalOwnedTransferKind> ownedTransfer) {
@@ -57,9 +56,10 @@ SourceIterationResolution SourceIterationResolution::invalid() {
 }
 
 bool SourceProgramResultAnalysis::successful() const {
-  if (!syntaxDiagnostics.empty() || !programDiagnostics.empty()) return false;
+  if (!syntaxDiagnostics.empty() || !programDiagnostics.empty())
+    return false;
   return std::all_of(
-      functions.begin(), functions.end(), [](const auto& function) {
+      functions.begin(), functions.end(), [](const auto &function) {
         return function.diagnostics.empty() && function.evidence.has_value() &&
                function.expectationCheck.has_value() &&
                function.expectationCheck->kind ==
@@ -69,7 +69,94 @@ bool SourceProgramResultAnalysis::successful() const {
 
 namespace {
 
-enum class TransferKind : std::uint8_t { Unit, Copy, Move, Borrow };
+[[nodiscard]] SourceFlowValueType flowType(FunctionResultValueType type) {
+  return type.kind == FunctionResultValueTypeKind::Unit
+             ? SourceFlowValueType::unit()
+             : SourceFlowValueType::mvm(*type.mvmType);
+}
+
+class ResultProducerFlowAuthority final : public SourceControlFlowAuthority {
+public:
+  explicit ResultProducerFlowAuthority(
+      const SourceSemanticAuthorities &authorities)
+      : authorities_(authorities) {}
+
+  [[nodiscard]] SourceFlowCallResolution
+  resolveCall(std::string_view name,
+              std::span<const SourceFlowValueType> arguments,
+              SourceSpan) const override {
+    for (const auto &callable : authorities_.callables) {
+      if (callable.name != name)
+        continue;
+      if (callable.parameterTypes.size() != arguments.size())
+        return {SourceFlowCallCompletion::Invalid, std::nullopt,
+                std::vector<SourceFlowArgumentEffect>(
+                    arguments.size(), SourceFlowArgumentEffect::Read)};
+      for (std::size_t index = 0; index < arguments.size(); ++index)
+        if (flowType(callable.parameterTypes[index]) != arguments[index])
+          return {SourceFlowCallCompletion::Invalid, std::nullopt,
+                  std::vector<SourceFlowArgumentEffect>(
+                      arguments.size(), SourceFlowArgumentEffect::Read)};
+      if (callable.result.completion == SourceExternalCompletionKind::Diverges)
+        return {SourceFlowCallCompletion::Diverges, std::nullopt,
+                std::vector<SourceFlowArgumentEffect>(
+                    arguments.size(), SourceFlowArgumentEffect::Read)};
+      if (!callable.result.type.has_value())
+        return {SourceFlowCallCompletion::Unavailable, std::nullopt,
+                std::vector<SourceFlowArgumentEffect>(
+                    arguments.size(), SourceFlowArgumentEffect::Unavailable)};
+      // The current source-call contract performs read-only argument access.
+      // Consume/mutate calls require a future explicit effect summary and are
+      // not inferred from result ownership.
+      return {SourceFlowCallCompletion::Normal, flowType(*callable.result.type),
+              std::vector<SourceFlowArgumentEffect>(
+                  arguments.size(), SourceFlowArgumentEffect::Read)};
+    }
+    return {SourceFlowCallCompletion::Invalid, std::nullopt,
+            std::vector<SourceFlowArgumentEffect>(
+                arguments.size(), SourceFlowArgumentEffect::Read)};
+  }
+
+  [[nodiscard]] SourceFlowIterationResolution
+  resolveIteration(SourceFlowValueType iterable,
+                   SourceSpan span) const override {
+    if (iterable.kind != SourceFlowValueTypeKind::Mvm)
+      return {SourceFlowIterationResolutionKind::Invalid, std::nullopt};
+    // Match the existing narrow parameter adapter: Copy-semantic values are
+    // independently readable; the aggregate fallback is caller-retained.
+    const auto ownership =
+        assignmentModeForType(*iterable.mvmType) == AssignmentMode::Copy
+            ? FunctionResultOwnership::Owned
+            : FunctionResultOwnership::Borrowed;
+    const auto relation =
+        ownership == FunctionResultOwnership::Owned
+            ? FunctionResultRelationKind::SemanticallyIndependent
+            : FunctionResultRelationKind::SameValueInstanceAs;
+    const auto resolved = authorities_.iteration.resolve(
+        SourceIterationQuery{FunctionResultValueType::mvm(*iterable.mvmType),
+                             ownership, relation, span});
+    switch (resolved.kind) {
+    case SourceIterationResolutionKind::KnownFreshOwnedElement:
+      if (!resolved.elementType.has_value() ||
+          resolved.elementType->kind != FunctionResultValueTypeKind::Mvm)
+        return {SourceFlowIterationResolutionKind::Invalid, std::nullopt};
+      return {SourceFlowIterationResolutionKind::KnownFreshOwnedElement,
+              resolved.elementType->mvmType};
+    case SourceIterationResolutionKind::Unknown:
+      return {SourceFlowIterationResolutionKind::Unknown, std::nullopt};
+    case SourceIterationResolutionKind::Unsupported:
+      return {SourceFlowIterationResolutionKind::Unsupported, std::nullopt};
+    case SourceIterationResolutionKind::Invalid:
+      return {SourceFlowIterationResolutionKind::Invalid, std::nullopt};
+    }
+    return {SourceFlowIterationResolutionKind::Invalid, std::nullopt};
+  }
+
+private:
+  const SourceSemanticAuthorities &authorities_;
+};
+
+enum class TransferKind : std::uint8_t { Unit, Copy, Move, Borrow, Unknown };
 
 struct TypedValue {
   FunctionResultValueType type;
@@ -119,31 +206,34 @@ struct Frame {
   std::uint64_t nextValue = 1;
   std::uint64_t nextStaging = 1;
   int loopDepth = 0;
-  int nonStraightLineDepth = 0;
+  int structuredControlDepth = 0;
+  const SourceControlFlowFunctionResult *flow = nullptr;
+  const SourceSyntaxNode *functionSyntax = nullptr;
+  bool abstractFlowMode = false;
 };
 
-// A loop body is one possible abstract iteration, not callable-final state.
-// Diagnostics, abrupt effects, discipline bits, and monotonic ID counters are
-// intentionally outside this checkpoint. Named bindings and the registries
-// which can make a value live after the loop are restored on scope exit.
-struct LoopBodyStateCheckpoint {
+// The result adapter evaluates one representative iteration for path-local
+// concrete return facts. Diagnostics, abrupt effects, discipline bits, and ID
+// counters are intentionally outside this saved registry. This is not loop
+// flow authority; SourceControlFlowAnalysis computes the stable head/exit.
+struct ConcreteIterationState {
   std::vector<Binding> bindings;
   std::vector<ValueRecord> values;
   std::vector<CleanupObligation> cleanup;
   std::vector<ValueLifetimeProvenance> provenance;
 };
 
-[[nodiscard]] LoopBodyStateCheckpoint
-checkpointLoopBodyState(const Frame& frame) {
-  return LoopBodyStateCheckpoint{frame.bindings, frame.values, frame.cleanup,
-                                 frame.provenance};
+[[nodiscard]] ConcreteIterationState
+saveConcreteIterationState(const Frame &frame) {
+  return ConcreteIterationState{frame.bindings, frame.values, frame.cleanup,
+                                frame.provenance};
 }
 
-void restoreLoopBodyState(Frame& frame, LoopBodyStateCheckpoint checkpoint) {
-  frame.bindings = std::move(checkpoint.bindings);
-  frame.values = std::move(checkpoint.values);
-  frame.cleanup = std::move(checkpoint.cleanup);
-  frame.provenance = std::move(checkpoint.provenance);
+void restoreConcreteIterationState(Frame &frame, ConcreteIterationState state) {
+  frame.bindings = std::move(state.bindings);
+  frame.values = std::move(state.values);
+  frame.cleanup = std::move(state.cleanup);
+  frame.provenance = std::move(state.provenance);
 }
 
 [[nodiscard]] FunctionResultValueType unitType() {
@@ -151,8 +241,9 @@ void restoreLoopBodyState(Frame& frame, LoopBodyStateCheckpoint checkpoint) {
 }
 
 [[nodiscard]] std::optional<FunctionResultValueType>
-resolveSemanticType(const SourceTypeReferenceSyntax& type) {
-  if (type.spelling == "Unit") return FunctionResultValueType::unit();
+resolveSemanticType(const SourceTypeReferenceSyntax &type) {
+  if (type.spelling == "Unit")
+    return FunctionResultValueType::unit();
   if (type.spelling == "Int64")
     return FunctionResultValueType::mvm(MvmTypeKind::Int64);
   if (type.spelling == "Float64")
@@ -176,16 +267,14 @@ resolveSemanticType(const SourceTypeReferenceSyntax& type) {
 }
 
 void addDiagnostic(
-    Frame& frame,
-    SourceDiagnosticKind kind,
-    SourceSpan span,
+    Frame &frame, SourceDiagnosticKind kind, SourceSpan span,
     std::string message,
     std::optional<SourceResultOrigin> resultOrigin = std::nullopt) {
   frame.diagnostics.push_back(
       SourceDiagnostic{kind, span, std::move(message), resultOrigin});
 }
 
-void mergeAbrupt(Effect& destination, Effect source) {
+void mergeAbrupt(Effect &destination, Effect source) {
   destination.exits.insert(destination.exits.end(),
                            std::make_move_iterator(source.exits.begin()),
                            std::make_move_iterator(source.exits.end()));
@@ -204,25 +293,25 @@ void mergeAbrupt(Effect& destination, Effect source) {
 
 class Analyzer {
 public:
-  Analyzer(const SourceSemanticAuthorities& authorities,
-           SourceProgramResultAnalysis& result,
-           bool syntaxComplete)
+  Analyzer(const SourceSemanticAuthorities &authorities,
+           SourceProgramResultAnalysis &result, bool syntaxComplete)
       : authorities_(authorities), result_(result), lexical_(result.lexical),
         syntaxComplete_(syntaxComplete) {}
 
-  void analyzeRoots(const SourceParseResult& parsed) {
-    for (const auto& root : parsed.roots) {
-      if (root->kind == SourceSyntaxKind::Function) analyzeFunction(*root);
-      else diagnoseOutsideCallable(*root, 0);
+  void analyzeRoots(const SourceParseResult &parsed) {
+    for (const auto &root : parsed.roots) {
+      if (root->kind == SourceSyntaxKind::Function)
+        analyzeFunction(*root);
+      else
+        diagnoseOutsideCallable(*root, 0);
     }
   }
 
 private:
-  [[nodiscard]] const SourceLexicalDeclarationRecord*
-  lexicalDeclarationAt(SourceSpan span,
-                       SourceLexicalDeclarationKind kind,
+  [[nodiscard]] const SourceLexicalDeclarationRecord *
+  lexicalDeclarationAt(SourceSpan span, SourceLexicalDeclarationKind kind,
                        LexicalCallableId callable) const {
-    for (const auto& declaration : lexical_.declarations) {
+    for (const auto &declaration : lexical_.declarations) {
       if (declaration.span == span && declaration.kind == kind &&
           declaration.callableOwner == callable)
         return &declaration;
@@ -230,15 +319,16 @@ private:
     return nullptr;
   }
 
-  [[nodiscard]] const SourceLexicalResolutionRecord*
-  lexicalResolution(const SourceSyntaxNode& node,
+  [[nodiscard]] const SourceLexicalResolutionRecord *
+  lexicalResolution(const SourceSyntaxNode &node,
                     SourceLexicalUseKind kind) const {
     return lexical_.findResolution(node.nameSpan.value_or(node.span), kind);
   }
 
-  void importLexicalDiagnostics(Frame& frame) {
-    for (const auto& diagnostic : lexical_.diagnostics) {
-      if (diagnostic.callableOwner != frame.lexicalCallable) continue;
+  void importLexicalDiagnostics(Frame &frame) {
+    for (const auto &diagnostic : lexical_.diagnostics) {
+      if (diagnostic.callableOwner != frame.lexicalCallable)
+        continue;
       SourceDiagnosticKind kind;
       switch (diagnostic.kind) {
       case SourceLexicalDiagnosticKind::DuplicateBindingInScope:
@@ -258,24 +348,144 @@ private:
     }
   }
 
-  [[nodiscard]] BindingId newBinding(Frame& frame) {
+  void importControlFlowDiagnostics(Frame &frame) {
+    if (frame.flow == nullptr)
+      return;
+    for (const auto &diagnostic : frame.flow->diagnostics) {
+      SourceDiagnosticKind kind = SourceDiagnosticKind::AnalysisIncomplete;
+      switch (diagnostic.kind) {
+      case SourceControlFlowDiagnosticKind::UseOfUninitializedBinding:
+        kind = SourceDiagnosticKind::UseOfUninitializedBinding;
+        break;
+      case SourceControlFlowDiagnosticKind::PossiblyUninitializedUse:
+        kind = SourceDiagnosticKind::PossiblyUninitializedUse;
+        break;
+      case SourceControlFlowDiagnosticKind::UseAfterMove:
+        kind = SourceDiagnosticKind::UseAfterMove;
+        break;
+      case SourceControlFlowDiagnosticKind::PossiblyMovedUse:
+        kind = SourceDiagnosticKind::PossiblyMovedUse;
+        break;
+      case SourceControlFlowDiagnosticKind::LoopCarriedMovedValue:
+        kind = SourceDiagnosticKind::LoopCarriedMovedValue;
+        break;
+      case SourceControlFlowDiagnosticKind::AssignmentTypeMismatch:
+        kind = SourceDiagnosticKind::AssignmentTypeMismatch;
+        break;
+      case SourceControlFlowDiagnosticKind::AssignmentTransferUnavailable:
+        kind = SourceDiagnosticKind::AssignmentTransferUnavailable;
+        break;
+      case SourceControlFlowDiagnosticKind::UnknownCallable:
+        kind = SourceDiagnosticKind::UnknownCallable;
+        break;
+      case SourceControlFlowDiagnosticKind::CallArgumentMismatch:
+        kind = SourceDiagnosticKind::CallArgumentMismatch;
+        break;
+      case SourceControlFlowDiagnosticKind::InvalidOperandType:
+        kind = SourceDiagnosticKind::InvalidOperandType;
+        break;
+      case SourceControlFlowDiagnosticKind::BreakOutsideLoop:
+        kind = SourceDiagnosticKind::BreakOutsideLoop;
+        break;
+      case SourceControlFlowDiagnosticKind::ContinueOutsideLoop:
+        kind = SourceDiagnosticKind::ContinueOutsideLoop;
+        break;
+      case SourceControlFlowDiagnosticKind::ExpressionEffectUnavailable:
+        kind = SourceDiagnosticKind::ExpressionEffectUnavailable;
+        break;
+      case SourceControlFlowDiagnosticKind::IterableEffectUnavailable:
+        kind = SourceDiagnosticKind::IterableEffectUnavailable;
+        break;
+      case SourceControlFlowDiagnosticKind::EnvironmentDomainMismatch:
+      case SourceControlFlowDiagnosticKind::EnvironmentTypeMismatch:
+      case SourceControlFlowDiagnosticKind::MissingVisibleBinding:
+      case SourceControlFlowDiagnosticKind::FixedPointInvariantFailure:
+      case SourceControlFlowDiagnosticKind::AnalysisIncomplete:
+        kind = SourceDiagnosticKind::AnalysisIncomplete;
+        break;
+      }
+      addDiagnostic(frame, kind, diagnostic.span, diagnostic.message);
+    }
+  }
+
+  [[nodiscard]] const SourceBindingFlowFact *
+  flowFactBefore(const SourceSyntaxNode &node, BindingId binding,
+                 const Frame &frame) const {
+    if (frame.flow == nullptr)
+      return nullptr;
+    const auto *point = frame.flow->findFlowPoint(node.span, node.kind);
+    if (point == nullptr || !point->before.reachable())
+      return nullptr;
+    for (const auto &fact : point->before.environment->bindings)
+      if (fact.core.binding == binding)
+        return &fact;
+    return nullptr;
+  }
+
+  [[nodiscard]] bool flowAssignmentAccepted(const SourceSyntaxNode &node,
+                                            BindingId binding,
+                                            const Frame &frame) const {
+    if (frame.flow == nullptr)
+      return false;
+    const auto *point = frame.flow->findFlowPoint(node.span, node.kind);
+    if (point == nullptr || !point->after.reachable())
+      return false;
+    for (const auto &fact : point->after.environment->bindings)
+      if (fact.core.binding == binding)
+        return fact.core.init == InitState::Initialized;
+    return false;
+  }
+
+  [[nodiscard]] bool
+  bindingAssignedInStructuredControl(const SourceSyntaxNode &node,
+                                     BindingId binding, SourceSpan use,
+                                     bool insideControl = false) const {
+    const bool childInside = insideControl ||
+                             node.kind == SourceSyntaxKind::If ||
+                             node.kind == SourceSyntaxKind::For ||
+                             node.kind == SourceSyntaxKind::While;
+    if (node.kind == SourceSyntaxKind::Assignment && insideControl &&
+        node.span.begin.offset < use.begin.offset) {
+      const auto *target =
+          lexicalResolution(node, SourceLexicalUseKind::AssignmentTarget);
+      if (target != nullptr && target->binding == binding)
+        return true;
+    }
+    for (const auto &child : node.children)
+      if (bindingAssignedInStructuredControl(*child, binding, use, childInside))
+        return true;
+    return false;
+  }
+
+  [[nodiscard]] static bool
+  containsStructuredControl(const SourceSyntaxNode &node) {
+    if (node.kind == SourceSyntaxKind::If ||
+        node.kind == SourceSyntaxKind::For ||
+        node.kind == SourceSyntaxKind::While)
+      return true;
+    for (const auto &child : node.children)
+      if (containsStructuredControl(*child))
+        return true;
+    return false;
+  }
+
+  [[nodiscard]] BindingId newBinding(Frame &frame) {
     return BindingId{frame.nextBinding++};
   }
-  [[nodiscard]] ValueInstanceId newValue(Frame& frame) {
+  [[nodiscard]] ValueInstanceId newValue(Frame &frame) {
     return ValueInstanceId{frame.nextValue++};
   }
-  [[nodiscard]] StagingId newStaging(Frame& frame) {
+  [[nodiscard]] StagingId newStaging(Frame &frame) {
     return StagingId{frame.nextStaging++};
   }
 
   [[nodiscard]] TypedValue
-  registerOwnedValue(Frame& frame,
-                     FunctionResultValueType type,
-                     SourceSpan span,
-                     TransferKind transfer,
+  registerOwnedValue(Frame &frame, FunctionResultValueType type,
+                     SourceSpan span, TransferKind transfer,
                      FunctionResultRelation relation =
                          FunctionResultRelation::semanticallyIndependent()) {
-    if (type.kind == FunctionResultValueTypeKind::Unit) return unitValue(span);
+    if (type.kind == FunctionResultValueTypeKind::Unit)
+      return unitValue(span);
     const auto binding = newBinding(frame);
     const auto value = newValue(frame);
     const auto mvmType = *type.mvmType;
@@ -291,12 +501,9 @@ private:
   }
 
   [[nodiscard]] Binding
-  registerParameter(Frame& frame,
-                    const SourceParameterSyntax& parameter,
-                    FunctionParameterIndex index,
-                    MvmTypeKind type,
-                    BindingId binding,
-                    LexicalScopeId lexicalScope) {
+  registerParameter(Frame &frame, const SourceParameterSyntax &parameter,
+                    FunctionParameterIndex index, MvmTypeKind type,
+                    BindingId binding, LexicalScopeId lexicalScope) {
     const auto value = newValue(frame);
     frame.values.push_back(ValueRecord{value, type, std::nullopt});
     frame.provenance.push_back(
@@ -315,14 +522,15 @@ private:
                    std::nullopt,   index,        std::nullopt};
   }
 
-  [[nodiscard]] Binding* findNamedBindingById(Frame& frame, BindingId binding) {
-    for (auto& state : frame.bindings) {
-      if (state.fact.binding == binding) return &state;
+  [[nodiscard]] Binding *findNamedBindingById(Frame &frame, BindingId binding) {
+    for (auto &state : frame.bindings) {
+      if (state.fact.binding == binding)
+        return &state;
     }
     return nullptr;
   }
 
-  [[nodiscard]] TypedValue typedValueForBinding(const Binding& binding,
+  [[nodiscard]] TypedValue typedValueForBinding(const Binding &binding,
                                                 SourceSpan span) {
     const auto value = *binding.fact.identity.exactValue();
     const auto type = FunctionResultValueType::mvm(binding.fact.type);
@@ -354,15 +562,16 @@ private:
   }
 
   [[nodiscard]] std::vector<SourceBindingStateSnapshot>
-  snapshotBindings(const Frame& frame) const {
+  snapshotBindings(const Frame &frame) const {
     std::vector<SourceBindingStateSnapshot> snapshots;
     snapshots.reserve(frame.bindings.size());
-    for (const auto& binding : frame.bindings) {
-      if (binding.lexicalScope != frame.lexicalRoot) continue;
+    for (const auto &binding : frame.bindings) {
+      if (binding.lexicalScope != frame.lexicalRoot)
+        continue;
       bool ownsCleanup = false;
       const auto value = binding.fact.identity.exactValue();
       if (value.has_value()) {
-        for (const auto& obligation : frame.cleanup) {
+        for (const auto &obligation : frame.cleanup) {
           if (obligation.value == *value && obligation.active &&
               std::holds_alternative<BindingId>(obligation.carrier) &&
               std::get<BindingId>(obligation.carrier) == binding.fact.binding) {
@@ -386,28 +595,91 @@ private:
     }
     std::sort(
         snapshots.begin(), snapshots.end(),
-        [](const auto& lhs, const auto& rhs) { return lhs.name < rhs.name; });
+        [](const auto &lhs, const auto &rhs) { return lhs.name < rhs.name; });
     return snapshots;
   }
 
-  void analyzeFunction(const SourceSyntaxNode& function) {
+  [[nodiscard]] std::vector<SourceBindingStateSnapshot>
+  snapshotAbstractBindings(const Frame &frame) const {
+    if (frame.flow == nullptr || !frame.flow->normal.reachable())
+      return {};
+    std::vector<SourceBindingStateSnapshot> snapshots;
+    for (const auto &flow : frame.flow->normal.environment->bindings) {
+      const auto *declaration =
+          lexical_.findDeclarationForBinding(flow.core.binding);
+      if (declaration == nullptr || declaration->scope != frame.lexicalRoot)
+        continue;
+      const Binding *exact = nullptr;
+      for (const auto &candidate : frame.bindings)
+        if (candidate.fact.binding == flow.core.binding) {
+          exact = &candidate;
+          break;
+        }
+      const bool exactPreserved =
+          exact != nullptr && frame.functionSyntax != nullptr &&
+          !bindingAssignedInStructuredControl(*frame.functionSyntax,
+                                              flow.core.binding,
+                                              frame.functionSyntax->span);
+      snapshots.push_back(SourceBindingStateSnapshot{
+          declaration->name,
+          flow.core.binding,
+          flow.core.type,
+          flow.core.init,
+          exactPreserved ? exact->fact.identity.exactValue()
+                         : flow.core.identity.exactValue(),
+          exactPreserved ? exact->lastMovedValue : std::nullopt,
+          flow.absentCauses.contains(SourceAbsentCause::MovedFrom)
+              ? std::optional<UninitializedCause>{
+                    UninitializedCause::MovedFrom}
+              : flow.absentCauses.contains(
+                    SourceAbsentCause::NeverInitialized)
+                    ? std::optional<UninitializedCause>{
+                          UninitializedCause::NeverInitialized}
+                    : std::nullopt,
+          exactPreserved
+              ? [&]() {
+                  const auto value = exact->fact.identity.exactValue();
+                  if (!value.has_value()) return false;
+                  for (const auto& obligation : frame.cleanup)
+                    if (obligation.value == *value && obligation.active &&
+                        std::holds_alternative<BindingId>(obligation.carrier) &&
+                        std::get<BindingId>(obligation.carrier) ==
+                            exact->fact.binding)
+                      return true;
+                  return false;
+                }()
+              : requiresCleanupForType(flow.core.type) &&
+                    flow.ownership != SourceOwnershipFlowState::Borrowed &&
+                    flow.core.init != InitState::Uninitialized});
+    }
+    std::sort(
+        snapshots.begin(), snapshots.end(),
+        [](const auto &lhs, const auto &rhs) { return lhs.name < rhs.name; });
+    return snapshots;
+  }
+
+  void analyzeFunction(const SourceSyntaxNode &function) {
     const auto outputIndex = result_.functions.size();
     result_.functions.emplace_back();
 
     Frame frame;
     frame.name = function.text;
     frame.span = function.span;
-    const auto* lexicalCallable = lexical_.findCallable(function.span);
+    const auto *lexicalCallable = lexical_.findCallable(function.span);
     if (lexicalCallable != nullptr) {
       frame.lexicalCallable = lexicalCallable->id;
       frame.lexicalRoot = lexicalCallable->rootScope;
+      frame.flow = result_.controlFlow.findFunction(lexicalCallable->id);
     }
-    for (const auto& declaration : lexical_.declarations) {
+    frame.abstractFlowMode = containsStructuredControl(function);
+    frame.functionSyntax = &function;
+    for (const auto &declaration : lexical_.declarations) {
       if (declaration.binding.has_value())
         frame.nextBinding =
             std::max(frame.nextBinding, declaration.binding->value() + 1);
     }
     importLexicalDiagnostics(frame);
+    importControlFlowDiagnostics(frame);
     bool signatureComplete = true;
 
     if (function.resultType.has_value()) {
@@ -423,7 +695,7 @@ private:
     }
 
     for (std::size_t i = 0; i < function.parameters.size(); ++i) {
-      const auto& parameter = function.parameters[i];
+      const auto &parameter = function.parameters[i];
       if (!parameter.type.has_value()) {
         addDiagnostic(frame, SourceDiagnosticKind::MissingParameterType,
                       parameter.span,
@@ -449,7 +721,7 @@ private:
       const auto index = FunctionParameterIndex{static_cast<std::uint32_t>(i)};
       frame.parameters.push_back(FunctionParameterSemantic{
           index, *type->mvmType, FunctionParameterEntryDisposition::Borrow});
-      const auto* declaration = lexicalDeclarationAt(
+      const auto *declaration = lexicalDeclarationAt(
           parameter.span, SourceLexicalDeclarationKind::Parameter,
           frame.lexicalCallable);
       if (declaration != nullptr && declaration->valid &&
@@ -463,18 +735,28 @@ private:
     Effect body;
     if (!function.children.empty())
       body = analyzeNode(*function.children.front(), true, true, frame);
-    else body.incomplete = true;
+    else
+      body.incomplete = true;
+    if (frame.flow != nullptr &&
+        (frame.flow->completeness == SourceFlowCompleteness::Unavailable ||
+         frame.flow->completeness == SourceFlowCompleteness::Incomplete))
+      body.incomplete = true;
 
-    for (const auto& value : body.normals) {
+    for (const auto &value : body.normals) {
       const auto observation =
           adaptResult(value, SourceResultOrigin::NormalTail, frame);
-      if (observation.has_value()) body.exits.push_back(*observation);
-      else body.incomplete = true;
+      if (observation.has_value())
+        body.exits.push_back(*observation);
+      else
+        body.incomplete = true;
     }
     if (body.diverges) {
       body.exits.push_back(SourceResultObservation{
           SourceResultOrigin::ProvenDivergence, function.span,
-          FunctionResultExitObservation::diverges()});
+          FunctionResultExitObservation::diverges(),
+          SourceResultObservation::CarrierKind::None,
+          SourceResultObservation::CarrierTransfer::None, std::nullopt,
+          std::nullopt});
     }
 
     if (body.discipline.usesExplicitReturn &&
@@ -491,7 +773,7 @@ private:
             : FunctionExitCoverage::Incomplete;
     std::vector<FunctionResultExitObservation> step230;
     step230.reserve(body.exits.size());
-    for (const auto& observation : body.exits)
+    for (const auto &observation : body.exits)
       step230.push_back(observation.step230);
     auto evidence = analyzeFunctionResultExitObservations(step230, coverage);
     std::optional<FunctionResultExpectationCheck> check;
@@ -505,12 +787,16 @@ private:
       addDiagnostic(frame, SourceDiagnosticKind::AnalysisIncomplete,
                     function.span, "source result coverage is incomplete");
 
-    auto finalBindings = snapshotBindings(frame);
+    auto finalBindings = frame.abstractFlowMode
+                             ? snapshotAbstractBindings(frame)
+                             : snapshotBindings(frame);
     std::size_t activeCleanupCount = 0;
     std::size_t retiredCleanupCount = 0;
-    for (const auto& obligation : frame.cleanup) {
-      if (obligation.active) ++activeCleanupCount;
-      else ++retiredCleanupCount;
+    for (const auto &obligation : frame.cleanup) {
+      if (obligation.active)
+        ++activeCleanupCount;
+      else
+        ++retiredCleanupCount;
     }
 
     result_.functions[outputIndex] =
@@ -525,19 +811,20 @@ private:
                                      std::move(frame.diagnostics),
                                      std::move(finalBindings),
                                      activeCleanupCount,
-                                     retiredCleanupCount};
+                                     retiredCleanupCount,
+                                     frame.values.size()};
   }
 
   void diagnoseExpectation(
-      const std::optional<FunctionResultExpectationCheck>& check,
-      const FunctionResultExpectation& expectation,
-      const std::vector<SourceResultObservation>& observations,
-      Frame& frame) {
-    if (!check.has_value()) return;
+      const std::optional<FunctionResultExpectationCheck> &check,
+      const FunctionResultExpectation &expectation,
+      const std::vector<SourceResultObservation> &observations, Frame &frame) {
+    if (!check.has_value())
+      return;
     auto span = frame.span;
     std::optional<SourceResultOrigin> resultOrigin;
     if (expectation.valueType.has_value()) {
-      for (const auto& observation : observations) {
+      for (const auto &observation : observations) {
         if (observation.step230.completion.valueType.has_value() &&
             observation.step230.completion.valueType != expectation.valueType) {
           span = observation.span;
@@ -567,12 +854,14 @@ private:
           "an all-diverging body cannot infer a value result type");
       break;
     case FunctionResultExpectationCheckKind::Incomplete:
-    case FunctionResultExpectationCheckKind::Satisfied: break;
+    case FunctionResultExpectationCheckKind::Satisfied:
+      break;
     }
   }
 
-  [[nodiscard]] std::optional<SourceResultObservation> adaptResult(
-      const TypedValue& value, SourceResultOrigin origin, Frame& frame) {
+  [[nodiscard]] std::optional<SourceResultObservation>
+  adaptResult(const TypedValue &value, SourceResultOrigin origin,
+              Frame &frame) {
     auto make = [&](FunctionResultOwnership ownership,
                     FunctionResultRelation relation,
                     std::optional<ValueInstanceId> lifetime) {
@@ -581,7 +870,14 @@ private:
                                      value.type, ownership, relation, lifetime)
                                : FunctionResultExitObservation::explicitReturn(
                                      value.type, ownership, relation, lifetime);
-      return SourceResultObservation{origin, value.span, step230};
+      return SourceResultObservation{
+          origin,
+          value.span,
+          step230,
+          SourceResultObservation::CarrierKind::None,
+          SourceResultObservation::CarrierTransfer::None,
+          std::nullopt,
+          std::nullopt};
     };
 
     if (value.transfer == TransferKind::Unit)
@@ -629,6 +925,33 @@ private:
       }
     }
 
+    if (value.transfer == TransferKind::Unknown) {
+      addDiagnostic(
+          frame, SourceDiagnosticKind::ResultTransferUnavailable, value.span,
+          "path-dependent ownership cannot authorize result transfer");
+      return std::nullopt;
+    }
+
+    if (value.sourceBinding.has_value() && !value.sourceValue.has_value() &&
+        value.type.kind == FunctionResultValueTypeKind::Mvm) {
+      // SourceControlFlowAnalysis proved definite availability, while the
+      // current runtime value is predecessor-dependent. Stage the current
+      // binding value on the actual edge. The Step-230 observation records an
+      // owned result independent of caller inputs; the source carrier below
+      // preserves Move identity without inventing a merged ValueInstanceId.
+      auto observation =
+          make(FunctionResultOwnership::Owned,
+               FunctionResultRelation::semanticallyIndependent(), std::nullopt);
+      observation.carrierKind =
+          SourceResultObservation::CarrierKind::CurrentBinding;
+      observation.carrierTransfer =
+          value.transfer == TransferKind::Copy
+              ? SourceResultObservation::CarrierTransfer::Copy
+              : SourceResultObservation::CarrierTransfer::Move;
+      observation.currentBinding = value.sourceBinding;
+      return observation;
+    }
+
     if (!value.sourceBinding.has_value() || !value.sourceValue.has_value() ||
         value.type.kind != FunctionResultValueTypeKind::Mvm) {
       addDiagnostic(frame, SourceDiagnosticKind::ResultTransferUnavailable,
@@ -653,20 +976,31 @@ private:
                     "frozen owned-result staging rejected transfer");
       return std::nullopt;
     }
-    if (mode == FunctionResultTransferMode::Copy)
-      return make(FunctionResultOwnership::Owned,
-                  FunctionResultRelation::semanticallyIndependent(),
-                  std::nullopt);
-    return make(
-        FunctionResultOwnership::Owned,
-        FunctionResultRelation::sameValueInstanceAs(staged->resultValue),
-        std::nullopt);
+    if (mode == FunctionResultTransferMode::Copy) {
+      auto observation =
+          make(FunctionResultOwnership::Owned,
+               FunctionResultRelation::semanticallyIndependent(), std::nullopt);
+      observation.carrierKind =
+          SourceResultObservation::CarrierKind::ConcreteValue;
+      observation.carrierTransfer =
+          SourceResultObservation::CarrierTransfer::Copy;
+      observation.concreteValue = staged->resultValue;
+      return observation;
+    }
+    auto observation =
+        make(FunctionResultOwnership::Owned,
+             FunctionResultRelation::sameValueInstanceAs(staged->resultValue),
+             std::nullopt);
+    observation.carrierKind =
+        SourceResultObservation::CarrierKind::ConcreteValue;
+    observation.carrierTransfer =
+        SourceResultObservation::CarrierTransfer::Move;
+    observation.concreteValue = staged->resultValue;
+    return observation;
   }
 
-  [[nodiscard]] Effect analyzeNode(const SourceSyntaxNode& node,
-                                   bool demanded,
-                                   bool reachable,
-                                   Frame& frame) {
+  [[nodiscard]] Effect analyzeNode(const SourceSyntaxNode &node, bool demanded,
+                                   bool reachable, Frame &frame) {
     switch (node.kind) {
     case SourceSyntaxKind::Sequence:
       return analyzeSequence(node, demanded, reachable, frame);
@@ -674,12 +1008,14 @@ private:
       analyzeFunction(node);
       Effect effect;
       effect.normalReachable = reachable;
-      if (reachable && demanded) effect.normals.push_back(unitValue(node.span));
+      if (reachable && demanded)
+        effect.normals.push_back(unitValue(node.span));
       return effect;
     }
     case SourceSyntaxKind::If:
       return analyzeIf(node, demanded, reachable, frame);
-    case SourceSyntaxKind::Return: return analyzeReturn(node, reachable, frame);
+    case SourceSyntaxKind::Return:
+      return analyzeReturn(node, reachable, frame);
     case SourceSyntaxKind::Discard:
       return analyzeDiscard(node, demanded, reachable, frame);
     case SourceSyntaxKind::Assignment:
@@ -698,21 +1034,24 @@ private:
     case SourceSyntaxKind::Continue:
       return analyzeLoopTransfer(node, reachable, frame);
     case SourceSyntaxKind::IntegerLiteral:
-      if (!reachable) return Effect{};
+      if (!reachable)
+        return Effect{};
       return valueEffect(
           registerOwnedValue(frame,
                              FunctionResultValueType::mvm(MvmTypeKind::Int64),
                              node.span, TransferKind::Copy),
           demanded, reachable);
     case SourceSyntaxKind::FloatLiteral:
-      if (!reachable) return Effect{};
+      if (!reachable)
+        return Effect{};
       return valueEffect(
           registerOwnedValue(frame,
                              FunctionResultValueType::mvm(MvmTypeKind::Float64),
                              node.span, TransferKind::Copy),
           demanded, reachable);
     case SourceSyntaxKind::BoolLiteral:
-      if (!reachable) return Effect{};
+      if (!reachable)
+        return Effect{};
       return valueEffect(
           registerOwnedValue(frame,
                              FunctionResultValueType::mvm(MvmTypeKind::Bool),
@@ -741,18 +1080,18 @@ private:
     return effect;
   }
 
-  [[nodiscard]] Effect
-  valueEffect(TypedValue value, bool demanded, bool reachable) {
+  [[nodiscard]] Effect valueEffect(TypedValue value, bool demanded,
+                                   bool reachable) {
     Effect effect;
     effect.normalReachable = reachable;
-    if (reachable && demanded) effect.normals.push_back(std::move(value));
+    if (reachable && demanded)
+      effect.normals.push_back(std::move(value));
     return effect;
   }
 
-  [[nodiscard]] Effect analyzeSequence(const SourceSyntaxNode& node,
-                                       bool demanded,
-                                       bool reachable,
-                                       Frame& frame) {
+  [[nodiscard]] Effect analyzeSequence(const SourceSyntaxNode &node,
+                                       bool demanded, bool reachable,
+                                       Frame &frame) {
     if (node.children.empty())
       return valueEffect(unitValue(node.span), demanded, reachable);
     Effect result;
@@ -762,7 +1101,8 @@ private:
       auto item = analyzeNode(*node.children[i], final && demanded,
                               continuation, frame);
       const bool next = continuation && item.normalReachable;
-      if (final && next && demanded) result.normals = std::move(item.normals);
+      if (final && next && demanded)
+        result.normals = std::move(item.normals);
       mergeAbrupt(result, std::move(item));
       continuation = next;
     }
@@ -770,10 +1110,8 @@ private:
     return result;
   }
 
-  [[nodiscard]] Effect analyzeIf(const SourceSyntaxNode& node,
-                                 bool demanded,
-                                 bool reachable,
-                                 Frame& frame) {
+  [[nodiscard]] Effect analyzeIf(const SourceSyntaxNode &node, bool demanded,
+                                 bool reachable, Frame &frame) {
     auto condition = analyzeNode(*node.children[0], true, reachable, frame);
     bool conditionValid = requireUniformType(
         condition.normals, FunctionResultValueType::mvm(MvmTypeKind::Bool),
@@ -781,19 +1119,19 @@ private:
     Effect result;
     mergeAbrupt(result, std::move(condition));
     const bool branchReachable = reachable && conditionValid;
-    ++frame.nonStraightLineDepth;
+    ++frame.structuredControlDepth;
     auto thenEffect =
         analyzeNode(*node.children[1], demanded, branchReachable, frame);
-    --frame.nonStraightLineDepth;
+    --frame.structuredControlDepth;
     const bool thenNormal = thenEffect.normalReachable;
     const auto thenNormals = thenEffect.normals;
     mergeAbrupt(result, std::move(thenEffect));
 
     if (node.children.size() == 3) {
-      ++frame.nonStraightLineDepth;
+      ++frame.structuredControlDepth;
       auto elseEffect =
           analyzeNode(*node.children[2], demanded, branchReachable, frame);
-      --frame.nonStraightLineDepth;
+      --frame.structuredControlDepth;
       const bool elseNormal = elseEffect.normalReachable;
       if (demanded) {
         result.normals.insert(result.normals.end(), thenNormals.begin(),
@@ -808,7 +1146,7 @@ private:
 
     if (demanded && branchReachable) {
       const bool thenHasNonUnit = std::any_of(
-          thenNormals.begin(), thenNormals.end(), [](const TypedValue& value) {
+          thenNormals.begin(), thenNormals.end(), [](const TypedValue &value) {
             return value.type.kind != FunctionResultValueTypeKind::Unit;
           });
       if (thenHasNonUnit)
@@ -823,8 +1161,8 @@ private:
     return result;
   }
 
-  [[nodiscard]] Effect
-  analyzeReturn(const SourceSyntaxNode& node, bool reachable, Frame& frame) {
+  [[nodiscard]] Effect analyzeReturn(const SourceSyntaxNode &node,
+                                     bool reachable, Frame &frame) {
     Effect result;
     result.discipline.usesExplicitReturn = true;
     Effect operand =
@@ -840,21 +1178,22 @@ private:
         operand.discipline.usesExplicitDiscard;
     result.exits = std::move(operand.exits);
     if (reachable) {
-      for (const auto& value : operand.normals) {
+      for (const auto &value : operand.normals) {
         const auto observation =
             adaptResult(value, SourceResultOrigin::ExplicitReturn, frame);
-        if (observation.has_value()) result.exits.push_back(*observation);
-        else result.incomplete = true;
+        if (observation.has_value())
+          result.exits.push_back(*observation);
+        else
+          result.incomplete = true;
       }
     }
     result.normalReachable = false;
     return result;
   }
 
-  [[nodiscard]] Effect analyzeDiscard(const SourceSyntaxNode& node,
-                                      bool demanded,
-                                      bool reachable,
-                                      Frame& frame) {
+  [[nodiscard]] Effect analyzeDiscard(const SourceSyntaxNode &node,
+                                      bool demanded, bool reachable,
+                                      Frame &frame) {
     Effect operand =
         analyzeNode(*node.children.front(), true, reachable, frame);
     Effect result;
@@ -868,7 +1207,7 @@ private:
                                operand.discipline});
     result.discipline.usesExplicitDiscard = true;
     bool allowed = operand.normalReachable;
-    for (const auto& value : operand.normals) {
+    for (const auto &value : operand.normals) {
       const auto decision =
           authorities_.discardability.query(SourceDiscardQuery{
               value.type, value.ownership, value.relation.kind, value.span});
@@ -891,14 +1230,14 @@ private:
     return result;
   }
 
-  void appendCopiedValue(Frame& frame, const ValueRecord& value) {
+  void appendCopiedValue(Frame &frame, const ValueRecord &value) {
     frame.values.push_back(value);
     frame.provenance.push_back(ValueLifetimeProvenance::localRoot(value.value));
   }
 
   [[nodiscard]] bool
-  replaceCleanupObligation(Frame& frame, const CleanupObligation& replacement) {
-    for (auto& obligation : frame.cleanup) {
+  replaceCleanupObligation(Frame &frame, const CleanupObligation &replacement) {
+    for (auto &obligation : frame.cleanup) {
       if (obligation.value == replacement.value) {
         obligation = replacement;
         return true;
@@ -907,11 +1246,10 @@ private:
     return false;
   }
 
-  void updateMovedSource(Frame& frame,
-                         const BindingFact& source,
-                         const UninitializedDiagnosticFact& diagnostic,
+  void updateMovedSource(Frame &frame, const BindingFact &source,
+                         const UninitializedDiagnosticFact &diagnostic,
                          ValueInstanceId movedValue) {
-    if (auto* named = findNamedBindingById(frame, source.binding)) {
+    if (auto *named = findNamedBindingById(frame, source.binding)) {
       named->fact = source;
       named->diagnostic = diagnostic;
       named->lastMovedValue = movedValue;
@@ -921,9 +1259,8 @@ private:
   [[nodiscard]] bool applyCanonicalAssignment(BindingId destinationBinding,
                                               std::string_view destinationName,
                                               LexicalScopeId destinationScope,
-                                              const TypedValue& value,
-                                              SourceSpan span,
-                                              Frame& frame) {
+                                              const TypedValue &value,
+                                              SourceSpan span, Frame &frame) {
     if (value.type.kind != FunctionResultValueTypeKind::Mvm ||
         !value.sourceBinding.has_value() || !value.sourceValue.has_value()) {
       addDiagnostic(frame, SourceDiagnosticKind::AssignmentTransferUnavailable,
@@ -935,7 +1272,7 @@ private:
     BindingFact source{*value.sourceBinding, *value.type.mvmType,
                        InitState::Initialized,
                        IdentityState::exact(*value.sourceValue)};
-    if (auto* namedSource = findNamedBindingById(frame, source.binding)) {
+    if (auto *namedSource = findNamedBindingById(frame, source.binding)) {
       const auto use =
           classifyBindingUse(namedSource->fact, namedSource->diagnostic);
       if (!use.has_value() || *use != BindingUseStatus::Valid) {
@@ -947,7 +1284,7 @@ private:
       source = namedSource->fact;
     }
 
-    auto* destinationPosition = findNamedBindingById(frame, destinationBinding);
+    auto *destinationPosition = findNamedBindingById(frame, destinationBinding);
     const bool firstBinding = destinationPosition == nullptr;
     Binding destination = firstBinding
                               ? Binding{
@@ -1069,22 +1406,24 @@ private:
                         moved->movedValue);
     }
 
-    if (firstBinding) frame.bindings.push_back(std::move(destination));
-    else *destinationPosition = destination;
+    if (firstBinding)
+      frame.bindings.push_back(std::move(destination));
+    else
+      *destinationPosition = destination;
     return true;
   }
 
-  [[nodiscard]] Effect analyzeQuantityReference(const SourceSyntaxNode& node,
-                                                bool,
-                                                bool reachable,
-                                                Frame& frame) {
+  [[nodiscard]] Effect analyzeQuantityReference(const SourceSyntaxNode &node,
+                                                bool, bool reachable,
+                                                Frame &frame) {
     Effect effect;
-    if (!reachable) return effect;
-    const bool element = node.quantityOccurrence->useKind ==
-                         MathematicalSymbolUseKind::Element;
+    if (!reachable)
+      return effect;
+    const bool element =
+        node.quantityOccurrence->useKind == MathematicalSymbolUseKind::Element;
     const auto useKind = element ? SourceLexicalUseKind::ElementReference
                                  : SourceLexicalUseKind::IterationReference;
-    const auto* resolution = lexicalResolution(node, useKind);
+    const auto *resolution = lexicalResolution(node, useKind);
     if (resolution == nullptr ||
         resolution->kind == SourceLexicalResolutionKind::Unresolved ||
         resolution->kind == SourceLexicalResolutionKind::CaptureCandidate) {
@@ -1097,16 +1436,15 @@ private:
                 : SourceDiagnosticKind::IterationReferenceSemanticsUnavailable,
         node.span,
         element ? "quantity element read awaits place/projection semantics"
-                : "quantity iteration-reference execution semantics are unavailable");
+                : "quantity iteration-reference execution semantics are "
+                  "unavailable");
     effect.incomplete = true;
     return effect;
   }
 
-  [[nodiscard]] Effect analyzeQuantityReferenceAssignment(
-      const SourceSyntaxNode& node,
-      bool,
-      bool reachable,
-      Frame& frame) {
+  [[nodiscard]] Effect
+  analyzeQuantityReferenceAssignment(const SourceSyntaxNode &node, bool,
+                                     bool reachable, Frame &frame) {
     auto rhs = analyzeNode(*node.children.front(), true, reachable, frame);
     Effect result;
     if (reachable && rhs.normalReachable) {
@@ -1115,7 +1453,7 @@ private:
       const auto useKind =
           element ? SourceLexicalUseKind::ElementAssignmentTarget
                   : SourceLexicalUseKind::IterationAssignmentTarget;
-      const auto* resolution = lexicalResolution(node, useKind);
+      const auto *resolution = lexicalResolution(node, useKind);
       if (resolution != nullptr &&
           resolution->kind == SourceLexicalResolutionKind::LocalBinding &&
           resolution->binding.has_value())
@@ -1127,7 +1465,8 @@ private:
             node.nameSpan.value_or(node.span),
             element
                 ? "quantity element assignment awaits place/mutation semantics"
-                : "quantity iteration-reference assignment semantics are unavailable");
+                : "quantity iteration-reference assignment semantics are "
+                  "unavailable");
       result.incomplete = true;
     }
     rhs.normals.clear();
@@ -1135,10 +1474,9 @@ private:
     return result;
   }
 
-  [[nodiscard]] Effect analyzeAssignment(const SourceSyntaxNode& node,
-                                         bool demanded,
-                                         bool reachable,
-                                         Frame& frame) {
+  [[nodiscard]] Effect analyzeAssignment(const SourceSyntaxNode &node,
+                                         bool demanded, bool reachable,
+                                         Frame &frame) {
     auto rhs = analyzeNode(*node.children.front(), true, reachable, frame);
     Effect result;
     if (!reachable) {
@@ -1148,18 +1486,36 @@ private:
     }
     const bool uniform = requireUniform(rhs.normals, node.span, frame);
     bool assigned = false;
-    const auto* resolution =
+    const auto *resolution =
         lexicalResolution(node, SourceLexicalUseKind::AssignmentTarget);
     if (reachable && rhs.normalReachable && uniform) {
       if (resolution == nullptr ||
           resolution->kind != SourceLexicalResolutionKind::LocalBinding ||
           !resolution->binding.has_value()) {
         assigned = false;
-      } else if (frame.nonStraightLineDepth != 0) {
-        addDiagnostic(
-            frame, SourceDiagnosticKind::AssignmentControlFlowUnsupported,
-            node.span,
-            "source assignment state is currently straight-line only");
+      } else if (frame.abstractFlowMode) {
+        if (rhs.normals.size() == 1 &&
+            rhs.normals.front().transfer == TransferKind::Unknown) {
+          addDiagnostic(frame,
+                        SourceDiagnosticKind::AssignmentTransferUnavailable,
+                        node.span,
+                        "path-dependent ownership cannot authorize assignment");
+          assigned = false;
+        } else {
+          const bool structuredDestinationWrite =
+              frame.functionSyntax != nullptr &&
+              bindingAssignedInStructuredControl(
+                  *frame.functionSyntax, *resolution->binding, node.span);
+          if (frame.structuredControlDepth == 0 &&
+              !structuredDestinationWrite && rhs.normals.size() == 1 &&
+              rhs.normals.front().sourceValue.has_value())
+            assigned = applyCanonicalAssignment(
+                *resolution->binding, node.text, resolution->useScope,
+                rhs.normals.front(), node.span, frame);
+          else
+            assigned =
+                flowAssignmentAccepted(node, *resolution->binding, frame);
+        }
       } else if (rhs.normals.size() != 1) {
         addDiagnostic(
             frame, SourceDiagnosticKind::AssignmentTransferUnavailable,
@@ -1181,11 +1537,10 @@ private:
     return result;
   }
 
-  [[nodiscard]] Effect analyzeVariableDeclaration(const SourceSyntaxNode& node,
-                                                  bool demanded,
-                                                  bool reachable,
-                                                  Frame& frame) {
-    const auto* declaration = lexicalDeclarationAt(
+  [[nodiscard]] Effect analyzeVariableDeclaration(const SourceSyntaxNode &node,
+                                                  bool demanded, bool reachable,
+                                                  Frame &frame) {
+    const auto *declaration = lexicalDeclarationAt(
         node.nameSpan.value_or(node.span),
         SourceLexicalDeclarationKind::ExplicitVariable, frame.lexicalCallable);
     std::optional<FunctionResultValueType> type;
@@ -1217,7 +1572,22 @@ private:
     if (declaration == nullptr || !declaration->valid ||
         !declaration->binding.has_value() || !type.has_value()) {
       result.normalReachable = true;
-      if (demanded) result.normals.push_back(unitValue(node.span));
+      if (demanded)
+        result.normals.push_back(unitValue(node.span));
+      return result;
+    }
+
+    if (frame.abstractFlowMode && frame.structuredControlDepth != 0) {
+      bool continuation = true;
+      if (!node.children.empty()) {
+        auto rhs = analyzeNode(*node.children.front(), true, reachable, frame);
+        continuation = rhs.normalReachable;
+        rhs.normals.clear();
+        mergeAbrupt(result, std::move(rhs));
+      }
+      result.normalReachable = continuation;
+      if (result.normalReachable && demanded)
+        result.normals.push_back(unitValue(node.span));
       return result;
     }
 
@@ -1234,17 +1604,14 @@ private:
       auto rhs = analyzeNode(*node.children.front(), true, reachable, frame);
       const bool uniform = requireUniform(rhs.normals, node.span, frame);
       if (rhs.normalReachable && uniform && rhs.normals.size() == 1) {
-        if (frame.nonStraightLineDepth != 0) {
-          addDiagnostic(frame,
-                        SourceDiagnosticKind::AssignmentControlFlowUnsupported,
-                        node.span,
-                        "source declaration initialization state is currently "
-                        "straight-line only");
-        } else {
+        if (frame.abstractFlowMode &&
+            !rhs.normals.front().sourceValue.has_value())
+          initialized =
+              flowAssignmentAccepted(node, *declaration->binding, frame);
+        else
           initialized = applyCanonicalAssignment(
               *declaration->binding, node.text, declaration->scope,
               rhs.normals.front(), node.span, frame);
-        }
       }
       rhs.normals.clear();
       mergeAbrupt(result, std::move(rhs));
@@ -1252,17 +1619,16 @@ private:
     result.normalReachable = initialized;
     if (result.normalReachable && demanded)
       result.normals.push_back(unitValue(node.span));
-    if (!initialized) result.incomplete = true;
+    if (!initialized)
+      result.incomplete = true;
     return result;
   }
 
   [[nodiscard]] bool
-  installIterationBinding(BindingId lexicalBinding,
-                          LexicalScopeId lexicalScope,
+  installIterationBinding(BindingId lexicalBinding, LexicalScopeId lexicalScope,
                           std::string_view name,
-                          const SourceIterationResolution& resolution,
-                          SourceSpan span,
-                          Frame& frame) {
+                          const SourceIterationResolution &resolution,
+                          SourceSpan span, Frame &frame) {
     if (resolution.kind !=
             SourceIterationResolutionKind::KnownFreshOwnedElement ||
         !resolution.elementType.has_value() ||
@@ -1300,16 +1666,18 @@ private:
     return true;
   }
 
-  [[nodiscard]] Effect analyzeLoop(const SourceSyntaxNode& node,
-                                   bool demanded,
-                                   bool reachable,
-                                   Frame& frame) {
+  [[nodiscard]] Effect analyzeLoop(const SourceSyntaxNode &node, bool demanded,
+                                   bool reachable, Frame &frame) {
     auto header = analyzeNode(*node.children.front(), true, reachable, frame);
     Effect result;
     // Header evaluation belongs to the enclosing callable path. Everything
     // created after this point belongs to one possible body iteration and is
     // removed from callable-persistent normal state when the body scope exits.
-    auto bodyState = checkpointLoopBodyState(frame);
+    // Concrete registries are evaluated once only to produce expression and
+    // result facts. SourceControlFlowAnalysis owns the loop fixed point; this
+    // save/restore merely prevents one representative iteration's temporary
+    // registry from becoming callable-final concrete state.
+    auto bodyState = saveConcreteIterationState(frame);
     bool headerNormal = header.normalReachable;
     bool bodySemanticsKnown = true;
     if (node.kind == SourceSyntaxKind::While) {
@@ -1327,14 +1695,14 @@ private:
         bodySemanticsKnown = false;
         result.incomplete = true;
       } else {
-        const auto& iterable = header.normals.front();
+        const auto &iterable = header.normals.front();
         const auto resolution =
             authorities_.iteration.resolve(SourceIterationQuery{
                 iterable.type, iterable.ownership, iterable.relation.kind,
                 node.children.front()->span});
         switch (resolution.kind) {
         case SourceIterationResolutionKind::KnownFreshOwnedElement:
-          if (const auto* binder =
+          if (const auto *binder =
                   lexicalDeclarationAt(node.nameSpan.value_or(node.span),
                                        SourceLexicalDeclarationKind::LoopBinder,
                                        frame.lexicalCallable);
@@ -1345,7 +1713,8 @@ private:
           } else {
             bodySemanticsKnown = false;
           }
-          if (!bodySemanticsKnown) result.incomplete = true;
+          if (!bodySemanticsKnown)
+            result.incomplete = true;
           break;
         case SourceIterationResolutionKind::Unknown:
           addDiagnostic(frame,
@@ -1377,13 +1746,13 @@ private:
     header.normals.clear();
     mergeAbrupt(result, std::move(header));
     ++frame.loopDepth;
-    ++frame.nonStraightLineDepth;
+    ++frame.structuredControlDepth;
     auto body =
         analyzeNode(*node.children[1], false,
                     reachable && headerNormal && bodySemanticsKnown, frame);
-    --frame.nonStraightLineDepth;
+    --frame.structuredControlDepth;
     --frame.loopDepth;
-    restoreLoopBodyState(frame, std::move(bodyState));
+    restoreConcreteIterationState(frame, std::move(bodyState));
     body.breakTransfer = false;
     body.continueTransfer = false;
     mergeAbrupt(result, std::move(body));
@@ -1394,9 +1763,8 @@ private:
     return result;
   }
 
-  [[nodiscard]] Effect analyzeLoopTransfer(const SourceSyntaxNode& node,
-                                           bool reachable,
-                                           Frame& frame) {
+  [[nodiscard]] Effect analyzeLoopTransfer(const SourceSyntaxNode &node,
+                                           bool reachable, Frame &frame) {
     Effect effect;
     if (frame.loopDepth == 0) {
       addDiagnostic(frame,
@@ -1414,11 +1782,10 @@ private:
     return effect;
   }
 
-  [[nodiscard]] Effect analyzeIdentifier(const SourceSyntaxNode& node,
-                                         bool demanded,
-                                         bool reachable,
-                                         Frame& frame) {
-    const auto* resolution =
+  [[nodiscard]] Effect analyzeIdentifier(const SourceSyntaxNode &node,
+                                         bool demanded, bool reachable,
+                                         Frame &frame) {
+    const auto *resolution =
         lexicalResolution(node, SourceLexicalUseKind::Identifier);
     if (resolution == nullptr ||
         resolution->kind == SourceLexicalResolutionKind::Unresolved) {
@@ -1441,7 +1808,33 @@ private:
       effect.incomplete = true;
       return effect;
     }
-    auto* found = findNamedBindingById(frame, *resolution->binding);
+    auto *found = findNamedBindingById(frame, *resolution->binding);
+    if (frame.abstractFlowMode) {
+      const auto *flow = flowFactBefore(node, *resolution->binding, frame);
+      if (flow == nullptr || flow->core.init != InitState::Initialized) {
+        Effect effect;
+        effect.incomplete = true;
+        return effect;
+      }
+      if (found != nullptr && frame.functionSyntax != nullptr &&
+          !bindingAssignedInStructuredControl(*frame.functionSyntax,
+                                              *resolution->binding, node.span))
+        return valueEffect(typedValueForBinding(*found, node.span), demanded,
+                           reachable);
+      const auto type = FunctionResultValueType::mvm(flow->core.type);
+      const auto transfer =
+          flow->core.type == MvmTypeKind::VectorFloat64
+              ? flow->ownership == SourceOwnershipFlowState::Owned
+                    ? TransferKind::Move
+                    : TransferKind::Unknown
+              : TransferKind::Copy;
+      return valueEffect(
+          TypedValue{type, FunctionResultOwnership::Owned,
+                     FunctionResultRelation::semanticallyIndependent(),
+                     std::nullopt, transfer, flow->core.binding, std::nullopt,
+                     node.span},
+          demanded, reachable);
+    }
     if (found == nullptr) {
       addDiagnostic(
           frame, SourceDiagnosticKind::UseOfUninitializedBinding, node.span,
@@ -1476,10 +1869,9 @@ private:
                        reachable);
   }
 
-  [[nodiscard]] Effect analyzeBinary(const SourceSyntaxNode& node,
-                                     bool demanded,
-                                     bool reachable,
-                                     Frame& frame) {
+  [[nodiscard]] Effect analyzeBinary(const SourceSyntaxNode &node,
+                                     bool demanded, bool reachable,
+                                     Frame &frame) {
     auto lhs = analyzeNode(*node.children[0], true, reachable, frame);
     auto rhs = analyzeNode(*node.children[1], true,
                            reachable && lhs.normalReachable, frame);
@@ -1494,7 +1886,8 @@ private:
                               node.text == "==" || node.text == "!=";
       const bool arithmetic = node.text == "+" || node.text == "-" ||
                               node.text == "*" || node.text == "/";
-      if (comparison) type = FunctionResultValueType::mvm(MvmTypeKind::Bool);
+      if (comparison)
+        type = FunctionResultValueType::mvm(MvmTypeKind::Bool);
       else if (arithmetic &&
                (mvm == MvmTypeKind::Int64 || mvm == MvmTypeKind::Float64))
         type = lhs.normals[0].type;
@@ -1515,25 +1908,25 @@ private:
     return result;
   }
 
-  [[nodiscard]] Effect analyzeCall(const SourceSyntaxNode& node,
-                                   bool demanded,
-                                   bool reachable,
-                                   Frame& frame) {
+  [[nodiscard]] Effect analyzeCall(const SourceSyntaxNode &node, bool demanded,
+                                   bool reachable, Frame &frame) {
     Effect result;
     std::vector<TypedValue> arguments;
     bool continuation = reachable;
-    for (const auto& child : node.children) {
+    for (const auto &child : node.children) {
       auto argument = analyzeNode(*child, true, continuation, frame);
       continuation = continuation && argument.normalReachable;
       if (argument.normals.size() == 1)
         arguments.push_back(argument.normals[0]);
-      else if (argument.normalReachable) result.incomplete = true;
+      else if (argument.normalReachable)
+        result.incomplete = true;
       argument.normals.clear();
       mergeAbrupt(result, std::move(argument));
     }
-    if (!continuation) return result;
+    if (!continuation)
+      return result;
 
-    const auto* lexicalCallee =
+    const auto *lexicalCallee =
         lexicalResolution(node, SourceLexicalUseKind::CallCallee);
     if (lexicalCallee != nullptr &&
         lexicalCallee->kind == SourceLexicalResolutionKind::CaptureCandidate) {
@@ -1555,8 +1948,8 @@ private:
       return result;
     }
 
-    const SourceKnownCallable* callable = nullptr;
-    for (const auto& candidate : authorities_.callables) {
+    const SourceKnownCallable *callable = nullptr;
+    for (const auto &candidate : authorities_.callables) {
       if (candidate.name == node.text) {
         callable = &candidate;
         break;
@@ -1627,7 +2020,7 @@ private:
           result.incomplete = true;
           return result;
         }
-        const auto& argument = arguments[*callable->result.argumentIndex];
+        const auto &argument = arguments[*callable->result.argumentIndex];
         const auto root =
             argument.lifetimeSource.value_or(*argument.sourceValue);
         value.lifetimeSource = root;
@@ -1646,16 +2039,17 @@ private:
       }
     }
     result.normalReachable = true;
-    if (demanded) result.normals.push_back(std::move(value));
+    if (demanded)
+      result.normals.push_back(std::move(value));
     return result;
   }
 
-  [[nodiscard]] bool requireUniform(const std::vector<TypedValue>& values,
-                                    SourceSpan span,
-                                    Frame& frame) {
-    if (values.empty()) return false;
+  [[nodiscard]] bool requireUniform(const std::vector<TypedValue> &values,
+                                    SourceSpan span, Frame &frame) {
+    if (values.empty())
+      return false;
     const auto type = values.front().type;
-    if (std::all_of(values.begin(), values.end(), [&](const TypedValue& value) {
+    if (std::all_of(values.begin(), values.end(), [&](const TypedValue &value) {
           return value.type == type;
         }))
       return true;
@@ -1664,18 +2058,19 @@ private:
     return false;
   }
 
-  [[nodiscard]] bool requireUniformType(const std::vector<TypedValue>& values,
+  [[nodiscard]] bool requireUniformType(const std::vector<TypedValue> &values,
                                         FunctionResultValueType expected,
-                                        SourceSpan span,
-                                        Frame& frame) {
-    if (!requireUniform(values, span, frame)) return false;
-    if (values.front().type == expected) return true;
+                                        SourceSpan span, Frame &frame) {
+    if (!requireUniform(values, span, frame))
+      return false;
+    if (values.front().type == expected)
+      return true;
     addDiagnostic(frame, SourceDiagnosticKind::InvalidOperandType, span,
                   "source value has the wrong exact type for this context");
     return false;
   }
 
-  void diagnoseOutsideCallable(const SourceSyntaxNode& node, int loopDepth) {
+  void diagnoseOutsideCallable(const SourceSyntaxNode &node, int loopDepth) {
     if (node.kind == SourceSyntaxKind::Function) {
       analyzeFunction(node);
       return;
@@ -1697,13 +2092,13 @@ private:
                              node.kind == SourceSyntaxKind::While
                          ? 1
                          : 0);
-    for (const auto& child : node.children)
+    for (const auto &child : node.children)
       diagnoseOutsideCallable(*child, childLoopDepth);
   }
 
-  const SourceSemanticAuthorities& authorities_;
-  SourceProgramResultAnalysis& result_;
-  const SourceLexicalResolutionResult& lexical_;
+  const SourceSemanticAuthorities &authorities_;
+  SourceProgramResultAnalysis &result_;
+  const SourceLexicalResolutionResult &lexical_;
   bool syntaxComplete_;
 };
 
@@ -1711,11 +2106,14 @@ private:
 
 SourceProgramResultAnalysis
 analyzeDualJSourceResults(std::string_view source,
-                          const SourceSemanticAuthorities& authorities) {
+                          const SourceSemanticAuthorities &authorities) {
   auto parsed = parseDualJSource(source);
   SourceProgramResultAnalysis result;
   result.syntaxDiagnostics = parsed.diagnostics;
   result.lexical = resolveSourceSyntaxLexically(parsed);
+  const ResultProducerFlowAuthority flowAuthority{authorities};
+  result.controlFlow =
+      analyzeSourceControlFlow(parsed, result.lexical, flowAuthority);
   Analyzer{authorities, result, parsed.complete()}.analyzeRoots(parsed);
   return result;
 }
