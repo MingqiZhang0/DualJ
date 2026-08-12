@@ -30,6 +30,28 @@ SourceExternalResultSemantic SourceExternalResultSemantic::diverges() {
       std::nullopt};
 }
 
+SourceIterationResolution
+SourceIterationResolution::knownFreshOwnedElement(
+    FunctionResultValueType type) {
+  return SourceIterationResolution{
+      SourceIterationResolutionKind::KnownFreshOwnedElement, type};
+}
+
+SourceIterationResolution SourceIterationResolution::unknown() {
+  return SourceIterationResolution{
+      SourceIterationResolutionKind::Unknown, std::nullopt};
+}
+
+SourceIterationResolution SourceIterationResolution::unsupported() {
+  return SourceIterationResolution{
+      SourceIterationResolutionKind::Unsupported, std::nullopt};
+}
+
+SourceIterationResolution SourceIterationResolution::invalid() {
+  return SourceIterationResolution{
+      SourceIterationResolutionKind::Invalid, std::nullopt};
+}
+
 bool SourceProgramResultAnalysis::successful() const {
   if (!syntaxDiagnostics.empty() || !programDiagnostics.empty())
     return false;
@@ -68,7 +90,10 @@ struct Effect {
 };
 
 struct Binding {
-  TypedValue value;
+  BindingFact fact;
+  std::optional<UninitializedDiagnosticFact> diagnostic;
+  std::optional<FunctionParameterIndex> borrowedParameter;
+  std::optional<ValueInstanceId> lastMovedValue;
 };
 
 struct Frame {
@@ -86,6 +111,7 @@ struct Frame {
   std::uint64_t nextValue = 1;
   std::uint64_t nextStaging = 1;
   int loopDepth = 0;
+  int nonStraightLineDepth = 0;
 };
 
 [[nodiscard]] FunctionResultValueType unitType() {
@@ -181,28 +207,93 @@ private:
                       transfer, binding, value, span};
   }
 
-  [[nodiscard]] TypedValue registerParameter(
+  [[nodiscard]] Binding registerParameter(
       Frame& frame, const SourceParameterSyntax& parameter,
       FunctionParameterIndex index, MvmTypeKind type) {
     const auto binding = newBinding(frame);
     const auto value = newValue(frame);
     frame.values.push_back(ValueRecord{value, type, std::nullopt});
     frame.provenance.push_back(ValueLifetimeProvenance::parameterRoot(value, index));
-    const auto resultType = FunctionResultValueType::mvm(type);
-    // Parameter entry is Borrow. The frozen source boundary permits Copy
-    // values to produce an independent result, while caller-retained
-    // aggregates remain borrowed. This is deliberately not assignment mode.
+    const BindingFact fact{
+        binding, type, InitState::Initialized, IdentityState::exact(value)};
+    // Narrow v0 adapter: the current closed scalar set is Copy-readable at a
+    // Borrow parameter boundary, while VectorFloat64 remains caller-retained.
+    // This is source-semantic parameter knowledge, not assignment semantics,
+    // and must be replaced when a general value-category query is frozen.
     if (type == MvmTypeKind::Float64 || type == MvmTypeKind::Int64 ||
-        type == MvmTypeKind::Bool) {
-      return TypedValue{
-          resultType, FunctionResultOwnership::Owned,
-          FunctionResultRelation::semanticallyIndependent(), std::nullopt,
-          TransferKind::Copy, binding, value, parameter.span};
+        type == MvmTypeKind::Bool)
+      return Binding{fact, std::nullopt, std::nullopt, std::nullopt};
+    return Binding{fact, std::nullopt, index, std::nullopt};
+  }
+
+  [[nodiscard]] Binding* findNamedBindingById(
+      Frame& frame, BindingId binding) {
+    for (auto& [name, state] : frame.bindings) {
+      static_cast<void>(name);
+      if (state.fact.binding == binding)
+        return &state;
     }
+    return nullptr;
+  }
+
+  [[nodiscard]] TypedValue typedValueForBinding(
+      const Binding& binding, SourceSpan span) {
+    const auto value = *binding.fact.identity.exactValue();
+    const auto type = FunctionResultValueType::mvm(binding.fact.type);
+    if (binding.borrowedParameter.has_value()) {
+      return TypedValue{
+          type, FunctionResultOwnership::Borrowed,
+          FunctionResultRelation::sameValueInstanceAs(value), value,
+          TransferKind::Borrow, binding.fact.binding, value, span};
+    }
+
+    // Narrow v0 result-value adapter. It is intentionally separate from the
+    // ordinary assignment kernel used below: result transfer still goes
+    // through stageOwnedFunctionResult for both tail and explicit return.
+    const auto transfer = binding.fact.type == MvmTypeKind::VectorFloat64
+                              ? TransferKind::Move
+                              : TransferKind::Copy;
     return TypedValue{
-        resultType, FunctionResultOwnership::Borrowed,
-        FunctionResultRelation::sameValueInstanceAs(value), value,
-        TransferKind::Borrow, binding, value, parameter.span};
+        type, FunctionResultOwnership::Owned,
+        FunctionResultRelation::semanticallyIndependent(), std::nullopt,
+        transfer, binding.fact.binding, value, span};
+  }
+
+  [[nodiscard]] std::vector<SourceBindingStateSnapshot>
+  snapshotBindings(const Frame& frame) const {
+    std::vector<SourceBindingStateSnapshot> snapshots;
+    snapshots.reserve(frame.bindings.size());
+    for (const auto& [name, binding] : frame.bindings) {
+      bool ownsCleanup = false;
+      const auto value = binding.fact.identity.exactValue();
+      if (value.has_value()) {
+        for (const auto& obligation : frame.cleanup) {
+          if (obligation.value == *value && obligation.active &&
+              std::holds_alternative<BindingId>(obligation.carrier) &&
+              std::get<BindingId>(obligation.carrier) == binding.fact.binding) {
+            ownsCleanup = true;
+            break;
+          }
+        }
+      }
+      snapshots.push_back(SourceBindingStateSnapshot{
+          name,
+          binding.fact.binding,
+          binding.fact.type,
+          binding.fact.init,
+          value,
+          binding.lastMovedValue,
+          binding.diagnostic.has_value()
+              ? std::optional<UninitializedCause>{binding.diagnostic->cause}
+              : std::nullopt,
+          ownsCleanup,
+      });
+    }
+    std::sort(snapshots.begin(), snapshots.end(),
+              [](const auto& lhs, const auto& rhs) {
+                return lhs.name < rhs.name;
+              });
+    return snapshots;
   }
 
   void analyzeFunction(const SourceSyntaxNode& function) {
@@ -243,17 +334,18 @@ private:
         continue;
       }
       if (type->kind != FunctionResultValueTypeKind::Mvm) {
-        addDiagnostic(frame, SourceDiagnosticKind::InvalidParameterType, parameter.span,
-                      "parameter type is outside the supported semantic value set");
+        addDiagnostic(frame, SourceDiagnosticKind::UnsupportedSourceType,
+                      parameter.type->span,
+                      "resolved type is unsupported in parameter position");
         signatureComplete = false;
         continue;
       }
       const auto index = FunctionParameterIndex{static_cast<std::uint32_t>(i)};
       frame.parameters.push_back(FunctionParameterSemantic{
           index, *type->mvmType, FunctionParameterEntryDisposition::Borrow});
-      frame.bindings.emplace(parameter.name,
-                             Binding{registerParameter(frame, parameter, index,
-                                                       *type->mvmType)});
+      frame.bindings.emplace(
+          parameter.name,
+          registerParameter(frame, parameter, index, *type->mvmType));
     }
 
     Effect body;
@@ -300,10 +392,21 @@ private:
       addDiagnostic(frame, SourceDiagnosticKind::AnalysisIncomplete, function.span,
                     "source result coverage is incomplete");
 
+    auto finalBindings = snapshotBindings(frame);
+    std::size_t activeCleanupCount = 0;
+    std::size_t retiredCleanupCount = 0;
+    for (const auto& obligation : frame.cleanup) {
+      if (obligation.active)
+        ++activeCleanupCount;
+      else
+        ++retiredCleanupCount;
+    }
+
     result_.functions[outputIndex] = SourceFunctionResultAnalysis{
         function.text, function.span, body.discipline, frame.expectation, coverage,
         std::move(body.exits), std::move(evidence), std::move(check),
-        std::move(frame.diagnostics)};
+        std::move(frame.diagnostics), std::move(finalBindings),
+        activeCleanupCount, retiredCleanupCount};
   }
 
   void diagnoseExpectation(
@@ -457,17 +560,23 @@ private:
     case SourceSyntaxKind::Continue:
       return analyzeLoopTransfer(node, reachable, frame);
     case SourceSyntaxKind::IntegerLiteral:
+      if (!reachable)
+        return Effect{};
       return valueEffect(registerOwnedValue(
                              frame, FunctionResultValueType::mvm(MvmTypeKind::Int64),
                              node.span, TransferKind::Copy),
                          demanded, reachable);
     case SourceSyntaxKind::FloatLiteral:
+      if (!reachable)
+        return Effect{};
       return valueEffect(registerOwnedValue(
                              frame,
                              FunctionResultValueType::mvm(MvmTypeKind::Float64),
                              node.span, TransferKind::Copy),
                          demanded, reachable);
     case SourceSyntaxKind::BoolLiteral:
+      if (!reachable)
+        return Effect{};
       return valueEffect(registerOwnedValue(
                              frame, FunctionResultValueType::mvm(MvmTypeKind::Bool),
                              node.span, TransferKind::Copy),
@@ -527,13 +636,17 @@ private:
     Effect result;
     mergeAbrupt(result, std::move(condition));
     const bool branchReachable = reachable && conditionValid;
+    ++frame.nonStraightLineDepth;
     auto thenEffect = analyzeNode(*node.children[1], demanded, branchReachable, frame);
+    --frame.nonStraightLineDepth;
     const bool thenNormal = thenEffect.normalReachable;
     const auto thenNormals = thenEffect.normals;
     mergeAbrupt(result, std::move(thenEffect));
 
     if (node.children.size() == 3) {
+      ++frame.nonStraightLineDepth;
       auto elseEffect = analyzeNode(*node.children[2], demanded, branchReachable, frame);
+      --frame.nonStraightLineDepth;
       const bool elseNormal = elseEffect.normalReachable;
       if (demanded) {
         result.normals.insert(result.normals.end(), thenNormals.begin(), thenNormals.end());
@@ -617,20 +730,258 @@ private:
     return result;
   }
 
+  void appendCopiedValue(Frame& frame, const ValueRecord& value) {
+    frame.values.push_back(value);
+    frame.provenance.push_back(
+        ValueLifetimeProvenance::localRoot(value.value));
+  }
+
+  [[nodiscard]] bool replaceCleanupObligation(
+      Frame& frame, const CleanupObligation& replacement) {
+    for (auto& obligation : frame.cleanup) {
+      if (obligation.value == replacement.value) {
+        obligation = replacement;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void updateMovedSource(Frame& frame, const BindingFact& source,
+                         const UninitializedDiagnosticFact& diagnostic,
+                         ValueInstanceId movedValue) {
+    if (auto* named = findNamedBindingById(frame, source.binding)) {
+      named->fact = source;
+      named->diagnostic = diagnostic;
+      named->lastMovedValue = movedValue;
+    }
+  }
+
+  [[nodiscard]] bool applyCanonicalAssignment(
+      std::string_view destinationName, const TypedValue& value,
+      SourceSpan span, Frame& frame) {
+    if (value.type.kind != FunctionResultValueTypeKind::Mvm ||
+        !value.sourceBinding.has_value() || !value.sourceValue.has_value()) {
+      addDiagnostic(frame, SourceDiagnosticKind::AssignmentTransferUnavailable,
+                    span,
+                    "assignment source lacks an MVM binding/value authority");
+      return false;
+    }
+
+    BindingFact source{
+        *value.sourceBinding, *value.type.mvmType, InitState::Initialized,
+        IdentityState::exact(*value.sourceValue)};
+    if (auto* namedSource = findNamedBindingById(frame, source.binding)) {
+      const auto use = classifyBindingUse(namedSource->fact,
+                                          namedSource->diagnostic);
+      if (!use.has_value() || *use != BindingUseStatus::Valid) {
+        addDiagnostic(frame, SourceDiagnosticKind::AssignmentTransferUnavailable,
+                      span, "assignment source binding is not readable");
+        return false;
+      }
+      source = namedSource->fact;
+    }
+
+    auto destinationPosition = frame.bindings.find(std::string{destinationName});
+    const bool firstBinding = destinationPosition == frame.bindings.end();
+    Binding destination = firstBinding
+                              ? Binding{
+                                    declareUninitializedBinding(
+                                        newBinding(frame), source.type)
+                                        .binding,
+                                    std::nullopt,
+                                    std::nullopt,
+                                    std::nullopt,
+                                }
+                              : destinationPosition->second;
+
+    if (destination.fact.type != source.type) {
+      addDiagnostic(frame, SourceDiagnosticKind::AssignmentTypeMismatch, span,
+                    "assignment source and destination have different types");
+      return false;
+    }
+
+    const auto mode = assignmentModeForType(source.type);
+    if (source.binding == destination.fact.binding) {
+      if (mode == AssignmentMode::Copy) {
+        const auto copied = selfAssignCopyWithFreshValue(
+            frame.values, frame.cleanup, destination.fact, newValue(frame));
+        if (!copied.has_value()) {
+          addDiagnostic(frame,
+                        SourceDiagnosticKind::AssignmentTransferUnavailable,
+                        span, "canonical Copy self-assignment rejected state");
+          return false;
+        }
+        destination.fact = copied->binding;
+        destination.diagnostic.reset();
+        destination.borrowedParameter.reset();
+        destination.lastMovedValue.reset();
+        appendCopiedValue(frame, copied->createdValue);
+      } else {
+        const auto moved = selfAssignVectorWithStaging(
+            frame.values, frame.cleanup, destination.fact,
+            newStaging(frame));
+        if (!moved.has_value() ||
+            !replaceCleanupObligation(frame, moved->cleanup)) {
+          addDiagnostic(frame,
+                        SourceDiagnosticKind::AssignmentTransferUnavailable,
+                        span, "canonical Move self-assignment rejected state");
+          return false;
+        }
+        destination.fact = moved->binding;
+        destination.diagnostic.reset();
+        destination.borrowedParameter.reset();
+        destination.lastMovedValue.reset();
+      }
+      destinationPosition->second = destination;
+      return true;
+    }
+
+    if (destination.fact.init == InitState::Uninitialized) {
+      if (mode == AssignmentMode::Copy) {
+        const auto copied = copyAssignIntoUninitialized(
+            frame.values, source, destination.fact, newValue(frame));
+        if (!copied.has_value()) {
+          addDiagnostic(frame,
+                        SourceDiagnosticKind::AssignmentTransferUnavailable,
+                        span, "canonical Copy initialization rejected state");
+          return false;
+        }
+        destination.fact = copied->destination;
+        destination.diagnostic.reset();
+        destination.borrowedParameter.reset();
+        destination.lastMovedValue.reset();
+        appendCopiedValue(frame, copied->createdValue);
+      } else {
+        const auto moved = moveAssignIntoUninitialized(
+            frame.values, frame.cleanup, source, destination.fact);
+        if (!moved.has_value() ||
+            !replaceCleanupObligation(frame, moved->cleanup)) {
+          addDiagnostic(frame,
+                        SourceDiagnosticKind::AssignmentTransferUnavailable,
+                        span, "canonical Move initialization rejected state");
+          return false;
+        }
+        destination.fact = moved->destination;
+        destination.diagnostic.reset();
+        destination.borrowedParameter.reset();
+        destination.lastMovedValue.reset();
+        updateMovedSource(frame, moved->source, moved->sourceDiagnostic,
+                          moved->movedValue);
+      }
+    } else if (mode == AssignmentMode::Copy) {
+      const auto copied = copyAssignOverwritingInitializedDestination(
+          frame.values, frame.cleanup, source, destination.fact,
+          newValue(frame));
+      if (!copied.has_value()) {
+        addDiagnostic(frame, SourceDiagnosticKind::AssignmentTransferUnavailable,
+                      span, "canonical Copy overwrite rejected state");
+        return false;
+      }
+      destination.fact = copied->destination;
+      destination.diagnostic.reset();
+      destination.borrowedParameter.reset();
+      destination.lastMovedValue.reset();
+      appendCopiedValue(frame, copied->createdValue);
+    } else {
+      const auto moved = moveAssignOverwritingInitializedDestination(
+          frame.values, frame.cleanup, source, destination.fact);
+      if (!moved.has_value() ||
+          !replaceCleanupObligation(frame, moved->retiredCleanup) ||
+          !replaceCleanupObligation(frame, moved->movedCleanup)) {
+        addDiagnostic(frame, SourceDiagnosticKind::AssignmentTransferUnavailable,
+                      span, "canonical Move overwrite rejected state");
+        return false;
+      }
+      destination.fact = moved->destination;
+      destination.diagnostic.reset();
+      destination.borrowedParameter.reset();
+      destination.lastMovedValue.reset();
+      updateMovedSource(frame, moved->source, moved->sourceDiagnostic,
+                        moved->movedValue);
+    }
+
+    if (firstBinding)
+      frame.bindings.emplace(std::string{destinationName}, destination);
+    else
+      destinationPosition->second = destination;
+    return true;
+  }
+
   [[nodiscard]] Effect analyzeAssignment(const SourceSyntaxNode& node, bool demanded,
                                          bool reachable, Frame& frame) {
     auto rhs = analyzeNode(*node.children.front(), true, reachable, frame);
     Effect result;
+    if (!reachable) {
+      rhs.normals.clear();
+      mergeAbrupt(result, std::move(rhs));
+      return result;
+    }
     const bool uniform = requireUniform(rhs.normals, node.span, frame);
-    if (reachable && rhs.normalReachable && uniform && !rhs.normals.empty())
-      frame.bindings.insert_or_assign(node.text, Binding{rhs.normals.front()});
-    result.normalReachable = reachable && rhs.normalReachable && uniform;
+    bool assigned = false;
+    if (reachable && rhs.normalReachable && uniform) {
+      if (frame.nonStraightLineDepth != 0) {
+        addDiagnostic(frame,
+                      SourceDiagnosticKind::AssignmentControlFlowUnsupported,
+                      node.span,
+                      "source assignment state is currently straight-line only");
+      } else if (rhs.normals.size() != 1) {
+        addDiagnostic(frame,
+                      SourceDiagnosticKind::AssignmentTransferUnavailable,
+                      node.span,
+                      "assignment requires one precise source value fact");
+      } else {
+        assigned = applyCanonicalAssignment(
+            node.text, rhs.normals.front(), node.span, frame);
+      }
+    }
+    result.normalReachable = reachable && rhs.normalReachable && uniform &&
+                             assigned;
     if (result.normalReachable && demanded)
       result.normals.push_back(unitValue(node.span));
     rhs.normals.clear();
     mergeAbrupt(result, std::move(rhs));
-    if (!uniform) result.incomplete = true;
+    if (!uniform || (reachable && rhs.normalReachable && !assigned))
+      result.incomplete = true;
     return result;
+  }
+
+  [[nodiscard]] bool installIterationBinding(
+      std::string_view name, const SourceIterationResolution& resolution,
+      SourceSpan span, Frame& frame) {
+    if (resolution.kind !=
+            SourceIterationResolutionKind::KnownFreshOwnedElement ||
+        !resolution.elementType.has_value() ||
+        resolution.elementType->kind != FunctionResultValueTypeKind::Mvm ||
+        frame.bindings.contains(std::string{name})) {
+      addDiagnostic(frame, SourceDiagnosticKind::InvalidIterationSemantics,
+                    span,
+                    "known iteration result cannot initialize a loop binding");
+      return false;
+    }
+
+    const auto bindingId = newBinding(frame);
+    const auto declared = declareUninitializedBinding(
+        bindingId, *resolution.elementType->mvmType);
+    const auto initialized = initializeFreshValueIntoUninitializedBinding(
+        frame.values, frame.cleanup, declared.binding, newValue(frame),
+        frame.scope);
+    if (!initialized.has_value()) {
+      addDiagnostic(frame, SourceDiagnosticKind::InvalidIterationSemantics,
+                    span,
+                    "canonical fresh element initialization rejected state");
+      return false;
+    }
+    frame.values.push_back(initialized->createdValue);
+    frame.provenance.push_back(
+        ValueLifetimeProvenance::localRoot(initialized->createdValue.value));
+    if (initialized->cleanup.has_value())
+      frame.cleanup.push_back(*initialized->cleanup);
+    frame.bindings.emplace(
+        std::string{name},
+        Binding{initialized->binding, std::nullopt, std::nullopt,
+                std::nullopt});
+    return true;
   }
 
   [[nodiscard]] Effect analyzeLoop(const SourceSyntaxNode& node, bool demanded,
@@ -638,16 +989,65 @@ private:
     auto header = analyzeNode(*node.children.front(), true, reachable, frame);
     Effect result;
     bool headerNormal = header.normalReachable;
+    bool bodySemanticsKnown = true;
     if (node.kind == SourceSyntaxKind::While) {
       headerNormal = headerNormal && requireUniformType(
           header.normals, FunctionResultValueType::mvm(MvmTypeKind::Bool),
           node.children.front()->span, frame);
-    } else if (headerNormal && !header.normals.empty())
-      frame.bindings.insert_or_assign(node.text, Binding{header.normals.front()});
+    } else if (headerNormal) {
+      if (header.normals.size() != 1) {
+        addDiagnostic(frame, SourceDiagnosticKind::IterationSemanticsUnavailable,
+                      node.children.front()->span,
+                      "iteration requires one precise iterable value fact");
+        bodySemanticsKnown = false;
+        result.incomplete = true;
+      } else {
+        const auto& iterable = header.normals.front();
+        const auto resolution = authorities_.iteration.resolve(
+            SourceIterationQuery{
+                iterable.type, iterable.ownership, iterable.relation.kind,
+                node.children.front()->span});
+        switch (resolution.kind) {
+        case SourceIterationResolutionKind::KnownFreshOwnedElement:
+          bodySemanticsKnown = installIterationBinding(
+              node.text, resolution, node.span, frame);
+          if (!bodySemanticsKnown)
+            result.incomplete = true;
+          break;
+        case SourceIterationResolutionKind::Unknown:
+          addDiagnostic(frame,
+                        SourceDiagnosticKind::IterationSemanticsUnavailable,
+                        node.children.front()->span,
+                        "iteration element semantics are unknown");
+          bodySemanticsKnown = false;
+          result.incomplete = true;
+          break;
+        case SourceIterationResolutionKind::Unsupported:
+          addDiagnostic(frame,
+                        SourceDiagnosticKind::IterationSemanticsUnsupported,
+                        node.children.front()->span,
+                        "iterable has no supported Step 232 iteration semantics");
+          bodySemanticsKnown = false;
+          result.incomplete = true;
+          break;
+        case SourceIterationResolutionKind::Invalid:
+          addDiagnostic(frame, SourceDiagnosticKind::InvalidIterationSemantics,
+                        node.children.front()->span,
+                        "iteration authority rejected the iterable semantic fact");
+          bodySemanticsKnown = false;
+          result.incomplete = true;
+          break;
+        }
+      }
+    }
     header.normals.clear();
     mergeAbrupt(result, std::move(header));
     ++frame.loopDepth;
-    auto body = analyzeNode(*node.children[1], false, reachable && headerNormal, frame);
+    ++frame.nonStraightLineDepth;
+    auto body = analyzeNode(*node.children[1], false,
+                            reachable && headerNormal && bodySemanticsKnown,
+                            frame);
+    --frame.nonStraightLineDepth;
     --frame.loopDepth;
     body.breakTransfer = false;
     body.continueTransfer = false;
@@ -688,9 +1088,31 @@ private:
       effect.incomplete = true;
       return effect;
     }
-    auto value = found->second.value;
-    value.span = node.span;
-    return valueEffect(std::move(value), demanded, reachable);
+    const auto use = classifyBindingUse(found->second.fact,
+                                        found->second.diagnostic);
+    if (!use.has_value()) {
+      addDiagnostic(frame, SourceDiagnosticKind::AnalysisIncomplete, node.span,
+                    "binding state is not well formed for source use");
+      Effect effect;
+      effect.incomplete = true;
+      return effect;
+    }
+    if (*use == BindingUseStatus::UseAfterMove) {
+      addDiagnostic(frame, SourceDiagnosticKind::UseAfterMove, node.span,
+                    "source binding was moved and is uninitialized");
+      Effect effect;
+      effect.incomplete = true;
+      return effect;
+    }
+    if (*use == BindingUseStatus::UseOfUninitialized) {
+      addDiagnostic(frame, SourceDiagnosticKind::UseOfUninitializedBinding,
+                    node.span, "source binding has not been initialized");
+      Effect effect;
+      effect.incomplete = true;
+      return effect;
+    }
+    return valueEffect(typedValueForBinding(found->second, node.span),
+                       demanded, reachable);
   }
 
   [[nodiscard]] Effect analyzeBinary(const SourceSyntaxNode& node, bool demanded,

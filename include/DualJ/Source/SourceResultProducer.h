@@ -3,6 +3,7 @@
 
 #include "DualJ/Semantics/FunctionResultEvidence.h"
 #include "DualJ/Semantics/FunctionResultTypeChecking.h"
+#include "DualJ/Semantics/SemanticState.h"
 #include "DualJ/Source/SourceSyntax.h"
 
 #include <cstdint>
@@ -25,13 +26,20 @@ enum class SourceDiagnosticKind : std::uint8_t {
   BreakOutsideLoop,
   ContinueOutsideLoop,
   MissingParameterType,
-  InvalidParameterType,
   UnresolvedSourceType,
   UnsupportedSourceType,
   UnknownIdentifier,
   UnknownCallable,
   CallArgumentMismatch,
   InvalidOperandType,
+  UseOfUninitializedBinding,
+  UseAfterMove,
+  AssignmentTypeMismatch,
+  AssignmentTransferUnavailable,
+  AssignmentControlFlowUnsupported,
+  IterationSemanticsUnavailable,
+  IterationSemanticsUnsupported,
+  InvalidIterationSemantics,
   MixedExplicitReturnDiscard,
   MissingValueInDemandedIfBranch,
   DiscardForbidden,
@@ -85,6 +93,48 @@ public:
   }
 };
 
+struct SourceIterationQuery {
+  semantics::FunctionResultValueType iterableType;
+  semantics::FunctionResultOwnership iterableOwnership;
+  semantics::FunctionResultRelationKind iterableRelation;
+  SourceSpan span;
+};
+
+enum class SourceIterationResolutionKind : std::uint8_t {
+  KnownFreshOwnedElement,
+  Unknown,
+  Unsupported,
+  Invalid,
+};
+
+struct SourceIterationResolution {
+  SourceIterationResolutionKind kind;
+  std::optional<semantics::FunctionResultValueType> elementType;
+
+  [[nodiscard]] static SourceIterationResolution knownFreshOwnedElement(
+      semantics::FunctionResultValueType type);
+  [[nodiscard]] static SourceIterationResolution unknown();
+  [[nodiscard]] static SourceIterationResolution unsupported();
+  [[nodiscard]] static SourceIterationResolution invalid();
+};
+
+class SourceIterationAuthority {
+public:
+  virtual ~SourceIterationAuthority() = default;
+
+  [[nodiscard]] virtual SourceIterationResolution
+  resolve(const SourceIterationQuery& query) const = 0;
+};
+
+class ConservativeSourceIterationAuthority final
+    : public SourceIterationAuthority {
+public:
+  [[nodiscard]] SourceIterationResolution
+  resolve(const SourceIterationQuery&) const override {
+    return SourceIterationResolution::unknown();
+  }
+};
+
 enum class SourceExternalCompletionKind : std::uint8_t {
   Normal,
   Diverges,
@@ -132,6 +182,7 @@ struct SourceKnownCallable {
 struct SourceSemanticAuthorities {
   std::span<const SourceKnownCallable> callables;
   const SourceDiscardabilityAuthority& discardability;
+  const SourceIterationAuthority& iteration;
 };
 
 struct SourceResultObservation {
@@ -145,6 +196,17 @@ struct SourceCallableDiscipline {
   bool usesExplicitDiscard = false;
 };
 
+struct SourceBindingStateSnapshot {
+  std::string name;
+  semantics::BindingId binding;
+  semantics::MvmTypeKind type;
+  semantics::InitState init;
+  std::optional<semantics::ValueInstanceId> value;
+  std::optional<semantics::ValueInstanceId> lastMovedValue;
+  std::optional<semantics::UninitializedCause> uninitializedCause;
+  bool ownsActiveCleanup = false;
+};
+
 struct SourceFunctionResultAnalysis {
   std::string name;
   SourceSpan span;
@@ -155,6 +217,9 @@ struct SourceFunctionResultAnalysis {
   std::optional<semantics::FunctionResultEvidence> evidence;
   std::optional<semantics::FunctionResultExpectationCheck> expectationCheck;
   std::vector<SourceDiagnostic> diagnostics;
+  std::vector<SourceBindingStateSnapshot> finalBindings;
+  std::size_t activeCleanupCount = 0;
+  std::size_t retiredCleanupCount = 0;
 };
 
 struct SourceProgramResultAnalysis {
