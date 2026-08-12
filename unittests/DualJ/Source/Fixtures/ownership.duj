@@ -1,0 +1,7 @@
+function borrowed_parameter(A: VectorFloat64)
+    A
+end
+
+function bad_local_view()
+    local_view()
+end

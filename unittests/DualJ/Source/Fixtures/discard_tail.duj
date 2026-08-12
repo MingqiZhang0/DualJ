@@ -1,0 +1,3 @@
+function discard_tail()
+    discard 1
+end

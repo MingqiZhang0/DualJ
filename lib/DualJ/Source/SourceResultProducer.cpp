@@ -1,0 +1,888 @@
+#include "DualJ/Source/SourceResultProducer.h"
+
+#include "DualJ/Semantics/FunctionResultLifetimeProvenance.h"
+#include "DualJ/Semantics/OwnedFunctionResultStaging.h"
+
+#include <algorithm>
+#include <optional>
+#include <span>
+#include <unordered_map>
+#include <utility>
+
+namespace dualj::source {
+using namespace semantics;
+
+SourceExternalResultSemantic SourceExternalResultSemantic::normal(
+    FunctionResultValueType type,
+    FunctionResultOwnership ownership,
+    SourceExternalRelationKind relation,
+    std::optional<std::size_t> argumentIndex,
+    std::optional<SourceExternalOwnedTransferKind> ownedTransfer) {
+  return SourceExternalResultSemantic{
+      SourceExternalCompletionKind::Normal, type, ownership, relation,
+      argumentIndex, ownedTransfer};
+}
+
+SourceExternalResultSemantic SourceExternalResultSemantic::diverges() {
+  return SourceExternalResultSemantic{
+      SourceExternalCompletionKind::Diverges, std::nullopt, std::nullopt,
+      SourceExternalRelationKind::SemanticallyIndependent, std::nullopt,
+      std::nullopt};
+}
+
+bool SourceProgramResultAnalysis::successful() const {
+  if (!syntaxDiagnostics.empty() || !programDiagnostics.empty())
+    return false;
+  return std::all_of(functions.begin(), functions.end(), [](const auto& function) {
+    return function.diagnostics.empty() && function.evidence.has_value() &&
+           function.expectationCheck.has_value() &&
+           function.expectationCheck->kind ==
+               FunctionResultExpectationCheckKind::Satisfied;
+  });
+}
+
+namespace {
+
+enum class TransferKind : std::uint8_t { Unit, Copy, Move, Borrow };
+
+struct TypedValue {
+  FunctionResultValueType type;
+  FunctionResultOwnership ownership;
+  FunctionResultRelation relation;
+  std::optional<ValueInstanceId> lifetimeSource;
+  TransferKind transfer;
+  std::optional<BindingId> sourceBinding;
+  std::optional<ValueInstanceId> sourceValue;
+  SourceSpan span;
+};
+
+struct Effect {
+  bool normalReachable = false;
+  std::vector<TypedValue> normals;
+  std::vector<SourceResultObservation> exits;
+  bool diverges = false;
+  bool breakTransfer = false;
+  bool continueTransfer = false;
+  bool incomplete = false;
+  SourceCallableDiscipline discipline;
+};
+
+struct Binding {
+  TypedValue value;
+};
+
+struct Frame {
+  std::string name;
+  SourceSpan span;
+  FunctionResultExpectation expectation = FunctionResultExpectation::infer();
+  std::vector<FunctionParameterSemantic> parameters;
+  std::unordered_map<std::string, Binding> bindings;
+  std::vector<ValueRecord> values;
+  std::vector<CleanupObligation> cleanup;
+  std::vector<ValueLifetimeProvenance> provenance;
+  std::vector<SourceDiagnostic> diagnostics;
+  CleanupScopeId scope{1};
+  std::uint64_t nextBinding = 1;
+  std::uint64_t nextValue = 1;
+  std::uint64_t nextStaging = 1;
+  int loopDepth = 0;
+};
+
+[[nodiscard]] FunctionResultValueType unitType() {
+  return FunctionResultValueType::unit();
+}
+
+[[nodiscard]] std::optional<FunctionResultValueType>
+semanticType(SourceTypeName type) {
+  switch (type) {
+  case SourceTypeName::Unit: return FunctionResultValueType::unit();
+  case SourceTypeName::Int64: return FunctionResultValueType::mvm(MvmTypeKind::Int64);
+  case SourceTypeName::Float64: return FunctionResultValueType::mvm(MvmTypeKind::Float64);
+  case SourceTypeName::Bool: return FunctionResultValueType::mvm(MvmTypeKind::Bool);
+  case SourceTypeName::VectorFloat64:
+    return FunctionResultValueType::mvm(MvmTypeKind::VectorFloat64);
+  case SourceTypeName::Invalid: return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+[[nodiscard]] TypedValue unitValue(SourceSpan span) {
+  return TypedValue{
+      unitType(), FunctionResultOwnership::Owned,
+      FunctionResultRelation::semanticallyIndependent(), std::nullopt,
+      TransferKind::Unit, std::nullopt, std::nullopt, span};
+}
+
+void addDiagnostic(Frame& frame, SourceDiagnosticKind kind, SourceSpan span,
+                   std::string message,
+                   std::optional<SourceResultOrigin> resultOrigin = std::nullopt) {
+  frame.diagnostics.push_back(
+      SourceDiagnostic{kind, span, std::move(message), resultOrigin});
+}
+
+void mergeAbrupt(Effect& destination, Effect source) {
+  destination.exits.insert(destination.exits.end(),
+                           std::make_move_iterator(source.exits.begin()),
+                           std::make_move_iterator(source.exits.end()));
+  destination.diverges = destination.diverges || source.diverges;
+  destination.breakTransfer = destination.breakTransfer || source.breakTransfer;
+  destination.continueTransfer =
+      destination.continueTransfer || source.continueTransfer;
+  destination.incomplete = destination.incomplete || source.incomplete;
+  destination.discipline.usesExplicitReturn =
+      destination.discipline.usesExplicitReturn ||
+      source.discipline.usesExplicitReturn;
+  destination.discipline.usesExplicitDiscard =
+      destination.discipline.usesExplicitDiscard ||
+      source.discipline.usesExplicitDiscard;
+}
+
+class Analyzer {
+public:
+  Analyzer(const SourceSemanticAuthorities& authorities,
+           SourceProgramResultAnalysis& result, bool syntaxComplete)
+      : authorities_(authorities), result_(result), syntaxComplete_(syntaxComplete) {}
+
+  void analyzeRoots(const SourceParseResult& parsed) {
+    for (const auto& root : parsed.roots) {
+      if (root->kind == SourceSyntaxKind::Function)
+        analyzeFunction(*root);
+      else
+        diagnoseOutsideCallable(*root, 0);
+    }
+  }
+
+private:
+  [[nodiscard]] BindingId newBinding(Frame& frame) {
+    return BindingId{frame.nextBinding++};
+  }
+  [[nodiscard]] ValueInstanceId newValue(Frame& frame) {
+    return ValueInstanceId{frame.nextValue++};
+  }
+  [[nodiscard]] StagingId newStaging(Frame& frame) {
+    return StagingId{frame.nextStaging++};
+  }
+
+  [[nodiscard]] TypedValue registerOwnedValue(
+      Frame& frame, FunctionResultValueType type, SourceSpan span,
+      TransferKind transfer, FunctionResultRelation relation =
+                                 FunctionResultRelation::semanticallyIndependent()) {
+    if (type.kind == FunctionResultValueTypeKind::Unit)
+      return unitValue(span);
+    const auto binding = newBinding(frame);
+    const auto value = newValue(frame);
+    const auto mvmType = *type.mvmType;
+    frame.values.push_back(ValueRecord{value, mvmType, std::nullopt});
+    frame.provenance.push_back(ValueLifetimeProvenance::localRoot(value));
+    if (requiresCleanupForType(mvmType))
+      frame.cleanup.push_back(CleanupObligation{value, frame.scope, binding, true});
+    return TypedValue{type, FunctionResultOwnership::Owned, relation, std::nullopt,
+                      transfer, binding, value, span};
+  }
+
+  [[nodiscard]] TypedValue registerParameter(
+      Frame& frame, const SourceParameterSyntax& parameter,
+      FunctionParameterIndex index, MvmTypeKind type) {
+    const auto binding = newBinding(frame);
+    const auto value = newValue(frame);
+    frame.values.push_back(ValueRecord{value, type, std::nullopt});
+    frame.provenance.push_back(ValueLifetimeProvenance::parameterRoot(value, index));
+    const auto resultType = FunctionResultValueType::mvm(type);
+    // Parameter entry is Borrow. The frozen source boundary permits Copy
+    // values to produce an independent result, while caller-retained
+    // aggregates remain borrowed. This is deliberately not assignment mode.
+    if (type == MvmTypeKind::Float64 || type == MvmTypeKind::Int64 ||
+        type == MvmTypeKind::Bool) {
+      return TypedValue{
+          resultType, FunctionResultOwnership::Owned,
+          FunctionResultRelation::semanticallyIndependent(), std::nullopt,
+          TransferKind::Copy, binding, value, parameter.span};
+    }
+    return TypedValue{
+        resultType, FunctionResultOwnership::Borrowed,
+        FunctionResultRelation::sameValueInstanceAs(value), value,
+        TransferKind::Borrow, binding, value, parameter.span};
+  }
+
+  void analyzeFunction(const SourceSyntaxNode& function) {
+    const auto outputIndex = result_.functions.size();
+    result_.functions.emplace_back();
+
+    Frame frame;
+    frame.name = function.text;
+    frame.span = function.span;
+    bool signatureComplete = true;
+
+    if (function.resultType.has_value()) {
+      const auto type = semanticType(*function.resultType);
+      if (type.has_value()) frame.expectation = FunctionResultExpectation::explicitType(*type);
+      else signatureComplete = false;
+    }
+
+    for (std::size_t i = 0; i < function.parameters.size(); ++i) {
+      const auto& parameter = function.parameters[i];
+      if (!parameter.type.has_value()) {
+        addDiagnostic(frame, SourceDiagnosticKind::MissingParameterType, parameter.span,
+                      "source result analysis requires a parameter type");
+        signatureComplete = false;
+        continue;
+      }
+      const auto type = semanticType(*parameter.type);
+      if (!type.has_value() || type->kind != FunctionResultValueTypeKind::Mvm) {
+        addDiagnostic(frame, SourceDiagnosticKind::InvalidParameterType, parameter.span,
+                      "parameter type is outside the supported semantic value set");
+        signatureComplete = false;
+        continue;
+      }
+      const auto index = FunctionParameterIndex{static_cast<std::uint32_t>(i)};
+      frame.parameters.push_back(FunctionParameterSemantic{
+          index, *type->mvmType, FunctionParameterEntryDisposition::Borrow});
+      frame.bindings.emplace(parameter.name,
+                             Binding{registerParameter(frame, parameter, index,
+                                                       *type->mvmType)});
+    }
+
+    Effect body;
+    if (!function.children.empty())
+      body = analyzeNode(*function.children.front(), true, true, frame);
+    else
+      body.incomplete = true;
+
+    for (const auto& value : body.normals) {
+      const auto observation = adaptResult(value, SourceResultOrigin::NormalTail,
+                                           frame);
+      if (observation.has_value()) body.exits.push_back(*observation);
+      else body.incomplete = true;
+    }
+    if (body.diverges) {
+      body.exits.push_back(SourceResultObservation{
+          SourceResultOrigin::ProvenDivergence, function.span,
+          FunctionResultExitObservation::diverges()});
+    }
+
+    if (body.discipline.usesExplicitReturn &&
+        body.discipline.usesExplicitDiscard) {
+      addDiagnostic(frame, SourceDiagnosticKind::MixedExplicitReturnDiscard,
+                    function.span,
+                    "one callable frame cannot use explicit return and discard");
+    }
+
+    const auto coverage =
+        syntaxComplete_ && signatureComplete && !body.incomplete
+            ? FunctionExitCoverage::Complete
+            : FunctionExitCoverage::Incomplete;
+    std::vector<FunctionResultExitObservation> step230;
+    step230.reserve(body.exits.size());
+    for (const auto& observation : body.exits)
+      step230.push_back(observation.step230);
+    auto evidence = analyzeFunctionResultExitObservations(step230, coverage);
+    std::optional<FunctionResultExpectationCheck> check;
+    if (evidence.has_value())
+      check = checkFunctionResultExpectation(frame.expectation,
+                                             evidence->completion);
+    diagnoseExpectation(check, frame.expectation, body.exits, frame);
+
+    if (coverage == FunctionExitCoverage::Incomplete && frame.diagnostics.empty())
+      addDiagnostic(frame, SourceDiagnosticKind::AnalysisIncomplete, function.span,
+                    "source result coverage is incomplete");
+
+    result_.functions[outputIndex] = SourceFunctionResultAnalysis{
+        function.text, function.span, body.discipline, frame.expectation, coverage,
+        std::move(body.exits), std::move(evidence), std::move(check),
+        std::move(frame.diagnostics)};
+  }
+
+  void diagnoseExpectation(
+      const std::optional<FunctionResultExpectationCheck>& check,
+      const FunctionResultExpectation& expectation,
+      const std::vector<SourceResultObservation>& observations, Frame& frame) {
+    if (!check.has_value()) return;
+    auto span = frame.span;
+    std::optional<SourceResultOrigin> resultOrigin;
+    if (expectation.valueType.has_value()) {
+      for (const auto& observation : observations) {
+        if (observation.step230.completion.valueType.has_value() &&
+            observation.step230.completion.valueType != expectation.valueType) {
+          span = observation.span;
+          resultOrigin = observation.origin;
+          break;
+        }
+      }
+    } else if (observations.size() > 1) {
+      span = observations[1].span;
+      resultOrigin = observations[1].origin;
+    }
+    switch (check->kind) {
+    case FunctionResultExpectationCheckKind::InferredTypeConflict:
+      addDiagnostic(frame, SourceDiagnosticKind::ResultTypeConflict, span,
+                    "function result paths have incompatible exact types",
+                    resultOrigin);
+      break;
+    case FunctionResultExpectationCheckKind::ExplicitTypeMismatch:
+      addDiagnostic(frame, SourceDiagnosticKind::ExplicitResultTypeMismatch, span,
+                    "source result does not match the explicit result type",
+                    resultOrigin);
+      break;
+    case FunctionResultExpectationCheckKind::InferenceUnavailableAllDiverging:
+      addDiagnostic(frame, SourceDiagnosticKind::InferenceUnavailableAllDiverging,
+                    span, "an all-diverging body cannot infer a value result type");
+      break;
+    case FunctionResultExpectationCheckKind::Incomplete:
+    case FunctionResultExpectationCheckKind::Satisfied:
+      break;
+    }
+  }
+
+  [[nodiscard]] std::optional<SourceResultObservation> adaptResult(
+      const TypedValue& value, SourceResultOrigin origin, Frame& frame) {
+    auto make = [&](FunctionResultOwnership ownership,
+                    FunctionResultRelation relation,
+                    std::optional<ValueInstanceId> lifetime) {
+      const auto step230 = origin == SourceResultOrigin::NormalTail
+                               ? FunctionResultExitObservation::normalTail(
+                                     value.type, ownership, relation, lifetime)
+                               : FunctionResultExitObservation::explicitReturn(
+                                     value.type, ownership, relation, lifetime);
+      return SourceResultObservation{origin, value.span, step230};
+    };
+
+    if (value.transfer == TransferKind::Unit)
+      return make(FunctionResultOwnership::Owned,
+                  FunctionResultRelation::semanticallyIndependent(), std::nullopt);
+
+    if (value.transfer == TransferKind::Borrow) {
+      if (!value.lifetimeSource.has_value()) {
+        addDiagnostic(frame, SourceDiagnosticKind::BorrowedResultLifetimeUnknown,
+                      value.span, "borrowed result has no established lifetime root");
+        return std::nullopt;
+      }
+      const FunctionSignatureSemanticView signature{frame.parameters,
+                                                     frame.expectation};
+      const auto outcome = resolveBorrowedResultLifetime(
+          frame.provenance, *value.lifetimeSource, signature);
+      if (!outcome.has_value()) {
+        addDiagnostic(frame, SourceDiagnosticKind::ResultTransferUnavailable,
+                      value.span, "borrowed result lifetime authority rejected input");
+        return std::nullopt;
+      }
+      switch (outcome->kind) {
+      case BorrowedResultLifetimeOutcomeKind::InvalidLocalSource:
+        addDiagnostic(frame, SourceDiagnosticKind::InvalidBorrowedResultEscape,
+                      value.span, "borrowed result cannot escape local storage");
+        return std::nullopt;
+      case BorrowedResultLifetimeOutcomeKind::ConsumedParameterSource:
+        addDiagnostic(frame, SourceDiagnosticKind::ConsumedParameterBorrowedResult,
+                      value.span,
+                      "borrowed result cannot escape a consumed parameter root");
+        return std::nullopt;
+      case BorrowedResultLifetimeOutcomeKind::UnknownIncomplete:
+        addDiagnostic(frame, SourceDiagnosticKind::BorrowedResultLifetimeUnknown,
+                      value.span, "borrowed result lifetime is incomplete");
+        return std::nullopt;
+      case BorrowedResultLifetimeOutcomeKind::CallerRetainedParameter:
+        return make(FunctionResultOwnership::Borrowed, value.relation,
+                    value.lifetimeSource);
+      }
+    }
+
+    if (!value.sourceBinding.has_value() || !value.sourceValue.has_value() ||
+        value.type.kind != FunctionResultValueTypeKind::Mvm) {
+      addDiagnostic(frame, SourceDiagnosticKind::ResultTransferUnavailable,
+                    value.span, "owned result lacks source transfer authority");
+      return std::nullopt;
+    }
+    const auto mode = value.transfer == TransferKind::Copy
+                          ? FunctionResultTransferMode::Copy
+                          : FunctionResultTransferMode::Move;
+    const auto fresh = mode == FunctionResultTransferMode::Copy
+                           ? std::optional<ValueInstanceId>{newValue(frame)}
+                           : std::nullopt;
+    const BindingFact source{
+        *value.sourceBinding, *value.type.mvmType, InitState::Initialized,
+        IdentityState::exact(*value.sourceValue)};
+    const auto staged = stageOwnedFunctionResult(
+        frame.values, frame.cleanup, source, mode, newStaging(frame), frame.scope,
+        fresh);
+    if (!staged.has_value()) {
+      addDiagnostic(frame, SourceDiagnosticKind::ResultTransferUnavailable,
+                    value.span, "frozen owned-result staging rejected transfer");
+      return std::nullopt;
+    }
+    if (mode == FunctionResultTransferMode::Copy)
+      return make(FunctionResultOwnership::Owned,
+                  FunctionResultRelation::semanticallyIndependent(), std::nullopt);
+    return make(FunctionResultOwnership::Owned,
+                FunctionResultRelation::sameValueInstanceAs(staged->resultValue),
+                std::nullopt);
+  }
+
+  [[nodiscard]] Effect analyzeNode(const SourceSyntaxNode& node, bool demanded,
+                                   bool reachable, Frame& frame) {
+    switch (node.kind) {
+    case SourceSyntaxKind::Sequence:
+      return analyzeSequence(node, demanded, reachable, frame);
+    case SourceSyntaxKind::Function: {
+      analyzeFunction(node);
+      Effect effect;
+      effect.normalReachable = reachable;
+      if (reachable && demanded) effect.normals.push_back(unitValue(node.span));
+      return effect;
+    }
+    case SourceSyntaxKind::If:
+      return analyzeIf(node, demanded, reachable, frame);
+    case SourceSyntaxKind::Return:
+      return analyzeReturn(node, reachable, frame);
+    case SourceSyntaxKind::Discard:
+      return analyzeDiscard(node, demanded, reachable, frame);
+    case SourceSyntaxKind::Assignment:
+      return analyzeAssignment(node, demanded, reachable, frame);
+    case SourceSyntaxKind::For:
+    case SourceSyntaxKind::While:
+      return analyzeLoop(node, demanded, reachable, frame);
+    case SourceSyntaxKind::Break:
+    case SourceSyntaxKind::Continue:
+      return analyzeLoopTransfer(node, reachable, frame);
+    case SourceSyntaxKind::IntegerLiteral:
+      return valueEffect(registerOwnedValue(
+                             frame, FunctionResultValueType::mvm(MvmTypeKind::Int64),
+                             node.span, TransferKind::Copy),
+                         demanded, reachable);
+    case SourceSyntaxKind::FloatLiteral:
+      return valueEffect(registerOwnedValue(
+                             frame,
+                             FunctionResultValueType::mvm(MvmTypeKind::Float64),
+                             node.span, TransferKind::Copy),
+                         demanded, reachable);
+    case SourceSyntaxKind::BoolLiteral:
+      return valueEffect(registerOwnedValue(
+                             frame, FunctionResultValueType::mvm(MvmTypeKind::Bool),
+                             node.span, TransferKind::Copy),
+                         demanded, reachable);
+    case SourceSyntaxKind::UnitLiteral:
+      return valueEffect(unitValue(node.span), demanded, reachable);
+    case SourceSyntaxKind::Identifier:
+      return analyzeIdentifier(node, demanded, reachable, frame);
+    case SourceSyntaxKind::Call:
+      return analyzeCall(node, demanded, reachable, frame);
+    case SourceSyntaxKind::Binary:
+      return analyzeBinary(node, demanded, reachable, frame);
+    case SourceSyntaxKind::Error: {
+      Effect effect;
+      effect.incomplete = true;
+      return effect;
+    }
+    }
+    Effect effect;
+    effect.incomplete = true;
+    return effect;
+  }
+
+  [[nodiscard]] Effect valueEffect(TypedValue value, bool demanded,
+                                   bool reachable) {
+    Effect effect;
+    effect.normalReachable = reachable;
+    if (reachable && demanded) effect.normals.push_back(std::move(value));
+    return effect;
+  }
+
+  [[nodiscard]] Effect analyzeSequence(const SourceSyntaxNode& node, bool demanded,
+                                       bool reachable, Frame& frame) {
+    if (node.children.empty()) return valueEffect(unitValue(node.span), demanded, reachable);
+    Effect result;
+    bool continuation = reachable;
+    for (std::size_t i = 0; i < node.children.size(); ++i) {
+      const bool final = i + 1 == node.children.size();
+      auto item = analyzeNode(*node.children[i], final && demanded, continuation,
+                              frame);
+      const bool next = continuation && item.normalReachable;
+      if (final && next && demanded)
+        result.normals = std::move(item.normals);
+      mergeAbrupt(result, std::move(item));
+      continuation = next;
+    }
+    result.normalReachable = continuation;
+    return result;
+  }
+
+  [[nodiscard]] Effect analyzeIf(const SourceSyntaxNode& node, bool demanded,
+                                 bool reachable, Frame& frame) {
+    auto condition = analyzeNode(*node.children[0], true, reachable, frame);
+    bool conditionValid = requireUniformType(
+        condition.normals, FunctionResultValueType::mvm(MvmTypeKind::Bool),
+        node.children[0]->span, frame);
+    Effect result;
+    mergeAbrupt(result, std::move(condition));
+    const bool branchReachable = reachable && conditionValid;
+    auto thenEffect = analyzeNode(*node.children[1], demanded, branchReachable, frame);
+    const bool thenNormal = thenEffect.normalReachable;
+    const auto thenNormals = thenEffect.normals;
+    mergeAbrupt(result, std::move(thenEffect));
+
+    if (node.children.size() == 3) {
+      auto elseEffect = analyzeNode(*node.children[2], demanded, branchReachable, frame);
+      const bool elseNormal = elseEffect.normalReachable;
+      if (demanded) {
+        result.normals.insert(result.normals.end(), thenNormals.begin(), thenNormals.end());
+        result.normals.insert(result.normals.end(), elseEffect.normals.begin(),
+                              elseEffect.normals.end());
+      }
+      mergeAbrupt(result, std::move(elseEffect));
+      result.normalReachable = branchReachable && (thenNormal || elseNormal);
+      return result;
+    }
+
+    if (demanded && branchReachable) {
+      const bool thenHasNonUnit = std::any_of(
+          thenNormals.begin(), thenNormals.end(), [](const TypedValue& value) {
+            return value.type.kind != FunctionResultValueTypeKind::Unit;
+          });
+      if (thenHasNonUnit)
+        addDiagnostic(frame, SourceDiagnosticKind::MissingValueInDemandedIfBranch,
+                      node.span,
+                      "value-demanded if has an implicit false-path Unit");
+      result.normals.insert(result.normals.end(), thenNormals.begin(), thenNormals.end());
+      result.normals.push_back(unitValue(node.span));
+    }
+    result.normalReachable = branchReachable;
+    return result;
+  }
+
+  [[nodiscard]] Effect analyzeReturn(const SourceSyntaxNode& node, bool reachable,
+                                     Frame& frame) {
+    Effect result;
+    result.discipline.usesExplicitReturn = true;
+    Effect operand = node.children.empty()
+                         ? valueEffect(unitValue(node.span), true, reachable)
+                         : analyzeNode(*node.children.front(), true, reachable, frame);
+    result.diverges = operand.diverges;
+    result.incomplete = operand.incomplete;
+    result.breakTransfer = operand.breakTransfer;
+    result.continueTransfer = operand.continueTransfer;
+    result.discipline.usesExplicitReturn = true;
+    result.discipline.usesExplicitDiscard = operand.discipline.usesExplicitDiscard;
+    result.exits = std::move(operand.exits);
+    if (reachable) {
+      for (const auto& value : operand.normals) {
+        const auto observation =
+            adaptResult(value, SourceResultOrigin::ExplicitReturn, frame);
+        if (observation.has_value()) result.exits.push_back(*observation);
+        else result.incomplete = true;
+      }
+    }
+    result.normalReachable = false;
+    return result;
+  }
+
+  [[nodiscard]] Effect analyzeDiscard(const SourceSyntaxNode& node, bool demanded,
+                                      bool reachable, Frame& frame) {
+    Effect operand = analyzeNode(*node.children.front(), true, reachable, frame);
+    Effect result;
+    mergeAbrupt(result, Effect{false, {}, std::move(operand.exits), operand.diverges,
+                               operand.breakTransfer, operand.continueTransfer,
+                               operand.incomplete, operand.discipline});
+    result.discipline.usesExplicitDiscard = true;
+    bool allowed = operand.normalReachable;
+    for (const auto& value : operand.normals) {
+      const auto decision = authorities_.discardability.query(SourceDiscardQuery{
+          value.type, value.ownership, value.relation.kind, value.span});
+      if (decision == SourceDiscardabilityDecision::Forbidden) {
+        addDiagnostic(frame, SourceDiagnosticKind::DiscardForbidden, value.span,
+                      "discardability authority forbids this value");
+        allowed = false;
+        result.incomplete = true;
+      } else if (decision == SourceDiscardabilityDecision::Unknown) {
+        addDiagnostic(frame, SourceDiagnosticKind::DiscardabilityUnknown, value.span,
+                      "discardability authority has incomplete knowledge");
+        allowed = false;
+        result.incomplete = true;
+      }
+    }
+    result.normalReachable = reachable && operand.normalReachable && allowed;
+    if (result.normalReachable && demanded)
+      result.normals.push_back(unitValue(node.span));
+    return result;
+  }
+
+  [[nodiscard]] Effect analyzeAssignment(const SourceSyntaxNode& node, bool demanded,
+                                         bool reachable, Frame& frame) {
+    auto rhs = analyzeNode(*node.children.front(), true, reachable, frame);
+    Effect result;
+    const bool uniform = requireUniform(rhs.normals, node.span, frame);
+    if (reachable && rhs.normalReachable && uniform && !rhs.normals.empty())
+      frame.bindings.insert_or_assign(node.text, Binding{rhs.normals.front()});
+    result.normalReachable = reachable && rhs.normalReachable && uniform;
+    if (result.normalReachable && demanded)
+      result.normals.push_back(unitValue(node.span));
+    rhs.normals.clear();
+    mergeAbrupt(result, std::move(rhs));
+    if (!uniform) result.incomplete = true;
+    return result;
+  }
+
+  [[nodiscard]] Effect analyzeLoop(const SourceSyntaxNode& node, bool demanded,
+                                   bool reachable, Frame& frame) {
+    auto header = analyzeNode(*node.children.front(), true, reachable, frame);
+    Effect result;
+    bool headerNormal = header.normalReachable;
+    if (node.kind == SourceSyntaxKind::While) {
+      headerNormal = headerNormal && requireUniformType(
+          header.normals, FunctionResultValueType::mvm(MvmTypeKind::Bool),
+          node.children.front()->span, frame);
+    } else if (headerNormal && !header.normals.empty())
+      frame.bindings.insert_or_assign(node.text, Binding{header.normals.front()});
+    header.normals.clear();
+    mergeAbrupt(result, std::move(header));
+    ++frame.loopDepth;
+    auto body = analyzeNode(*node.children[1], false, reachable && headerNormal, frame);
+    --frame.loopDepth;
+    body.breakTransfer = false;
+    body.continueTransfer = false;
+    mergeAbrupt(result, std::move(body));
+    // Ordinary loops have a zero-iteration normal path and produce Unit.
+    result.normalReachable = reachable && headerNormal;
+    if (result.normalReachable && demanded)
+      result.normals.push_back(unitValue(node.span));
+    return result;
+  }
+
+  [[nodiscard]] Effect analyzeLoopTransfer(const SourceSyntaxNode& node,
+                                           bool reachable, Frame& frame) {
+    Effect effect;
+    if (frame.loopDepth == 0) {
+      addDiagnostic(frame,
+                    node.kind == SourceSyntaxKind::Break
+                        ? SourceDiagnosticKind::BreakOutsideLoop
+                        : SourceDiagnosticKind::ContinueOutsideLoop,
+                    node.span, "loop transfer has no enclosing loop target");
+      effect.incomplete = true;
+      return effect;
+    }
+    if (reachable) {
+      effect.breakTransfer = node.kind == SourceSyntaxKind::Break;
+      effect.continueTransfer = node.kind == SourceSyntaxKind::Continue;
+    }
+    return effect;
+  }
+
+  [[nodiscard]] Effect analyzeIdentifier(const SourceSyntaxNode& node, bool demanded,
+                                         bool reachable, Frame& frame) {
+    const auto found = frame.bindings.find(node.text);
+    if (found == frame.bindings.end()) {
+      addDiagnostic(frame, SourceDiagnosticKind::UnknownIdentifier, node.span,
+                    "identifier has no resolved source binding");
+      Effect effect;
+      effect.incomplete = true;
+      return effect;
+    }
+    auto value = found->second.value;
+    value.span = node.span;
+    return valueEffect(std::move(value), demanded, reachable);
+  }
+
+  [[nodiscard]] Effect analyzeBinary(const SourceSyntaxNode& node, bool demanded,
+                                     bool reachable, Frame& frame) {
+    auto lhs = analyzeNode(*node.children[0], true, reachable, frame);
+    auto rhs = analyzeNode(*node.children[1], true,
+                           reachable && lhs.normalReachable, frame);
+    Effect result;
+    const bool operandsNormal = lhs.normalReachable && rhs.normalReachable;
+    std::optional<FunctionResultValueType> type;
+    if (operandsNormal && lhs.normals.size() == 1 && rhs.normals.size() == 1 &&
+        lhs.normals[0].type == rhs.normals[0].type &&
+        lhs.normals[0].type.kind == FunctionResultValueTypeKind::Mvm) {
+      const auto mvm = *lhs.normals[0].type.mvmType;
+      const bool comparison = node.text == "<" || node.text == "<=" ||
+                              node.text == "==" || node.text == "!=";
+      const bool arithmetic = node.text == "+" || node.text == "-" ||
+                              node.text == "*" || node.text == "/";
+      if (comparison) type = FunctionResultValueType::mvm(MvmTypeKind::Bool);
+      else if (arithmetic &&
+               (mvm == MvmTypeKind::Int64 || mvm == MvmTypeKind::Float64))
+        type = lhs.normals[0].type;
+    }
+    if (operandsNormal && !type.has_value()) {
+      addDiagnostic(frame, SourceDiagnosticKind::InvalidOperandType, node.span,
+                    "binary operands do not have an authorized common type");
+      result.incomplete = true;
+    }
+    lhs.normals.clear();
+    rhs.normals.clear();
+    mergeAbrupt(result, std::move(lhs));
+    mergeAbrupt(result, std::move(rhs));
+    result.normalReachable = reachable && operandsNormal && type.has_value();
+    if (result.normalReachable && demanded)
+      result.normals.push_back(registerOwnedValue(
+          frame, *type, node.span, TransferKind::Copy));
+    return result;
+  }
+
+  [[nodiscard]] Effect analyzeCall(const SourceSyntaxNode& node, bool demanded,
+                                   bool reachable, Frame& frame) {
+    Effect result;
+    std::vector<TypedValue> arguments;
+    bool continuation = reachable;
+    for (const auto& child : node.children) {
+      auto argument = analyzeNode(*child, true, continuation, frame);
+      continuation = continuation && argument.normalReachable;
+      if (argument.normals.size() == 1) arguments.push_back(argument.normals[0]);
+      else if (argument.normalReachable) result.incomplete = true;
+      argument.normals.clear();
+      mergeAbrupt(result, std::move(argument));
+    }
+    if (!continuation) return result;
+
+    const SourceKnownCallable* callable = nullptr;
+    for (const auto& candidate : authorities_.callables) {
+      if (candidate.name == node.text) { callable = &candidate; break; }
+    }
+    if (callable == nullptr) {
+      addDiagnostic(frame, SourceDiagnosticKind::UnknownCallable, node.span,
+                    "call has no source semantic authority");
+      result.incomplete = true;
+      return result;
+    }
+    if (arguments.size() != callable->parameterTypes.size()) {
+      addDiagnostic(frame, SourceDiagnosticKind::CallArgumentMismatch, node.span,
+                    "call argument count is incompatible with authority");
+      result.incomplete = true;
+      return result;
+    }
+    for (std::size_t i = 0; i < arguments.size(); ++i) {
+      if (arguments[i].type != callable->parameterTypes[i]) {
+        addDiagnostic(frame, SourceDiagnosticKind::CallArgumentMismatch,
+                      arguments[i].span,
+                      "call argument type is incompatible with authority");
+        result.incomplete = true;
+        return result;
+      }
+    }
+    if (callable->result.completion == SourceExternalCompletionKind::Diverges) {
+      result.diverges = true;
+      return result;
+    }
+    if (!callable->result.type.has_value() ||
+        !callable->result.ownership.has_value()) {
+      result.incomplete = true;
+      return result;
+    }
+
+    TypedValue value = unitValue(node.span);
+    if (callable->result.type->kind == FunctionResultValueTypeKind::Unit) {
+      value = unitValue(node.span);
+    } else if (*callable->result.ownership == FunctionResultOwnership::Owned) {
+      if (callable->result.relation !=
+              SourceExternalRelationKind::SemanticallyIndependent ||
+          !callable->result.ownedTransfer.has_value()) {
+        addDiagnostic(frame, SourceDiagnosticKind::ResultTransferUnavailable,
+                      node.span,
+                      "owned call result lacks explicit transfer authority");
+        result.incomplete = true;
+        return result;
+      }
+      value = registerOwnedValue(
+          frame, *callable->result.type, node.span,
+          *callable->result.ownedTransfer ==
+                  SourceExternalOwnedTransferKind::Move
+              ? TransferKind::Move
+              : TransferKind::Copy);
+    } else {
+      value.type = *callable->result.type;
+      value.ownership = FunctionResultOwnership::Borrowed;
+      value.transfer = TransferKind::Borrow;
+      value.span = node.span;
+      const auto relation = callable->result.relation;
+      if (relation == SourceExternalRelationKind::SameValueAsArgument ||
+          relation == SourceExternalRelationKind::ViewOfArgument) {
+        if (!callable->result.argumentIndex.has_value() ||
+            *callable->result.argumentIndex >= arguments.size() ||
+            !arguments[*callable->result.argumentIndex].sourceValue.has_value()) {
+          result.incomplete = true;
+          return result;
+        }
+        const auto& argument = arguments[*callable->result.argumentIndex];
+        const auto root = argument.lifetimeSource.value_or(*argument.sourceValue);
+        value.lifetimeSource = root;
+        value.relation = relation == SourceExternalRelationKind::SameValueAsArgument
+                             ? FunctionResultRelation::sameValueInstanceAs(root)
+                             : FunctionResultRelation::viewOf(root);
+      } else {
+        const auto root = newValue(frame);
+        value.lifetimeSource = root;
+        value.relation = FunctionResultRelation::viewOf(root);
+        frame.provenance.push_back(
+            relation == SourceExternalRelationKind::BorrowedLocal
+                ? ValueLifetimeProvenance::localRoot(root)
+                : ValueLifetimeProvenance::unknown(root));
+      }
+    }
+    result.normalReachable = true;
+    if (demanded) result.normals.push_back(std::move(value));
+    return result;
+  }
+
+  [[nodiscard]] bool requireUniform(const std::vector<TypedValue>& values,
+                                    SourceSpan span, Frame& frame) {
+    if (values.empty()) return false;
+    const auto type = values.front().type;
+    if (std::all_of(values.begin(), values.end(), [&](const TypedValue& value) {
+          return value.type == type;
+        }))
+      return true;
+    addDiagnostic(frame, SourceDiagnosticKind::InvalidOperandType, span,
+                  "local value demand has incompatible branch types");
+    return false;
+  }
+
+  [[nodiscard]] bool requireUniformType(const std::vector<TypedValue>& values,
+                                        FunctionResultValueType expected,
+                                        SourceSpan span, Frame& frame) {
+    if (!requireUniform(values, span, frame)) return false;
+    if (values.front().type == expected) return true;
+    addDiagnostic(frame, SourceDiagnosticKind::InvalidOperandType, span,
+                  "source value has the wrong exact type for this context");
+    return false;
+  }
+
+  void diagnoseOutsideCallable(const SourceSyntaxNode& node, int loopDepth) {
+    if (node.kind == SourceSyntaxKind::Function) {
+      analyzeFunction(node);
+      return;
+    }
+    if (node.kind == SourceSyntaxKind::Return)
+      result_.programDiagnostics.push_back(SourceDiagnostic{
+          SourceDiagnosticKind::ReturnOutsideCallable, node.span,
+          "return has no enclosing callable target"});
+    if (node.kind == SourceSyntaxKind::Break && loopDepth == 0)
+      result_.programDiagnostics.push_back(SourceDiagnostic{
+          SourceDiagnosticKind::BreakOutsideLoop, node.span,
+          "break has no enclosing loop target"});
+    if (node.kind == SourceSyntaxKind::Continue && loopDepth == 0)
+      result_.programDiagnostics.push_back(SourceDiagnostic{
+          SourceDiagnosticKind::ContinueOutsideLoop, node.span,
+          "continue has no enclosing loop target"});
+    const int childLoopDepth =
+        loopDepth + (node.kind == SourceSyntaxKind::For ||
+                             node.kind == SourceSyntaxKind::While
+                         ? 1
+                         : 0);
+    for (const auto& child : node.children)
+      diagnoseOutsideCallable(*child, childLoopDepth);
+  }
+
+  const SourceSemanticAuthorities& authorities_;
+  SourceProgramResultAnalysis& result_;
+  bool syntaxComplete_;
+};
+
+} // namespace
+
+SourceProgramResultAnalysis analyzeDualJSourceResults(
+    std::string_view source, const SourceSemanticAuthorities& authorities) {
+  auto parsed = parseDualJSource(source);
+  SourceProgramResultAnalysis result;
+  result.syntaxDiagnostics = parsed.diagnostics;
+  Analyzer{authorities, result, parsed.complete()}.analyzeRoots(parsed);
+  return result;
+}
+
+} // namespace dualj::source

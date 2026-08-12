@@ -1,0 +1,4 @@
+function bad_mixed()
+    return 1
+    discard 2
+end

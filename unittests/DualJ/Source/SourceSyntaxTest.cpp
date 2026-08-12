@@ -61,6 +61,8 @@ end
       {"function f()\n  1\n", SourceSyntaxDiagnosticKind::MissingEnd},
       {"function f()\n  return +\nend\n", SourceSyntaxDiagnosticKind::ExpectedExpression},
       {"function f()\n  discard\n    1\n", SourceSyntaxDiagnosticKind::MissingEnd},
+      {"function f()\n  discard +\nend\n",
+       SourceSyntaxDiagnosticKind::ExpectedExpression},
       {"else\n", SourceSyntaxDiagnosticKind::UnmatchedElse},
       {"function outer()\n function inner(\n end\nend\n",
        SourceSyntaxDiagnosticKind::ExpectedIdentifier},
@@ -83,6 +85,6 @@ end
 int main() {
   if (!validStructureTestsHold() || !malformedTestsHold())
     return 1;
-  std::cout << "SOURCE_SYNTAX_TESTS_PASS cases=8\n";
+  std::cout << "SOURCE_SYNTAX_TESTS_PASS cases=9\n";
   return 0;
 }

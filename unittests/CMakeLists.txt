@@ -124,6 +124,34 @@ add_custom_target(check-dualj-source-syntax
   USES_TERMINAL
 )
 
+add_executable(DualJSourceResultTests EXCLUDE_FROM_ALL
+  DualJ/Source/SourceResultProducerTest.cpp
+)
+
+target_link_libraries(DualJSourceResultTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJSourceResultTests
+  PRIVATE
+    cxx_std_20
+)
+
+target_compile_definitions(DualJSourceResultTests
+  PRIVATE
+    DUALJ_SOURCE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/DualJ/Source/Fixtures"
+)
+
+add_custom_target(check-dualj-source-results
+  COMMAND $<TARGET_FILE:DualJSourceSyntaxTests>
+  COMMAND $<TARGET_FILE:DualJSourceResultTests>
+  DEPENDS
+    DualJSourceSyntaxTests
+    DualJSourceResultTests
+  USES_TERMINAL
+)
+
 add_executable(DualJMLIRDataflowAdapterTests EXCLUDE_FROM_ALL
   DualJ/Semantics/MLIRDataflowAdapterTest.cpp
 )

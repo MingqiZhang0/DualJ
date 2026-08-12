@@ -1,5 +1,6 @@
 add_library(DualJSourceFrontend STATIC
   SourceSyntax.cpp
+  SourceResultProducer.cpp
 )
 
 target_include_directories(DualJSourceFrontend
