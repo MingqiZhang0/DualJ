@@ -4,6 +4,10 @@ Status: research complete; candidate normative constitution
 
 Decision: `STEP_234_MATHEMATICAL_SYMBOL_IDENTIFIER_RENDERING_GO`
 
+Step 234-A amendment: quantity-symbol namespace correction applied
+
+Amendment decision: `STEP_234_QUANTITY_SYMBOL_NAMESPACE_AMENDMENT_GO`
+
 This document extends the frozen Step 233 lexical-scope and binding-resolution
 authority. It does not implement a lexer, parser, source producer, editor,
 renderer, place model, iteration execution model, CFG, SSA, backend change, or
@@ -12,12 +16,15 @@ public-contract change.
 The central result is:
 
 > DualJ resolves exact source semantics before mathematical presentation.
-> `psi` and `\\psi` are different names. `\\psi_{0}` is an independent
-> mathematical variable, `\\psi_[0]` is an element reference through the base
-> binding `\\psi`, and `\\psi_(0)` is an iteration reference through that base.
-> The three mathematical occurrences may deliberately render as the same
-> `ψ₀`, so every rendered `\\` occurrence carries an explicit semantic-kind
-> label. Rendered equality is never semantic equality.
+> `\\` is not a general TeX/LaTeX or mathematical-command namespace. Every
+> valid `\\` occurrence begins with a frontend-approved mathematical/physical
+> quantity symbol. `psi` and `\\psi` are different names. `\\psi_{0}` is an
+> independent quantity variable, `\\psi_[0]` is an element reference through
+> base binding `\\psi`, and `\\psi_(0)` is an iteration reference through that
+> base. The three occurrences may deliberately render as the same `ψ₀`, so
+> every valid rendered quantity occurrence carries an explicit
+> VARIABLE/ELEMENT/ITERATION label. Rendered equality is never semantic
+> equality, and renderer capability never creates source legality.
 
 ## 1. Repository audit
 
@@ -27,6 +34,13 @@ The required repository-reality audit was run before design work:
     branch              feat/duj-dialect-bootstrap
     campaign-start HEAD f7805cd3ba9f20d99fcbca1656af20aed3906091
     tracking status     ahead of origin by 11 commits
+
+The Step 234-A amendment audit began from:
+
+    repository          /home/mingqi-zhang/dev/projects/DualJ
+    branch              feat/duj-dialect-bootstrap
+    amendment-start HEAD 49aa39f3789fa6f18c776d75951a782b5847837e
+    tracking status     ahead of origin by 12 commits
 
 `git diff --check` was clean. No `AGENTS.md` exists in the repository. The
 source, semantic, test, research, hidden `.agents`, and hidden `.codex` trees
@@ -44,9 +58,9 @@ During the research the user renamed the former
 `DUALJ_ULTIMATE_PRODUCT_BLUEPRINT_V1_1(1)(1).md` file to
 `DUALJ_ULTIMATE_PRODUCT_BLUEPRINT_V1_2.md`; repository reality above records
 the resulting name. This research did not modify, rename, stage, or commit any
-of those user files. The mathematical-symbol constitution was read as a
-user-authored design note consistent with the authority in the Step 234
-mission; this report does not replace or edit that file.
+of those user files. The mathematical-symbol constitution remains a
+user-authored design note; this report does not replace or edit it, and the
+Step 234-A mission authority supersedes any conflicting older sentence in it.
 
 The required baselines passed without test changes:
 
@@ -67,16 +81,22 @@ The required baselines passed without test changes:
     cmake --build build --target check-dualj-semantics -j2
     RESULT_PROJECTION_INTEGRATION_PASS
 
+The same three baselines passed at Step 234-A amendment entry and exit with
+identical counts. No production source, test, runtime, editor, backend, CCIR,
+or policy file changed.
+
 ## 2. Frozen user authority
 
 The following are inputs to this research, not alternatives considered here:
 
 1. A single `\` remains operator syntax, canonically `x = A \ b` for linear
    left division / solving `A*x = b`.
-2. A double `\\` introduces mathematical or physical symbol syntax.
+2. A double `\\` introduces only a candidate for an approved mathematical or
+   physical quantity-symbol identifier. It is not a general mathematical,
+   TeX, LaTeX, operator, function, or rendering-command introducer.
 3. Ordinary and mathematical names are distinct: `psi != \\psi`.
-4. The mechanism is general and may not be hard-coded to `psi` or lowercase
-   Greek.
+4. The quantity-name mechanism is general across the approved vocabulary and
+   may not be hard-coded to `psi`, a physics meaning, or lowercase Greek.
 5. `\\psi_{0}` and `\\psi_{1}` are independent variables with distinct
    `BindingId` values.
 6. `\\psi_[0]` is an element reference of base `\\psi` and does not receive a
@@ -85,12 +105,19 @@ The following are inputs to this research, not alternatives considered here:
    and not the independent variable `\\psi_{0}`.
 8. `\\psi_{0}`, `\\psi_[0]`, and `\\psi_(0)` render with identical
    mathematical content `ψ₀`.
-9. Every rendered `\\` occurrence shows an explicit semantic kind, such as
-   `[VARIABLE]`, `[ELEMENT]`, or `[ITERATION]`; color is insufficient.
+9. Every valid rendered quantity occurrence introduced by `\\` shows an
+   explicit semantic kind, such as `[VARIABLE]`, `[ELEMENT]`, or
+   `[ITERATION]`; color is insufficient.
 10. Semantic kind is not value/data type.
 11. Source semantics and lexical resolution precede presentation.
 12. Source spelling remains authoritative and recoverable.
 13. The editor renderer is not a compiler dependency.
+14. `\\cdot`, `\\times`, `\\sum`, `\\int`, `\\partial`, and `\\nabla` are
+    illegal in the `\\` namespace. They cannot be reclassified there as valid
+    operators or reserved constructs.
+15. A command-shaped candidate that is not in the quantity catalog receives a
+    source diagnostic and no valid name, declaration, binding, reference, or
+    normal rendered-code occurrence.
 
 Step 234 may extend Step 233 but may not revise nearest sequential lookup,
 `BindingId` authority, assignment introduction, scope/shadow rules,
@@ -108,7 +135,7 @@ parentheses, comma, colon, semicolon, arrow, assignment, arithmetic slash, and
 several comparison operators. It has no token for:
 
 - single backslash;
-- double-backslash mathematical commands;
+- double-backslash quantity-symbol candidates;
 - square brackets;
 - braces;
 - a mathematical suffix;
@@ -149,7 +176,8 @@ The current lexer can be extended safely with exact longest-match handling:
 
 1. inspect a backslash run before the generic unknown-character path;
 2. recognize exactly two adjacent backslashes followed immediately by a
-   valid command-name start as `MathematicalSymbolCommand`;
+   command-shaped name as `QuantitySymbolCandidate` for validation and
+   diagnostic recovery;
 3. recognize exactly one backslash as `LeftDivide`;
 4. diagnose every other backslash run as one malformed token/run;
 5. never reinterpret a malformed run as a sequence of valid operators or
@@ -167,10 +195,11 @@ Token-span adjacency is sufficient to enforce the no-whitespace rule.
 | `\` | unknown character | `LeftDivide` token; expression parser later requires operands |
 | `\\` | two unknown characters | malformed/incomplete mathematical introducer |
 | `A \ b` | unknown `\` | binary left-division expression |
-| `\\psi` | two unknowns + ordinary `psi` | mathematical command `psi` |
-| `\\psi_{0}` | unknowns and punctuation | independent mathematical variable |
-| `\\psi_[0]` | unknowns and punctuation | mathematical element reference |
-| `\\psi_(0)` | unknowns and ordinary call-like pieces | mathematical iteration reference |
+| `\\psi` | two unknowns + ordinary `psi` | candidate validates, then quantity variable `psi` |
+| `\\psi_{0}` | unknowns and punctuation | validated independent quantity variable |
+| `\\psi_[0]` | unknowns and punctuation | validated quantity element reference |
+| `\\psi_(0)` | unknowns and ordinary call-like pieces | validated quantity iteration reference |
+| `\\sum` | two unknowns + ordinary `sum` | one candidate span, `InvalidQuantitySymbol`, no valid AST/name |
 | `\` at line end | unknown | left-division token followed by missing-RHS diagnostic; not continuation |
 | `\\ psi` | unknowns + ordinary `psi` | invalid incomplete introducer; never an alias for `\\psi` |
 | `\\\psi` | three unknowns + `psi` | one invalid backslash-run diagnostic |
@@ -184,9 +213,9 @@ constructs.
 ### 3.4 Comments and future literals
 
 In the existing `#` line-comment state, `\\psi` is comment text and creates no
-mathematical occurrence. Production has no strings, raw strings, block
+quantity-symbol occurrence. Production has no strings, raw strings, block
 comments, or doc comments today. Any future literal/comment mode must consume
-its contents before mathematical-command recognition; `\\psi` inside those
+its contents before quantity-candidate recognition; `\\psi` inside those
 regions is text unless that future literal grammar explicitly defines an
 interpolation submode. Step 234 does not invent such interpolation.
 
@@ -217,9 +246,11 @@ tagged structured key is an additive migration, not a rejection of Step 233.
 
 Required compatibility results:
 
+- a command-shaped candidate is validated against `QuantitySymbolCatalog`
+  before any lexical-name operation;
 - `\\psi` enters the same parameter/explicit/implicit declaration machinery as
-  an ordinary variable, but under a mathematical name key.
-- `\\psi_{0}` enters that machinery under a different mathematical name key
+  an ordinary variable, but under a quantity name key;
+- `\\psi_{0}` enters that machinery under a different quantity name key
   and receives its own `BindingId`.
 - `\\psi_[0]` resolves only the base key for `\\psi`, then constructs an
   element projection/place candidate. It does not invoke implicit-first-binding
@@ -229,13 +260,17 @@ Required compatibility results:
   deferred.
 - Every downstream value read or assignment continues to consume the
   `BindingId` or base `BindingId` produced by lexical resolution.
+- `\\sum`, `\\cdot`, `\\nabla`, and every other invalid quantity candidate
+  stop at validation. They produce no `LexicalNameKey`, `LexicalDeclarationId`,
+  `BindingId`, `CaptureCandidate`, shadow relation, element reference, or
+  iteration reference.
 
 No path may pass presentation spelling or a rendered glyph to the Step 233
 lookup.
 
 ### 4.1 Public-contract, policy, and backend firewalls
 
-Mathematical source spelling is local source identity and presentation
+Valid quantity-symbol source spelling is local source identity and presentation
 metadata. It does not change function result ownership, parameter access,
 lifetime, cleanup, numeric contract, or any other caller-visible CCIR fact.
 Step 234 needs no public schema or serialization version change.
@@ -254,23 +289,30 @@ or language authority.
 
 ## 5. Terminology
 
-The recommended occurrence-axis term is `MathematicalSymbolUseKind`, with
+The recommended occurrence-axis term remains `MathematicalSymbolUseKind`, with
 exact conceptual values:
 
     VARIABLE
     ELEMENT
     ITERATION
 
-This term is narrow enough not to collide with `SourceSyntaxKind`,
+This is the only use-kind enum. Renaming it to `MathematicalQuantityUseKind`
+would add migration cost without adding an authority boundary. Its definition
+is tightened instead: it applies only after the base has been validated as an
+approved mathematical/physical quantity symbol. It has no OPERATOR, RESERVED,
+FUNCTION, or INVALID enumerator. Invalid candidates never receive this enum.
+The term remains narrow enough not to collide with `SourceSyntaxKind`,
 `SourceLexicalUseKind`, declaration kind, value type, ownership, or loop
 iteration authority.
 
 Definitions:
 
-- mathematical symbol command: the tight source prefix `\\` plus a validated,
-  case-sensitive catalog command, such as `\\psi`;
-- mathematical name: a declaration-capable independent name consisting of a
-  command and an optional identity subscript;
+- quantity-symbol candidate: tight `\\` plus ASCII command-shaped bytes,
+  retained only long enough for catalog validation and source diagnostics;
+- quantity symbol: a candidate whose exact case-sensitive spelling belongs to
+  the frontend-owned `QuantitySymbolCatalog`;
+- quantity name: a declaration-capable independent name consisting of a
+  validated quantity symbol and an optional identity subscript;
 - identity subscript: the `_{...}` portion that participates in independent
   binding identity;
 - mathematical element reference: `_[...]` applied to a base mathematical
@@ -281,6 +323,12 @@ Definitions:
   editor; it is not syntax or identity authority;
 - value type: `Int64`, `State`, `Complex<Float64>`, and similar data/type facts,
   independent of `MathematicalSymbolUseKind`.
+
+“Quantity” here means only “an approved glyph may name a value-bearing
+mathematical/physical identifier.” It implies no dimension, unit, scalar or
+tensor rank, observable status, quantum/classical role, or value type. The
+ordinary type system and program semantics decide those facts. Step 234-A adds
+no `PhysicalQuantityType`, unit system, or dimensional analysis.
 
 “Reference kind type” and “symbol type” are rejected terminology because they
 confuse the occurrence axis with the value/type axis.
@@ -300,20 +348,23 @@ This preserves bytes but makes declaration versus projection a convention in
 every consumer, encourages whole-spelling lookup, and makes the current string
 map look authoritative. It is rejected.
 
-### 6.2 Candidate 2: arbitrary LaTeX command grammar
+### 6.2 Candidate 2: arbitrary LaTeX command namespace
 
 Accept `\\` followed by any TeX control word and let a renderer or package
 decide whether it is a symbol.
 
 This makes installed rendering libraries affect language validity, admits
-operators such as `\\sum` as variables, prevents stable headless behavior, and
-imports an open-ended macro language. It is rejected.
+operators and constructs such as `\\sum` into the `\\` namespace, prevents
+stable headless behavior, and imports an open-ended macro language. It is
+rejected. These spellings are illegal source rather than alternative valid
+command categories.
 
-### 6.3 Candidate 3: structured grammar plus a fixed versioned catalog
+### 6.3 Candidate 3: candidate recognition plus quantity-only validation
 
-Recognize a general command shape, validate it against a frontend-owned
-classification registry, parse one of three mutually exclusive suffix forms,
-and create structured source nodes. This is the recommended v0 design.
+Recognize a general command shape only for complete spans and diagnostics,
+validate its base against a frontend-owned quantity allowlist, and only after
+successful validation parse one of three mutually exclusive valid suffix
+forms. This is the recommended v0 design.
 
 Candidate v0 grammar, shown as source bytes:
 
@@ -323,86 +374,128 @@ Candidate v0 grammar, shown as source bytes:
     decimal-label      ::= "0" | nonzero-digit digit*
     command-name       ::= ascii-letter+
     double-backslash   ::= U+005C U+005C
-    math-command       ::= double-backslash command-name
+    quantity-symbol-candidate ::= double-backslash command-name
+    quantity-symbol    ::= quantity-symbol-candidate
+                           where QuantitySymbolCatalog contains command-name
     identity-suffix    ::= "_{" decimal-label "}"
     element-suffix     ::= "_[" decimal-label "]"
     iteration-suffix   ::= "_(" decimal-label ")"
 
-    math-variable      ::= math-command identity-suffix?
-    math-element       ::= math-command element-suffix
-    math-iteration     ::= math-command iteration-suffix
+    quantity-variable  ::= quantity-symbol identity-suffix?
+    quantity-element   ::= quantity-symbol element-suffix
+    quantity-iteration ::= quantity-symbol iteration-suffix
 
 All bytes from the first backslash through the suffix closer, when present,
 must be contiguous. The grammar permits at most one suffix and does not permit
 an identity subscript followed by element/iteration syntax in v0.
 
+The first production is a lexer/recovery shape, not valid semantic syntax by
+itself. Base validation precedes valid VARIABLE/ELEMENT/ITERATION construction.
+Thus `\\sum`, `\\sum_{0}`, and `\\foo_[0]` can receive one precise candidate
+span but cannot produce a valid quantity AST category or semantic identity.
+
 Leading zeroes are rejected except for the single label `0`. Thus `_{00}` does
 not create an unresolved canonicalization question. Signs, whitespace,
 operators, nested braces, symbolic labels, and expressions are outside v0.
 
-### 6.4 V0 vocabulary strategy
+### 6.4 V0 `QuantitySymbolCatalog`
 
 V0 uses a fixed, versioned, compiler-frontend catalog, not a renderer provider,
-plugin, project policy, or arbitrary TeX installation. A registry entry owns:
+plugin, project policy, or arbitrary TeX installation. An allowed entry owns:
 
     exact case-sensitive command spelling
-    stable MathematicalSymbolId
-    language classification
+    stable QuantitySymbolId
     renderer-neutral presentation symbol ID
 
-The v0 `MathematicalIdentifier` class contains the classic Greek identifier
-commands needed to prove a general mechanism:
+The query is conceptually boolean:
+
+    IsAllowedQuantitySymbol(command)
+        -> AllowedQuantitySymbol | InvalidForQuantityIdentifier
+
+An implementation may attach a diagnostic reason to failure, but failure does
+not create a valid operator/reserved/function/construct category under `\\`.
+
+The v0 allowlist contains the fixed Greek quantity-symbol family plus the
+explicitly approved named quantity glyphs needed to prove a general
+mechanism:
 
     alpha beta gamma delta epsilon varepsilon zeta eta theta vartheta
-    iota kappa varkappa lambda mu nu xi rho varrho sigma varsigma tau
+    iota kappa varkappa lambda mu nu xi pi rho varrho sigma varsigma tau
     upsilon phi varphi chi psi omega
 
     Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega
+
+    hbar
 
 This is a family table, not special cases in the parser or resolver. It covers
 the mission corpus, including `\\rho`, `\\Gamma`, `\\Sigma`, `\\omega`,
 `\\lambda`, `\\psi`, and case variants.
 
-`pi` is deliberately not in the identifier class until the constant/builtin
-question is decided. `sum`, `int`, `partial`, `nabla`, `cdot`, and `times` are
-non-identifier reserved/operator entries or unsupported commands in v0. The
-catalog may grow only through a language-versioned decision that classifies
-each new command. V0 does not freeze the complete LaTeX command universe.
+Catalog membership means only “allowed identifier glyph.” It does not infer a
+domain meaning. `\\Sigma` may name self-energy, a tensor, a matrix, a
+coefficient, or any value of any authorized type. The frontend does not encode
+those physics conventions. Capital Greek `\\Sigma` is allowed; the summation
+command `\\sum` is illegal.
+
+The following are illegal under `\\` in v0:
+
+    \\cdot \\times \\sum \\int \\partial \\nabla
+    \\sin \\cos \\tan \\log \\exp \\sqrt \\frac
+    \\left \\right \\hat \\bar \\vec
+
+`\\pi` and `\\hbar` are legal v0 quantity identifiers. Their catalog
+membership does not predeclare a value, make a binding read-only, attach units,
+or assign builtin-constant semantics. Whether a later language constitution
+additionally provides predeclared constants with these presentations is
+separate and cannot retroactively be inferred by this source producer. Other
+similar spellings are not admitted by resemblance: each must be added
+explicitly through a language-versioned quantity-catalog decision. Unknown
+`\\foo` is illegal because it is absent from the allowlist. V0 does not
+expose the LaTeX command universe.
 
 ## 7. Semantic ontology
 
-The minimum conceptual source/semantic structures are:
+The corrected ontology is:
 
-    MathematicalName {
-        symbol: MathematicalSymbolId
+    QuantitySymbolCandidate
+        -> validate through QuantitySymbolCatalog
+        -> QuantitySymbol
+        -> MathematicalSymbolUseKind { VARIABLE, ELEMENT, ITERATION }
+
+Only the success branch continues. The minimum conceptual source/semantic
+structures are:
+
+    QuantityName {
+        symbol: QuantitySymbolId
         identitySubscript: optional DecimalIdentityLabel
     }
 
     MathematicalVariableOccurrence {
-        name: MathematicalName
+        name: QuantityName
         sourceSpan
         rawSourceSlice
     }
 
     MathematicalElementReference {
-        base: MathematicalName // unsubscripted in v0
+        base: QuantityName // unsubscripted in v0
         selector: IntegerLiteralSelector
         sourceSpan
         rawSourceSlice
     }
 
     MathematicalIterationReference {
-        base: MathematicalName // unsubscripted in v0
+        base: QuantityName // unsubscripted in v0
         selector: DecimalIterationLabel
         sourceSpan
         rawSourceSlice
     }
 
 These are conceptual shapes, not frozen C++ names or a request to store
-semantic decisions in `SourceSyntaxNode`. Structural syntax retains command,
-suffix category, payload, spans, and raw source correspondence. The semantic
-side table adds `MathematicalSymbolUseKind` and binding/base-binding
-resolution.
+semantic decisions in `SourceSyntaxNode`. An invalid candidate may be retained
+in error syntax for recovery, but it is not a valid VARIABLE/ELEMENT/ITERATION
+node. Valid structural syntax retains quantity symbol, suffix category,
+payload, spans, and raw source correspondence. The semantic side table adds
+`MathematicalSymbolUseKind` and binding/base-binding resolution.
 
 An independent binding, an element/place projection, and an iteration
 reference are three ontology classes. Sharing a glyph, command, selector, or
@@ -410,7 +503,7 @@ value type does not merge them.
 
 ## 8. VARIABLE semantics
 
-`\\psi` and `\\psi_{0}` are declaration-capable mathematical names. They may
+`\\psi` and `\\psi_{0}` are declaration-capable quantity names. They may
 appear wherever v0 accepts a parameter or variable name:
 
     function evolve_state(\\psi: State, dt: Float64)
@@ -426,7 +519,7 @@ Subject to the existing type grammar, they follow Step 233 exactly:
 - a parameter introduces a parameter `BindingId` in the callable root;
 - an explicit typed declaration introduces a fresh current-scope `BindingId`;
 - plain assignment first resolves the nearest visible mathematical name and
-  otherwise introduces an implicit mathematical binding in the current scope;
+  otherwise introduces an implicit quantity-named binding in the current scope;
 - the RHS/initializer resolves before introduction;
 - a same-scope duplicate is invalid;
 - an explicit child declaration may shadow an outer identical mathematical
@@ -440,10 +533,10 @@ The identity subscript is part of the name:
 Neither is an element of `\\psi`. Assignment to either is ordinary binding
 assignment and continues to use canonical Copy/Move and value-state authority.
 
-V0 does not allow mathematical commands as function declaration names. This
+V0 does not allow quantity symbols as function declaration names. This
 keeps the required occurrence-kind vocabulary closed to
 VARIABLE/ELEMENT/ITERATION and avoids silently adding a FUNCTION badge or a
-mathematical-callable namespace. `function \\psi(...)` is a targeted
+quantity-callable namespace. `function \\psi(...)` is a targeted
 unsupported-syntax diagnostic in v0; a later callable-symbol constitution may
 add it without changing mathematical variable identity. Passing a
 mathematical variable to an ordinary callable, as in `evolve(\\psi)`, is fully
@@ -451,14 +544,14 @@ allowed.
 
 ## 9. ELEMENT semantics
 
-`\\psi_[0]` parses as a reference whose base mathematical name is `\\psi` and
+`\\psi_[0]` parses as a reference whose base quantity name is `\\psi` and
 whose selector is integer literal `0`. It is never a declaration name and
 never a spelling passed to `ResolveAssignmentTarget`.
 
 Lexical processing is:
 
-    parse MathematicalElementReference(base=MathName(psi), selector=0)
-        -> resolve base MathName(psi) through Step 233
+    parse MathematicalElementReference(base=QuantityName(psi), selector=0)
+        -> resolve base QuantityName(psi) through Step 233
         -> require a runtime BindingId
         -> emit element-reference fact carrying base BindingId and selector
 
@@ -541,12 +634,13 @@ as a call or index.
 
 ## 11. Name-key design
 
-The lexical key must be a tagged structured value:
+The lexical key must be a tagged structured value available only after
+quantity validation:
 
     LexicalNameKey =
         OrdinaryName(exact ordinary spelling)
-      | MathematicalName(
-            MathematicalSymbolId,
+      | QuantityName(
+            QuantitySymbolId,
             optional DecimalIdentityLabel)
 
 Required examples:
@@ -555,13 +649,13 @@ Required examples:
       = OrdinaryName("psi")
 
     key(\\psi)
-      = MathematicalName(SymbolId::psi, none)
+      = QuantityName(QuantitySymbolId::psi, none)
 
     key(\\psi_{0})
-      = MathematicalName(SymbolId::psi, DecimalIdentityLabel(0))
+      = QuantityName(QuantitySymbolId::psi, DecimalIdentityLabel(0))
 
     key(\\psi_{1})
-      = MathematicalName(SymbolId::psi, DecimalIdentityLabel(1))
+      = QuantityName(QuantitySymbolId::psi, DecimalIdentityLabel(1))
 
 The key comes from validated source structure. It is neither rendered Unicode,
 LaTeX output, nor a raw whole-occurrence string. Raw spelling and source span
@@ -569,7 +663,7 @@ remain separate records for source copying and diagnostics.
 
 Because v0 has no command aliases, catalog interning does not normalize
 different source commands together. Case remains in the symbol ID.
-`SymbolId::psi != SymbolId::Psi`.
+`QuantitySymbolId::psi != QuantitySymbolId::Psi`.
 
 An implementation may hash/serialize this variant for a per-scope index, but
 the typed equality above is authority. It is valid to replace
@@ -580,10 +674,19 @@ equivalent. It is invalid to keep a display string such as `"ψ₀"` as the key.
 `\\psi_[0]` and `\\psi_(0)` do not have independent declaration keys. Both
 perform base lookup with:
 
-    MathematicalName(SymbolId::psi, none)
+    QuantityName(QuantitySymbolId::psi, none)
 
 The element or iteration selector remains in its reference structure and does
 not participate in base-binding lookup.
+
+No corresponding expression exists for an invalid candidate:
+
+    key(\\sum)   = undefined
+    key(\\cdot)  = undefined
+    key(\\nabla) = undefined
+
+Validation failure precedes declaration lookup, so these candidates cannot
+allocate identity or participate in capture/shadow analysis.
 
 ## 12. BindingId interaction
 
@@ -593,11 +696,11 @@ The Step 233 relation becomes:
         -> LexicalDeclarationId
         -> optional BindingId or CallableSymbolId
 
-For v0 mathematical variable names:
+For v0 quantity variable names:
 
 - parameter, explicit variable, implicit variable, and loop binder positions
   may allocate ordinary Step 233 `BindingId` values;
-- mathematical spelling does not create a new kind of binding ID;
+- quantity spelling does not create a new kind of binding ID;
 - binding identity is allocated per declaration, never derived from symbol ID
   or subscript;
 - shadowing creates a fresh `BindingId` only under existing Step 233 rules;
@@ -656,8 +759,12 @@ The mandatory one-way architecture is:
 
     raw SourceBuffer
         -> lexer tokens with exact spans
+        -> QuantitySymbolCandidate with exact source span
+        -> QuantitySymbolCatalog validation
+             failure: InvalidQuantitySymbol + error syntax only
+             success: QuantitySymbolId
         -> structured SourceSyntax
-        -> mathematical occurrence classification
+        -> VARIABLE/ELEMENT/ITERATION occurrence classification
         -> SourceLexicalResolutionResult
              independent BindingId or base BindingId
         -> semantic/presentation projection
@@ -668,13 +775,13 @@ The mandatory one-way architecture is:
 The presentation input must come from the post-classification frontend side
 table, not from reparsing text in the editor and not from parser shape alone.
 Parser syntax is sufficient to know delimiters, but the semantic side table is
-the single place that can provide classification, valid catalog entry,
+the single place that can provide use kind, valid catalog entry,
 binding/base-binding relation, and diagnostics consistently.
 
 A conceptual descriptor may contain:
 
     occurrence identity
-    MathematicalSymbolId / presentation-symbol ID
+    QuantitySymbolId / presentation-symbol ID
     mathematical subscript presentation atoms
     MathematicalSymbolUseKind
     source span and raw-source correspondence
@@ -694,6 +801,15 @@ Forbidden architectures include:
     glyph equality -> rename/reference equivalence
 
 The compiler, CLI, tests, and CI remain complete without any editor.
+
+The renderer accepts only the successful validation branch. For example:
+
+    \\psi -> valid QuantitySymbolId::psi -> \psi -> ψ
+
+But `\\sum` does not travel through `\sum -> ∑` as a normal rendered-code
+occurrence before being rejected. Diagnostics may show its raw source spelling,
+but the renderer is not a TeX preview for arbitrary `\\...` text. Supporting a
+glyph in a renderer can never add it to `QuantitySymbolCatalog`.
 
 ## 15. Many-to-one rendering law
 
@@ -729,8 +845,8 @@ metadata, not OCR or reverse LaTeX generation.
 
 ## 16. Editor semantic-kind requirement
 
-Every supported mathematical-symbol occurrence displays its kind immediately
-after the rendered mathematical portion:
+Every valid rendered mathematical/physical quantity occurrence displays its
+quantity-use kind immediately after the rendered mathematical portion:
 
     ψ₀ [VARIABLE]
     ψ₀ [ELEMENT]
@@ -748,8 +864,10 @@ requirements:
 - the text label is present in rendered-code mode;
 - it is not conveyed only by color, font, or glyph;
 - it is associated with the occurrence's source span;
-- invalid/unresolved occurrences still expose the parsed kind where possible,
-  plus the diagnostic;
+- a valid quantity occurrence with an unresolved binding still exposes its use
+  kind plus the diagnostic;
+- an invalid quantity candidate has no use kind or normal rendered badge; its
+  raw candidate span remains available to diagnostics;
 - plain-text and accessibility fallbacks preserve the label.
 
 Suggested fallbacks include:
@@ -831,7 +949,7 @@ range. Focus may temporarily reveal raw source, but may not mutate it merely by
 entering rendered mode.
 
 Text search continues to search source bytes. A semantic search may additionally
-search `MathematicalSymbolId`, kind, or binding. Search over rendered `ψ₀` may
+search `QuantitySymbolId`, kind, or binding. Search over rendered `ψ₀` may
 return all visible matches only if results retain their distinct source/kind
 metadata.
 
@@ -863,7 +981,7 @@ The first backslash in `\\psi` may not be consumed as left division. Conversely
 `A \ b` may not be treated as an incomplete mathematical command.
 
 The candidate parser gives `LeftDivide` an operator-table entry separate from
-`MathematicalSymbolCommand`. Its exact precedence and numerical type authority
+`QuantitySymbolCandidate`. Its exact precedence and numerical type authority
 belong to the operator/numerics gate; a compatible candidate is the existing
 multiplicative precedence family. This open numerical detail does not affect
 lexical coexistence.
@@ -873,34 +991,47 @@ single-backslash tokenization does not rely on whitespace, so `A\b` can be
 diagnosed or accepted later by general operator style without changing the
 `\\` longest-match rule.
 
-## 19. Reserved mathematical constructs
+Double backslash owns no operator semantics. In particular `\\cdot`,
+`\\times`, `\\sum`, `\\int`, `\\partial`, and `\\nabla` are invalid quantity
+candidates, not alternate operator tokens. Future dot/cross products,
+summation, integration, differentiation, or gradients must use ordinary
+operator grammar, a function/library API, or a separately frozen syntax.
 
-Not every TeX-like command is a variable. The source frontend owns a versioned
-classification:
+## 19. Quantity-only namespace and catalog
 
-    MathematicalIdentifier
-    MathematicalOperator
-    ReservedMathematicalConstruct
-    Unsupported
+Every valid DualJ source occurrence beginning with `\\` is based on an
+approved mathematical/physical quantity symbol. There is no valid operator,
+reserved construct, function name, formatting command, or generic TeX command
+category under this introducer.
 
-V0 decisions:
+The source frontend owns one fixed, versioned `QuantitySymbolCatalog`. Its
+language-significant question is membership:
 
-| Command | Classification |
-|---|---|
-| `\\psi`, `\\Psi`, catalog Greek names | MathematicalIdentifier |
-| `\\cdot`, `\\times` | MathematicalOperator / not yet supported as source operator |
-| `\\sum`, `\\int` | ReservedMathematicalConstruct / not a variable |
-| `\\partial`, `\\nabla` | ReservedMathematicalConstruct pending derivative/operator constitution |
-| `\\pi` | Reserved pending builtin-constant decision; not a user variable in v0 |
-| unknown command | UnsupportedMathematicalCommand |
+    allowed -> construct valid quantity syntax
+    absent  -> InvalidQuantitySymbol; construct no valid semantic identity
 
-The parser recognizes the general command shape, but validation/classification
-determines whether a name-capable production is legal. The editor renderer,
-installed fonts, LaTeX packages, `.policy`, and backend cannot reclassify it.
+The lexer may recognize the complete shape of an absent candidate for a good
+span. A diagnostic implementation may explain that `sum` is conventionally an
+operator/construct or `sqrt` a rendering/math construct, but such explanations
+are not legal source categories.
 
-Future context-sensitive operator notation may consume entries from the same
-language registry, but must not make an operator a declaration-capable name by
-renderer accident.
+V0 results:
+
+| Source candidate | Quantity validation | Language result |
+|---|---|---|
+| `\\psi`, `\\Psi`, catalog Greek names | allowed | may continue to VARIABLE/ELEMENT/ITERATION syntax |
+| `\\cdot`, `\\times` | fail | illegal source; no operator AST under `\\` |
+| `\\sum`, `\\int` | fail | illegal source; no construct AST under `\\` |
+| `\\partial`, `\\nabla` | fail | illegal source; no derivative/gradient AST under `\\` |
+| `\\sin`, `\\cos`, `\\tan`, `\\log`, `\\exp` | fail | illegal source; no function category under `\\` |
+| `\\sqrt`, `\\frac`, `\\left`, `\\right`, `\\hat`, `\\bar`, `\\vec` | fail | illegal source; no rendering category under `\\` |
+| `\\pi`, `\\hbar` | allowed | valid quantity identifiers; no builtin value or constant semantics inferred |
+| unknown `\\foo` | fail | illegal source; absent from quantity catalog |
+
+The editor renders language-approved quantity symbols. It is not a generic
+LaTeX renderer embedded in code and is not an arbitrary TeX macro processor.
+Installed fonts, rendering libraries, `.policy`, backend support, or a
+renderer's ability to draw a command cannot change catalog membership.
 
 ## 20. Whitespace and escaping
 
@@ -917,12 +1048,12 @@ V0 mathematical identifier spelling is tight. Direct verdicts:
 No comment or newline may split a mathematical occurrence. Whitespace remains
 legal outside it according to ordinary expression grammar.
 
-There is no source escaping layer for mathematical commands in code. Two
-backslashes are literal source bytes that introduce the construct. In the
+There is no source escaping layer for quantity candidates in code. Two
+backslashes are literal source bytes that introduce the candidate. In the
 existing `#` comment, the bytes are text. Future string/raw/doc-comment
 lexical states shield the sequence and define their own escape rules.
 
-Incomplete delimiter, unknown command, malformed label, illegal whitespace,
+Incomplete delimiter, invalid quantity symbol, malformed label, illegal whitespace,
 and invalid backslash run need distinct source diagnostics and exact spans.
 
 ## 21. Unicode-source policy
@@ -944,10 +1075,10 @@ source.
 
 ## 22. Case sensitivity and canonicalization
 
-Mathematical command names are case-sensitive:
+Quantity-symbol names are case-sensitive:
 
-    MathName(psi) != MathName(Psi)
-    MathName(gamma) != MathName(Gamma)
+    QuantityName(psi) != QuantityName(Psi)
+    QuantityName(gamma) != QuantityName(Gamma)
 
 No renderer case folding, glyph fallback, font substitution, Unicode
 normalization, or spoken-name similarity can change the key.
@@ -1033,14 +1164,15 @@ This resolves base `\\psi`, constructs an element/place target, and never
 performs implicit first binding. Current execution semantics report a narrow
 place/mutation-unavailable diagnostic.
 
-### 23.8 Case and reserved command
+### 23.8 Case and invalid quantity candidate
 
     \\psi
     \\Psi
     \\sum
 
-The first two are distinct name keys. The third is rejected as a reserved
-mathematical construct, not admitted as a variable.
+The first two are distinct valid quantity name keys. The third fails quantity
+validation, is illegal source, and receives no name key or reserved/operation
+AST category.
 
 ### 23.9 Scientific forms
 
@@ -1053,6 +1185,30 @@ mathematical construct, not admitted as a variable.
 
 All use the same catalog/key machinery. Their domain conventions do not add
 grammar or semantics.
+
+### 23.10 Quantity namespace boundary
+
+Allowed v0 quantity symbols include:
+
+    \\psi \\Psi \\alpha \\Gamma \\Sigma
+    \\Delta \\rho \\omega \\lambda
+
+Illegal under the `\\` introducer:
+
+    \\cdot \\times \\sum \\int \\partial \\nabla
+    \\sin \\cos \\sqrt \\frac
+
+Additional legal v0 quantity identifiers include:
+
+    \\pi \\hbar
+
+They are ordinary value-bearing quantity names in this constitution. No
+builtin value, readonly status, unit, or physical role follows from their
+spelling. Other constant-like or physical-symbol spellings remain illegal
+unless the versioned catalog explicitly lists them.
+
+Suffix shape cannot rescue an invalid base: `\\sum_{0}`, `\\sqrt_[0]`, and
+`\\nabla_(0)` remain illegal and allocate no semantic identity.
 
 ## 24. Required semantic decision table
 
@@ -1072,27 +1228,52 @@ grammar or semantics.
 is an assignment-target category whose legality must be proven by type,
 place/index, mutation, ownership, and lifetime authorities.
 
+### 24.1 Quantity namespace amendment table
+
+| Source | V0 legality | Reason |
+|---|---|---|
+| `\\psi` | LEGAL | approved quantity identifier |
+| `\\alpha` | LEGAL | approved quantity identifier |
+| `\\Gamma` | LEGAL | approved quantity identifier |
+| `\\Sigma` | LEGAL | approved capital-Greek quantity identifier; no domain meaning inferred |
+| `\\psi_{0}` | LEGAL | independent quantity variable |
+| `\\psi_[0]` | LEGAL syntactically | quantity element reference; execution awaits Place authority |
+| `\\psi_(0)` | LEGAL syntactically | quantity iteration reference; execution unavailable |
+| `\\cdot` | ILLEGAL | not an approved quantity identifier; no operator category under `\\` |
+| `\\times` | ILLEGAL | not an approved quantity identifier; no operator category under `\\` |
+| `\\sum` | ILLEGAL | operator/construct spelling, not a quantity identifier |
+| `\\int` | ILLEGAL | operator/construct spelling, not a quantity identifier |
+| `\\partial` | ILLEGAL | not a quantity identifier in v0 |
+| `\\nabla` | ILLEGAL | not a quantity identifier in v0 |
+| `\\sin` | ILLEGAL | function/operator spelling, not a quantity identifier |
+| `\\cos` | ILLEGAL | function/operator spelling, not a quantity identifier |
+| `\\sqrt` | ILLEGAL | rendering/math construct, not a quantity identifier |
+| `\\frac` | ILLEGAL | rendering/math construct, not a quantity identifier |
+| `\\pi` | LEGAL | approved quantity identifier; no builtin-constant meaning inferred |
+| `\\hbar` | LEGAL | approved quantity identifier; no builtin-constant meaning inferred |
+| unknown `\\foo` | ILLEGAL | absent from `QuantitySymbolCatalog` |
+
 ## 25. Formal laws
 
 ### Law 1 — ordinary/math distinction
 
-    OrdinaryName("psi") != MathematicalName(SymbolId::psi, none)
+    OrdinaryName("psi") != QuantityName(QuantitySymbolId::psi, none)
 
 ### Law 2 — independent identity subscript
 
-    MathematicalName(psi, 0) != MathematicalName(psi, 1)
+    QuantityName(psi, 0) != QuantityName(psi, 1)
 
 Distinct legal declarations allocate distinct `BindingId` values.
 
 ### Law 3 — projection distinction
 
-    Variable(MathName(psi, 0))
-      != Element(MathName(psi, none), 0)
+    Variable(QuantityName(psi, 0))
+      != Element(QuantityName(psi, none), 0)
 
 ### Law 4 — iteration distinction
 
-    Variable(MathName(psi, 0))
-      != Iteration(MathName(psi, none), 0)
+    Variable(QuantityName(psi, 0))
+      != Iteration(QuantityName(psi, none), 0)
 
 ### Law 5 — element/iteration distinction
 
@@ -1152,10 +1333,76 @@ The selector is not part of either lookup key.
 
 is allowed. Every reverse edge from Presentation to Resolution is forbidden.
 
+### Law Q1 — valid-double-backslash law
+
+    ValidDoubleBackslashOccurrence(x)
+      implies IsAllowedQuantitySymbol(BaseCommand(x))
+
+Candidate token recognition alone does not establish validity.
+
+### Law Q2 — no operator/construct category under double backslash
+
+For a command spelling `c` that is not an approved quantity symbol:
+
+    OperatorOrMathConstructSpelling(c)
+      implies InvalidQuantitySymbol("\\\\" + c)
+
+There is no valid operator, reserved-construct, or equivalent source category
+produced from `\\cdot` through quantity syntax.
+
+### Law Q3 — invalid quantity symbol allocates no identity
+
+    InvalidQuantitySymbol(x)
+      implies no LexicalNameKey(x)
+          and no LexicalDeclarationId(x)
+          and no BindingId(x)
+          and no CaptureCandidate(x)
+          and no shadow relation(x)
+
+It also cannot become an element or iteration reference.
+
+### Law Q4 — catalog membership does not hard-code domain meaning
+
+    AllowedQuantitySymbol(psi)
+
+implies no particular value type, unit, physical dimension, tensor rank,
+observable status, or physics role. Ordinary program/type semantics decide
+those facts.
+
+### Law Q5 — Greek glyph and operator-command distinction
+
+    IsAllowedQuantitySymbol(Sigma) = true
+    IsAllowedQuantitySymbol(sum)   = false
+
+`\\Sigma` may name an arbitrary value-bearing quantity. `\\sum` is illegal.
+Rendered resemblance or mathematical convention does not merge them.
+
+### Law Q6 — renderer domain
+
+    RenderQuantityOccurrence(x)
+      requires QuantityValidation(x) = success
+
+Renderer capability never expands source legality.
+
+### Law Q7 — approved named quantity glyphs do not imply builtins
+
+    IsAllowedQuantitySymbol(pi)   = true
+    IsAllowedQuantitySymbol(hbar) = true
+
+does not imply a predeclared value, readonly binding, unit, physical dimension,
+or builtin-constant lookup rule. Source legality and builtin provisioning are
+separate language authorities.
+
 ## 26. Prior art
 
 This comparison uses primary or official documentation. It does not claim
 that DualJ's exact triad or badge rule is original.
+
+Some cited systems support broader Unicode, symbol, operator, box, or math
+notation. That breadth is comparison material, not DualJ source authority.
+DualJ deliberately chooses the narrower rule `\\ -> approved quantity
+identifier only`; prior-art renderer or notation support grants no source
+legality to `\\sum`, `\\nabla`, `\\sqrt`, or another absent catalog entry.
 
 ### Julia
 
@@ -1213,8 +1460,9 @@ a view.
 The official [Typst math documentation](https://typst.app/docs/reference/math/)
 distinguishes code and math syntax and maps named symbols to mathematical
 presentation. It illustrates why symbol catalogs and math-specific attachment
-syntax must be classified rather than treated as arbitrary text. DualJ does
-not adopt Typst's math mode or its meaning for symbol names.
+syntax must have an explicit language boundary rather than be treated as
+arbitrary text. DualJ does not adopt Typst's math mode, broader command set, or
+its meaning for symbol names.
 
 ### Lean, Agda, and Unicode theorem-prover practice
 
@@ -1263,8 +1511,10 @@ frozen.
     \\Sigma: SelfEnergy = self_energy()
 
 The physics words do not alter identity. `\\rho` and `\\rho_{0}` are separate
-bindings; `\\Gamma` and `\\Sigma` are catalog identifiers rather than operator
-commands.
+bindings. Catalog membership says only that `\\Gamma` and `\\Sigma` may be
+quantity identifiers; the frontend does not infer “vertex” or “self-energy”
+from their glyphs. `\\Sigma` is allowed while the distinct `\\sum` spelling is
+illegal under the quantity introducer.
 
 ### 27.3 Frequency, coupling, and labels
 
@@ -1299,6 +1549,14 @@ Compiler-facing certificates for a future implementation must prove:
 - projection/reference uses never create declarations;
 - unresolved bases do not become implicit locals;
 - single and double backslash tokenization is deterministic;
+- every command-shaped candidate is validated before valid syntax/name
+  construction;
+- `\\cdot`, `\\times`, `\\sum`, `\\int`, `\\partial`, `\\nabla`, `\\sin`,
+  `\\sqrt`, and unknown candidates produce no name key,
+  declaration, binding, capture candidate, or shadow relation;
+- `\\pi` and `\\hbar` pass the same quantity validation and produce the same
+  category of quantity-name keys as the Greek family, without receiving
+  implicit values, readonly status, units, or domain meaning;
 - callable lookup and assignment-target lookup never receive rendered text;
 - `BindingId` remains unequal to `ValueInstanceId` and scope IDs;
 - debug order and graph allocation remain deterministic.
@@ -1315,6 +1573,8 @@ Editor-facing certificates/mock facts must prove:
 - semantic highlighting never replaces the label;
 - terminal and screen-reader fallbacks retain kind;
 - formatting and Git/source diff retain delimiter category.
+- invalid candidates are diagnostic source spans, not normal TeX previews or
+  rendered semantic occurrences.
 
 ## 29. Deferred issues
 
@@ -1329,10 +1589,16 @@ facts:
 - symbolic/multi-token identity subscripts such as `_{i}`, `_{ij}`,
   `_{n+1}`, and `_{\uparrow}`;
 - nested/composed identity plus projection forms;
-- arbitrary LaTeX, TeX macros, packages, accents, superscripts, tensors,
-  bra-ket syntax, and derivatives;
+- arbitrary LaTeX/TeX commands are illegal under `\\`; whether some separate
+  future syntax supports accents, superscripts, tensors, bra-kets, derivatives,
+  or other notation is deferred;
 - raw Unicode source and explicit alias/normalization policy;
-- `\\pi` as builtin constant, reserved symbol, or ordinary identifier;
+- whether a future builtin-constant constitution predeclares values, readonly
+  bindings, or special lookup for spellings such as `\\pi` and `\\hbar`; their
+  v0 source legality as ordinary quantity identifiers is already frozen;
+- additional named physical/constant-like glyphs beyond the explicit v0
+  catalog; resemblance to `\\hbar` or conventional scientific usage grants no
+  legality;
 - mathematical function declaration names and the additional occurrence kind
   they would require;
 - exact left-division precedence, overload/type rules, and backend lowering;
@@ -1357,75 +1623,93 @@ spellings; that is not a mathematical-name ambiguity.
 The following clauses are ready to freeze:
 
 1. A single `\` is `LeftDivide` operator syntax; exactly two backslashes
-   followed immediately by a command name introduce mathematical-symbol
-   syntax.
+   followed immediately by ASCII command-shaped bytes introduce only a
+   `QuantitySymbolCandidate`.
 2. Longest match recognizes the two-backslash introducer before a single
    backslash. Invalid longer runs are diagnosed as malformed runs.
-3. Mathematical occurrences are tight; whitespace may not split command or
-   suffix.
+3. `\\` is not a generic TeX, LaTeX, mathematical command, operator, function,
+   constant, or rendering namespace.
 4. Comments shield their contents. Future literal/comment modes must do the
    same unless an explicit interpolation grammar says otherwise.
-5. V0 validates case-sensitive commands through a fixed, versioned,
-   frontend-owned classification catalog.
-6. The v0 identifier catalog is the listed Greek family; all LaTeX commands
-   are not identifiers.
-7. Operators/reserved constructs and unknown commands cannot enter name
-   lookup as variables.
-8. Raw Unicode glyphs are not source aliases in v0.
-9. V0 identity, element, and iteration payloads are canonical nonnegative
+5. A candidate becomes valid syntax only if its exact case-sensitive base is
+   present in the fixed, versioned, frontend-owned `QuantitySymbolCatalog`.
+6. Catalog membership means only that a glyph may name a value-bearing
+   mathematical/physical quantity. It implies no type, unit, dimension, rank,
+   observable status, or domain role.
+7. The v0 catalog is the listed conservative Greek quantity-symbol family,
+   including `pi`, plus the explicit named quantity entry `hbar`. `\\Sigma`,
+   `\\pi`, and `\\hbar` are legal quantity names independently of what the
+   user stores.
+8. `\\cdot`, `\\times`, `\\sum`, `\\int`, `\\partial`, `\\nabla`, function
+   spellings, rendering constructs, arbitrary TeX commands, and unknown
+   candidates are illegal under `\\`.
+9. `\\pi` and `\\hbar` are legal ordinary quantity identifiers in v0. This
+   does not predeclare their values or grant constant, readonly, unit, or
+   physics semantics. A future builtin-constant authority is a separate
+   decision.
+10. Invalid quantity candidates produce a source diagnostic and no valid AST
+    category, `LexicalNameKey`, declaration, `BindingId`, capture candidate,
+    shadow relation, element reference, or iteration reference.
+11. Valid quantity occurrences are tight; whitespace may not split base or
+    suffix. Raw Unicode glyphs are not source aliases in v0.
+12. V0 identity, element, and iteration payloads are canonical nonnegative
    decimal labels with no leading zeroes except `0`.
-10. `_{n}` is part of an independent mathematical variable name.
-11. `_[n]` is an element reference to an unsubscripted base mathematical
-    variable.
-12. `_(n)` is an iteration reference to an unsubscripted base mathematical
+13. `_{n}` is part of an independent quantity variable name.
+14. `_[n]` is an ELEMENT reference to an unsubscripted base quantity variable.
+15. `_(n)` is an ITERATION reference to an unsubscripted base quantity
     variable, not a call or index.
-13. `MathematicalSymbolUseKind` is the occurrence axis
-    VARIABLE/ELEMENT/ITERATION and is separate from value type.
-14. `LexicalNameKey` is tagged Ordinary versus Mathematical. Mathematical
-    keys contain catalog symbol ID plus optional identity label.
-15. Presentation spelling and glyphs never participate in key equality.
-16. Mathematical variables may be parameters, ordinary local bindings,
+16. `MathematicalSymbolUseKind` is retained as the sole quantity occurrence
+    axis VARIABLE/ELEMENT/ITERATION. It exists only after successful quantity
+    validation and is separate from value type.
+17. `LexicalNameKey` is tagged Ordinary versus Quantity. Quantity keys contain
+    `QuantitySymbolId` plus an optional identity label.
+18. Presentation spelling and glyphs never participate in key equality.
+19. Quantity variables may be parameters, ordinary local bindings,
     explicit typed declarations, and plain-assignment implicit first bindings.
-17. Mathematical variable declarations allocate the existing Step 233
-    `BindingId`; no mathematical binding-ID type is introduced.
-18. `psi` and `\\psi` may coexist and are not shadows of one another.
-19. `\\psi_{0}` and `\\psi_{1}` are independent declarations/keys.
-20. ELEMENT and ITERATION allocate no lexical declaration or `BindingId`.
-21. ELEMENT and ITERATION resolve the base mathematical name to its Step 233
+20. Quantity variable declarations allocate the existing Step 233 `BindingId`;
+    no quantity-specific binding-ID type is introduced.
+21. `psi` and `\\psi` may coexist and are not shadows of one another.
+22. `\\psi_{0}` and `\\psi_{1}` are independent declarations/keys.
+23. ELEMENT and ITERATION allocate no lexical declaration or `BindingId`.
+24. ELEMENT and ITERATION resolve the validated base quantity name to its Step 233
     declaration/`BindingId` and retain selectors separately.
-22. Selector values do not participate in base-binding lookup.
-23. ELEMENT is not declaration-capable. Assignment is a future place/mutation
+25. Selector values do not participate in base-binding lookup.
+26. ELEMENT is not declaration-capable. Assignment is a future place/mutation
     target and is rejected as semantics-unavailable until that authority.
-24. ITERATION is not declaration-capable. Read and assignment execution are
+27. ITERATION is not declaration-capable. Read and assignment execution are
     rejected as semantics-unavailable until its ontology is frozen.
-25. Mathematical function declaration names are unsupported in v0; passing a
-    mathematical variable to an ordinary callable is supported.
-26. `SourceLexicalResolutionResult` remains identifier/base-to-binding
+28. Quantity-symbol function declaration names are unsupported in v0; passing
+    a quantity variable to an ordinary callable is supported.
+29. `SourceLexicalResolutionResult` remains valid-identifier/base-to-binding
     authority. SourceResultProducer and later layers consume those facts.
-27. Rendering occurs only after syntax classification and resolution.
-28. VARIABLE/ELEMENT/ITERATION with the same command/label deliberately have
+30. Rendering occurs only after quantity validation, use-kind classification,
+    and resolution. Invalid candidates are not normal rendered occurrences.
+31. VARIABLE/ELEMENT/ITERATION with the same quantity symbol/label deliberately have
     equal mathematical presentation.
-29. Every rendered `\\` occurrence displays its semantic kind in text, not
-    color alone.
-30. Copy-as-source, diagnostics, hover, navigation, rename, formatting, and
+32. Every valid rendered quantity occurrence displays its
+    VARIABLE/ELEMENT/ITERATION kind in text, not color alone.
+33. Copy-as-source, diagnostics, hover, navigation, rename, formatting, and
     debug dumps retain exact source/kind/binding correspondence.
-31. The renderer is editor-only and optional for CLI/headless compilation.
-32. Mathematical spelling and presentation do not enter public CCIR, policy,
+34. The renderer is editor-only and optional for CLI/headless compilation. Its
+    glyph/macro capability never expands source legality.
+35. Quantity spelling and presentation do not enter public CCIR, policy,
     backend semantics, MLIR, LLVM, or runtime identity.
 
 ## 31. Implementation prerequisites
 
-If a later review opens the narrow `Mathematical Symbol Source Producer v0`
+If a later review opens the narrow `Quantity Symbol Source Producer v0`
 gate, its prerequisites are:
 
-1. Add exact `LeftDivide`/`MathematicalSymbolCommand` longest-match
-   tokenization and malformed-run diagnostics.
-2. Add punctuation and structured syntax needed for the three tight suffix
-   forms without adding arbitrary TeX.
-3. Add the fixed frontend-owned symbol registry and classification
-   diagnostics.
-4. Represent raw source spans plus structured mathematical command/suffix
-   syntax.
+1. Add exact `LeftDivide`/`QuantitySymbolCandidate` longest-match tokenization,
+   command-shaped candidate recovery, and malformed-run diagnostics.
+2. Validate every candidate against the fixed, versioned frontend-owned
+   `QuantitySymbolCatalog` before constructing any valid name or reference.
+   Invalid candidates produce a diagnostic/error-syntax span and no identity,
+   use kind, or presentation descriptor.
+3. Add punctuation and structured source syntax for the three tight
+   VARIABLE/ELEMENT/ITERATION suffix forms without admitting arbitrary TeX.
+4. Represent raw source spans plus validated `QuantitySymbolId` and structured
+   quantity suffix syntax.
 5. Introduce a tagged, hashable `LexicalNameKey` and migrate only the
    resolver's per-scope index and name records that require it.
 6. Extend parameter, explicit declaration, implicit assignment, identifier,
@@ -1434,8 +1718,8 @@ gate, its prerequisites are:
    may call implicit-first-binding.
 8. Emit narrow unavailable diagnostics at the place/iteration execution
    boundary instead of inventing semantics.
-9. Produce occurrence-kind and renderer-neutral presentation facts after
-   semantic classification/resolution.
+9. Produce occurrence-kind and renderer-neutral presentation facts only after
+   quantity validation, semantic classification, and resolution.
 10. Prove source-span/raw-spelling recovery and Step 233 binding identity with
     focused source tests and finite/adversarial certificates.
 11. Preserve all existing source-result and semantics baselines.
@@ -1451,32 +1735,40 @@ lower source spellings to a backend.
 
 No production file or test is changed by this research step.
 
-## 32. GO/HOLD verdict and direct A–T answers
+## 32. GO/HOLD verdict and direct answers
 
 ### Direct verdicts
 
 | Item | Verdict |
 |---|---|
-| A. Is `psi` semantically distinct from `\\psi`? | YES. Tagged ordinary and mathematical keys are unequal. |
+| A. Is `psi` semantically distinct from `\\psi`? | YES. Tagged ordinary and quantity-name keys are unequal. |
 | B. Does single `\` remain operator syntax? | YES. It is the left-division token. |
-| C. Does `\\` introduce mathematical/physical symbol syntax? | YES, when followed tightly by a catalog command. |
+| C. Does `\\` introduce mathematical/physical symbol syntax? | YES, exclusively as a tight candidate for an approved quantity-symbol identifier. |
 | D. Are `\\psi_{0}` and `\\psi_{1}` independent variables? | YES. Their name keys and declaration `BindingId` values are distinct. |
 | E. Is `\\psi_[0]` an independent `BindingId`? | NO. It resolves base `BindingId(\\psi)` and retains an element selector. |
 | F. Is `\\psi_(0)` an array index? | NO. It is an iteration reference. |
 | G. Can VARIABLE/ELEMENT/ITERATION render identically? | YES; this is required. |
-| H. Must the editor show semantic kind after rendered `\\` occurrences? | YES, with a textual/accessibility-equivalent label. |
+| H. Must the editor show semantic kind after rendered `\\` occurrences? | YES for every valid rendered quantity occurrence, with a textual/accessibility-equivalent label. Invalid candidates are diagnostics, not rendered semantic occurrences. |
 | I. Does rendered equality imply semantic equality? | NO, never. |
 | J. Can a mathematical identifier be a parameter name? | YES. It receives a normal Step 233 parameter `BindingId`. |
 | K. Can a mathematical identifier be an ordinary local binding? | YES. Explicit and implicit local rules are unchanged. |
 | L. Can `\\psi_[0]` appear as a declaration LHS? | NO. It is a projection/reference, not a name. |
 | M. Can `\\psi_(0)` appear as a declaration LHS? | NO in v0. Future iteration assignment/declaration ontology is deferred; v0 never declares it. |
-| N. What is the lexical key for `\\psi`? | `MathematicalName(SymbolId::psi, none)`, tagged separately from ordinary names. |
-| O. What is the lexical key for `\\psi_{0}`? | `MathematicalName(SymbolId::psi, DecimalIdentityLabel(0))`. |
+| N. What is the lexical key for `\\psi`? | `QuantityName(QuantitySymbolId::psi, none)`, tagged separately from ordinary names. |
+| O. What is the lexical key for `\\psi_{0}`? | `QuantityName(QuantitySymbolId::psi, DecimalIdentityLabel(0))`. |
 | P. Does the element selector participate in lexical declaration lookup? | NO. Lookup uses only the base mathematical name. |
 | Q. Does the iteration selector participate in base-binding lookup? | NO. It remains in the iteration-reference fact. |
 | R. Are raw Unicode symbols source aliases in v0? | NO. They are unsupported and grant no alias. |
-| S. Are all LaTeX commands valid variable symbols? | NO. A frontend-owned catalog classifies identifiers, operators, reserved constructs, and unsupported commands. |
-| T. Where is the operator/reserved-symbol boundary owned? | By the versioned DualJ source-language/frontend symbol registry and grammar, never by renderer, editor, policy, or backend. |
+| S. Are all LaTeX commands valid after `\\`? | NO. Only exact entries in the approved quantity-symbol catalog are valid. |
+| T. Where is `\\` validity owned? | By the versioned DualJ source-frontend `QuantitySymbolCatalog` plus grammar. Operators and other constructs are outside this namespace and remain owned by their separate language authorities. |
+| U. Is `\\cdot` legal? | NO. It is an invalid quantity candidate and creates no operator category. |
+| V. Is `\\sum` legal? | NO. It is an invalid quantity candidate and creates no summation construct. |
+| W. Is `\\nabla` legal? | NO. It is an invalid quantity candidate and creates no gradient construct. |
+| X. Is `\\Sigma` legal as a quantity identifier? | YES. It is an approved capital-Greek quantity glyph; no physics role is inferred. |
+| Y. Does renderer capability authorize source commands? | NO. Rendering consumes only already-validated quantity occurrences. |
+| Z. Does an invalid `\\command` receive a `BindingId`? | NO. It receives no valid name key, declaration, binding, capture, or shadow relation. |
+| AA. Is `\\pi` legal in v0? | YES, as an ordinary approved quantity identifier; no builtin value or constant semantics are implied. |
+| AB. Is `\\hbar` legal in v0? | YES, as an ordinary approved quantity identifier; no builtin value, unit, or constant semantics are implied. |
 
 ### Gate analysis
 
@@ -1490,8 +1782,8 @@ No HOLD condition is present:
 - the current `std::string` scope index is documented as replaceable lookup
   machinery, while `BindingId` and resolution side tables remain authority;
 - a decimal-only v0 subscript/selector grammar is unambiguous;
-- a fixed classified catalog closes the operator/reserved boundary without
-  importing arbitrary LaTeX;
+- a fixed quantity allowlist closes source validity without creating
+  operator/reserved branches or importing arbitrary LaTeX;
 - iteration syntax and base relation can be frozen while read/assignment
   execution remains explicitly unavailable;
 - source spans/raw slices plus occurrence metadata make copy and tooling
