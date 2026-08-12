@@ -1,0 +1,88 @@
+#include "DualJ/Source/SourceSyntax.h"
+
+#include <iostream>
+#include <string_view>
+
+using namespace dualj::source;
+
+namespace {
+
+[[nodiscard]] bool validStructureTestsHold() {
+  constexpr std::string_view source = R"duj(function branch(flag: Bool) -> Int64
+    if flag
+        1
+    else
+        return 2
+    end
+end
+
+function loop_unit()
+    for i in 1
+        discard i
+        continue
+    end
+end
+)duj";
+
+  auto parsed = parseDualJSource(source);
+  if (!parsed.complete() || parsed.roots.size() != 2)
+    return false;
+
+  const auto& branch = *parsed.roots[0];
+  if (branch.kind != SourceSyntaxKind::Function || branch.text != "branch" ||
+      branch.parameters.size() != 1 ||
+      branch.parameters[0].type != SourceTypeName::Bool ||
+      branch.resultType != SourceTypeName::Int64 || branch.children.size() != 1)
+    return false;
+  const auto& branchBody = *branch.children[0];
+  if (branchBody.kind != SourceSyntaxKind::Sequence || branchBody.children.size() != 1 ||
+      branchBody.children[0]->kind != SourceSyntaxKind::If ||
+      branchBody.children[0]->children.size() != 3)
+    return false;
+
+  const auto& loop = *parsed.roots[1];
+  if (loop.kind != SourceSyntaxKind::Function || loop.text != "loop_unit" ||
+      loop.children[0]->children[0]->kind != SourceSyntaxKind::For)
+    return false;
+  const auto& forNode = *loop.children[0]->children[0];
+  return forNode.text == "i" && forNode.children.size() == 2 &&
+         forNode.children[1]->children.size() == 2 &&
+         forNode.children[1]->children[0]->kind == SourceSyntaxKind::Discard &&
+         forNode.children[1]->children[1]->kind == SourceSyntaxKind::Continue &&
+         branch.span.begin.line == 1 && loop.span.begin.line == 9;
+}
+
+[[nodiscard]] bool malformedTestsHold() {
+  struct Case {
+    std::string_view source;
+    SourceSyntaxDiagnosticKind expected;
+  };
+  constexpr Case cases[] = {
+      {"function f()\n  1\n", SourceSyntaxDiagnosticKind::MissingEnd},
+      {"function f()\n  return +\nend\n", SourceSyntaxDiagnosticKind::ExpectedExpression},
+      {"function f()\n  discard\n    1\n", SourceSyntaxDiagnosticKind::MissingEnd},
+      {"else\n", SourceSyntaxDiagnosticKind::UnmatchedElse},
+      {"function outer()\n function inner(\n end\nend\n",
+       SourceSyntaxDiagnosticKind::ExpectedIdentifier},
+      {"function f() -> Mystery\nend\n", SourceSyntaxDiagnosticKind::InvalidResultType},
+  };
+
+  for (const auto& test : cases) {
+    const auto parsed = parseDualJSource(test.source);
+    bool found = false;
+    for (const auto& diagnostic : parsed.diagnostics)
+      found = found || diagnostic.kind == test.expected;
+    if (!found)
+      return false;
+  }
+  return true;
+}
+
+} // namespace
+
+int main() {
+  if (!validStructureTestsHold() || !malformedTestsHold())
+    return 1;
+  std::cout << "SOURCE_SYNTAX_TESTS_PASS cases=8\n";
+  return 0;
+}

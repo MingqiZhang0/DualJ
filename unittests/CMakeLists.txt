@@ -104,6 +104,26 @@ add_custom_target(check-dualj-semantics
   USES_TERMINAL
 )
 
+add_executable(DualJSourceSyntaxTests EXCLUDE_FROM_ALL
+  DualJ/Source/SourceSyntaxTest.cpp
+)
+
+target_link_libraries(DualJSourceSyntaxTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJSourceSyntaxTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-source-syntax
+  COMMAND $<TARGET_FILE:DualJSourceSyntaxTests>
+  DEPENDS DualJSourceSyntaxTests
+  USES_TERMINAL
+)
+
 add_executable(DualJMLIRDataflowAdapterTests EXCLUDE_FROM_ALL
   DualJ/Semantics/MLIRDataflowAdapterTest.cpp
 )

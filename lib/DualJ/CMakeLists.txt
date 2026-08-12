@@ -1,4 +1,5 @@
 add_subdirectory(Semantics)
+add_subdirectory(Source)
 
 add_mlir_dialect_library(MLIRDualJ
   DualJDialect.cpp
@@ -16,4 +17,3 @@ add_mlir_dialect_library(MLIRDualJ
 )
 
 add_subdirectory(Conversion)
-
