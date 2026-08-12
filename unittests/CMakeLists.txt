@@ -196,6 +196,7 @@ target_compile_definitions(DualJSourceResultTests
 add_custom_target(check-dualj-source-results
   COMMAND $<TARGET_FILE:DualJSourceSyntaxTests>
   COMMAND $<TARGET_FILE:DualJLexicalResolutionTests>
+  COMMAND $<TARGET_FILE:DualJQuantitySymbolTests>
   COMMAND $<TARGET_FILE:DualJSourceResultTests>
   DEPENDS
     DualJSourceSyntaxTests
