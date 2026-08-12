@@ -9,6 +9,28 @@
 namespace dualj::source {
 using namespace semantics;
 
+std::optional<SourceCleanupGuardKind>
+classifySourceOwnedCurrentCleanupGuard(const SourceBindingFlowFact &binding) {
+  if (!requiresCleanupForType(binding.core.type) ||
+      binding.core.init == InitState::Uninitialized ||
+      binding.ownership == SourceOwnershipFlowState::Borrowed ||
+      binding.ownership == SourceOwnershipFlowState::NotApplicable)
+    return std::nullopt;
+
+  const bool valuePresenceIsConditional =
+      binding.core.init == InitState::MaybeInitialized;
+  const bool responsibilityIsConditional =
+      binding.ownership == SourceOwnershipFlowState::MaybeOwned;
+  if (valuePresenceIsConditional && responsibilityIsConditional)
+    return SourceCleanupGuardKind::
+        CurrentValueAndOwnedCleanupResponsibilityPresent;
+  if (valuePresenceIsConditional)
+    return SourceCleanupGuardKind::CurrentValuePresent;
+  if (responsibilityIsConditional)
+    return SourceCleanupGuardKind::OwnedCleanupResponsibilityPresent;
+  return SourceCleanupGuardKind::Always;
+}
+
 namespace {
 
 [[nodiscard]] bool earlier(SourceSpan lhs, SourceSpan rhs) {
@@ -208,21 +230,11 @@ public:
     }
     if (body.normal.reachable()) {
       for (const auto &binding : body.normal.environment->bindings) {
-        if (!requiresCleanupForType(binding.core.type) ||
-            binding.core.binding == stagedTail)
+        if (binding.core.binding == stagedTail)
           continue;
-        if (binding.ownership == SourceOwnershipFlowState::Borrowed)
-          continue;
-        if (binding.core.init == InitState::Initialized)
-          cleanup(binding.ownership == SourceOwnershipFlowState::MaybeOwned
-                      ? SourceCleanupFlowActionKind::DischargeCurrentIfPresent
-                      : SourceCleanupFlowActionKind::DischargeCurrent,
-                  SourceCleanupFlowEdgeKind::ScopeExit, binding.core.binding,
-                  function_.span);
-        else if (binding.core.init == InitState::MaybeInitialized)
-          cleanup(SourceCleanupFlowActionKind::DischargeCurrentIfPresent,
-                  SourceCleanupFlowEdgeKind::ScopeExit, binding.core.binding,
-                  function_.span);
+        cleanupOwnedCurrent(SourceCleanupFlowActionKind::DischargeCurrent,
+                            SourceCleanupFlowEdgeKind::ScopeExit, binding,
+                            function_.span);
       }
     }
     result_.normal = body.normal;
@@ -278,11 +290,23 @@ private:
                SourceCleanupFlowEdgeKind edge, BindingId binding,
                SourceSpan span,
                std::optional<BindingId> destination = std::nullopt,
-               std::optional<SourceLoopTargetId> target = std::nullopt) {
+               std::optional<SourceLoopTargetId> target = std::nullopt,
+               SourceCleanupGuardKind guard = SourceCleanupGuardKind::Always) {
     if (!record_)
       return;
     result_.cleanup.push_back(SourceCleanupFlowAction{
-        action, edge, binding, destination, target, span});
+        action, guard, edge, binding, destination, target, span});
+  }
+
+  void cleanupOwnedCurrent(SourceCleanupFlowActionKind action,
+                           SourceCleanupFlowEdgeKind edge,
+                           const SourceBindingFlowFact &binding,
+                           SourceSpan span) {
+    const auto guard = classifySourceOwnedCurrentCleanupGuard(binding);
+    if (!guard.has_value())
+      return;
+    cleanup(action, edge, binding.core.binding, span, std::nullopt,
+            std::nullopt, *guard);
   }
 
   void point(const SourceSyntaxNode &node, const SourceNormalFlow &before,
@@ -330,19 +354,10 @@ private:
       }
     }
     for (const auto &dropped : source.bindings) {
-      if (find(domain, dropped.core.binding) != nullptr ||
-          !requiresCleanupForType(dropped.core.type))
+      if (find(domain, dropped.core.binding) != nullptr)
         continue;
-      if (dropped.ownership == SourceOwnershipFlowState::Borrowed)
-        continue;
-      if (dropped.core.init == InitState::Initialized)
-        cleanup(dropped.ownership == SourceOwnershipFlowState::MaybeOwned
-                    ? SourceCleanupFlowActionKind::DischargeCurrentIfPresent
-                    : SourceCleanupFlowActionKind::DischargeCurrent,
-                edge, dropped.core.binding, exitSpan);
-      else if (dropped.core.init == InitState::MaybeInitialized)
-        cleanup(SourceCleanupFlowActionKind::DischargeCurrentIfPresent, edge,
-                dropped.core.binding, exitSpan);
+      cleanupOwnedCurrent(SourceCleanupFlowActionKind::DischargeCurrent, edge,
+                          dropped, exitSpan);
     }
     return result;
   }
@@ -675,7 +690,6 @@ private:
       rhs.completeness = SourceFlowCompleteness::Invalid;
       return rhs;
     }
-    const auto oldInit = destination->core.init;
     const bool selfAssignment =
         rhs.value->sourceBinding == destination->core.binding;
     if (rhs.value->sourceBinding.has_value() && !selfAssignment &&
@@ -691,19 +705,10 @@ private:
         return rhs;
       }
     }
-    if (!selfAssignment && requiresCleanupForType(destination->core.type) &&
-        destination->ownership != SourceOwnershipFlowState::Borrowed) {
-      if (oldInit == InitState::Initialized)
-        cleanup(destination->ownership == SourceOwnershipFlowState::MaybeOwned
-                    ? SourceCleanupFlowActionKind::RetireCurrentIfPresent
-                    : SourceCleanupFlowActionKind::RetireCurrent,
-                SourceCleanupFlowEdgeKind::Normal, destination->core.binding,
-                node.span);
-      else if (oldInit == InitState::MaybeInitialized)
-        cleanup(SourceCleanupFlowActionKind::RetireCurrentIfPresent,
-                SourceCleanupFlowEdgeKind::Normal, destination->core.binding,
-                node.span);
-    }
+    if (!selfAssignment)
+      cleanupOwnedCurrent(SourceCleanupFlowActionKind::RetireCurrent,
+                          SourceCleanupFlowEdgeKind::Normal, *destination,
+                          node.span);
     if (rhs.value->sourceBinding.has_value()) {
       const auto sourceBinding = *rhs.value->sourceBinding;
       const auto before = coreEnvironment(environment);
@@ -931,19 +936,9 @@ private:
         }
       }
       for (const auto &binding : operand.normal.environment->bindings) {
-        if (!requiresCleanupForType(binding.core.type) ||
-            binding.ownership == SourceOwnershipFlowState::Borrowed)
-          continue;
-        if (binding.core.init == InitState::Initialized)
-          cleanup(binding.ownership == SourceOwnershipFlowState::MaybeOwned
-                      ? SourceCleanupFlowActionKind::DischargeCurrentIfPresent
-                      : SourceCleanupFlowActionKind::DischargeCurrent,
-                  SourceCleanupFlowEdgeKind::Return, binding.core.binding,
-                  node.span);
-        else if (binding.core.init == InitState::MaybeInitialized)
-          cleanup(SourceCleanupFlowActionKind::DischargeCurrentIfPresent,
-                  SourceCleanupFlowEdgeKind::Return, binding.core.binding,
-                  node.span);
+        cleanupOwnedCurrent(SourceCleanupFlowActionKind::DischargeCurrent,
+                            SourceCleanupFlowEdgeKind::Return, binding,
+                            node.span);
       }
       operand.abrupt.push_back(
           SourceAbruptFlow{SourceAbruptFlowKind::Return, std::nullopt,

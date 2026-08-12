@@ -195,12 +195,41 @@ struct SourceControlFlowDiagnostic {
 
 enum class SourceCleanupFlowActionKind : std::uint8_t {
   RetireCurrent,
-  RetireCurrentIfPresent,
   TransferCurrent,
   DischargeCurrent,
-  DischargeCurrentIfPresent,
   StageCurrentResult,
 };
+
+enum class SourceCleanupGuardKind : std::uint8_t {
+  Always,
+  CurrentValuePresent,
+  OwnedCleanupResponsibilityPresent,
+  CurrentValueAndOwnedCleanupResponsibilityPresent,
+};
+
+struct SourceCleanupRuntimeFacts {
+  bool currentValuePresent;
+  bool ownedCleanupResponsibilityPresent;
+};
+
+[[nodiscard]] constexpr bool
+sourceCleanupGuardSatisfied(SourceCleanupGuardKind guard,
+                            SourceCleanupRuntimeFacts facts) {
+  switch (guard) {
+  case SourceCleanupGuardKind::Always:
+    return true;
+  case SourceCleanupGuardKind::CurrentValuePresent:
+    return facts.currentValuePresent;
+  case SourceCleanupGuardKind::OwnedCleanupResponsibilityPresent:
+    return facts.ownedCleanupResponsibilityPresent;
+  case SourceCleanupGuardKind::CurrentValueAndOwnedCleanupResponsibilityPresent:
+    return facts.currentValuePresent && facts.ownedCleanupResponsibilityPresent;
+  }
+  return false;
+}
+
+[[nodiscard]] std::optional<SourceCleanupGuardKind>
+classifySourceOwnedCurrentCleanupGuard(const SourceBindingFlowFact &binding);
 
 enum class SourceCleanupFlowEdgeKind : std::uint8_t {
   Normal,
@@ -212,10 +241,12 @@ enum class SourceCleanupFlowEdgeKind : std::uint8_t {
 };
 
 // A cleanup action names the runtime carrier by BindingId. It never names
-// Choice/Unknown and never allocates a ValueInstanceId. The lowering guard is
-// simply "the binding has a current value on this edge".
+// Choice/Unknown and never allocates a ValueInstanceId. Value presence and
+// owned cleanup responsibility are independent runtime facts: an initialized
+// borrowed parameter has a current value but no callee cleanup responsibility.
 struct SourceCleanupFlowAction {
   SourceCleanupFlowActionKind action;
+  SourceCleanupGuardKind guard;
   SourceCleanupFlowEdgeKind edge;
   semantics::BindingId binding;
   std::optional<semantics::BindingId> destination;

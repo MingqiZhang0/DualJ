@@ -1388,7 +1388,8 @@ end
   for (const auto &action : overwriteFlow->cleanup)
     conditionalRetirement =
         conditionalRetirement ||
-        action.action == SourceCleanupFlowActionKind::RetireCurrentIfPresent;
+        (action.action == SourceCleanupFlowActionKind::RetireCurrent &&
+         action.guard == SourceCleanupGuardKind::CurrentValuePresent);
   bool parameterMaybeOwned = false;
   if (parameterFlow->normal.reachable())
     for (const auto &fact : parameterFlow->normal.environment->bindings)

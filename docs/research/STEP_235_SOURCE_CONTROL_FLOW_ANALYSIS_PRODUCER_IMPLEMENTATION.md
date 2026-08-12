@@ -196,20 +196,32 @@ join/result value exists. Every standalone flow result reports
 ## Cleanup bridge
 
 The chosen v0 is predecessor/edge-oriented symbolic cleanup actions, not a
-Boolean predicate domain:
+Boolean predicate domain. Action and guard are independent fields:
 
-- `RetireCurrent` / `RetireCurrentIfPresent` for overwrite;
+- `RetireCurrent` for overwrite;
 - `TransferCurrent` for Move;
-- `DischargeCurrent` / `DischargeCurrentIfPresent` at scope/edge exit;
+- `DischargeCurrent` at scope/edge exit;
 - `StageCurrentResult` before return/normal-tail cleanup.
+
+`SourceCleanupGuardKind` has an exact lowering truth table:
+
+| Abstract binding fact | Guard |
+|---|---|
+| Initialized + Owned | `Always` |
+| MaybeInitialized + Owned | `CurrentValuePresent` |
+| Initialized + MaybeOwned | `OwnedCleanupResponsibilityPresent` |
+| MaybeInitialized + MaybeOwned | `CurrentValueAndOwnedCleanupResponsibilityPresent` |
+| Uninitialized or Borrowed | no owned-cleanup action |
 
 Each action names a BindingId and edge kind, optionally a destination or loop
 target. The runtime/lowering resolves the binding's actual current
-ValueInstance on that edge. MaybeInitialized and MaybeOwned therefore get a
-presence guard without SMT or unconditional guessing. A moved source is U and
-gets no discharge; a Live/Moved join gets conditional discharge; branch-local
-values discharge before projection. This closes conditional overwrite and
-scope-exit Maybe-owned routing without moving cleanup authority into flow.
+ValueInstance and its owned-cleanup responsibility on that edge as distinct
+facts. An initialized borrowed parameter therefore cannot be cleaned merely
+because a value is present. A moved source is U and gets no discharge; a
+Live/Moved join uses the value-presence guard; a Borrowed/Owned join uses the
+responsibility guard; branch-local values discharge before projection. This
+closes conditional overwrite and scope-exit Maybe-owned routing without moving
+cleanup authority into flow.
 
 ## Result bridge
 
@@ -228,14 +240,15 @@ The dedicated `check-dualj-source-control-flow` target is also executed by
 
 ```text
 SOURCE_CONTROL_FLOW_ANALYSIS_TESTS_PASS
-  assertions=1827
+  assertions=1856
   fixtures=5
   generated_branch_cases=256
   generated_loop_cases=160
   fixed_point_certificates=165
   join_law_certificates=729
   quantity_cases=46
-  cleanup_cases=12
+  cleanup_cases=19
+  cleanup_guard_certificates=22
   post_join_operation_cases=6
   large_constructs=400
   large_source_bytes=18036
@@ -256,6 +269,12 @@ The source-result integration suite reports 307 assertions and directly
 checks both-arm initialization, one-arm rejection, post-join Move, post-join
 return, conditional overwrite, zero-iteration rejection, parameter ownership,
 CurrentBinding carriers, and absence of `AssignmentControlFlowUnsupported`.
+The cleanup suite additionally certifies conditional parameter rebind paths:
+Borrowed path zero cleanup and Owned path exactly one cleanup. MaybeOwned
+overwrite, normal tail, explicit return, nested branch exit, and loop exit are
+checked against the ownership-responsibility guard. Local MaybeInitialized
+overwrite remains guarded only by current-value presence. Joined owned result
+staging remains unconditional and suppresses post-stage discharge.
 
 ## AssignmentControlFlowUnsupported audit
 
@@ -271,8 +290,8 @@ other future operations use their precise existing or new typed categories.
 |---:|---|---|
 | fake ValueInstance at join | PASS | zero analyzer allocations; registry-count certificate |
 | double Move | PASS | definite-I requirement and moved cause |
-| double cleanup | PASS | one edge/current-binding action |
-| lost cleanup | PASS | conditional discharge/retirement actions |
+| double cleanup | PASS | one edge/current-binding action with explicit guard |
+| lost cleanup | PASS | separate value-presence/responsibility guards |
 | stale branch-local value | PASS | projection by incoming BindingId domain |
 | condition effect ignored | PASS | consuming/diverging/unavailable condition tests |
 | iterable effect ignored | PASS | consuming/unavailable iterable tests |
@@ -325,7 +344,7 @@ production translation units.
 
 | Target | Result |
 |---|---|
-| `check-dualj-source-control-flow` | PASS, 1827 assertions |
+| `check-dualj-source-control-flow` | PASS, 1856 assertions, 22 cleanup-guard certificates |
 | `check-dualj-quantity-symbols` | PASS, 4068 assertions |
 | `check-dualj-lexical-resolution` | PASS, 1114 assertions |
 | `check-dualj-source-results` | PASS, 12 syntax cases, 307 result assertions, plus the control-flow suite |

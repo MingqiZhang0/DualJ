@@ -23,6 +23,7 @@ std::size_t fixedPointCertificates = 0;
 std::size_t joinLawCertificates = 0;
 std::size_t quantityCases = 0;
 std::size_t cleanupCases = 0;
+std::size_t cleanupGuardCertificates = 0;
 std::size_t postJoinCases = 0;
 constexpr std::size_t fixtureCases = 5;
 
@@ -145,6 +146,70 @@ binding(const SourceFlowEnvironment &environment,
     if (diagnostic.kind == kind)
       return true;
   return false;
+}
+
+[[nodiscard]] bool cleanupGuardLawsHold() {
+  constexpr SourceCleanupRuntimeFacts paths[] = {
+      {false, false}, {false, true}, {true, false}, {true, true}};
+  constexpr SourceCleanupGuardKind guards[] = {
+      SourceCleanupGuardKind::Always,
+      SourceCleanupGuardKind::CurrentValuePresent,
+      SourceCleanupGuardKind::OwnedCleanupResponsibilityPresent,
+      SourceCleanupGuardKind::CurrentValueAndOwnedCleanupResponsibilityPresent};
+  for (const auto guard : guards) {
+    for (const auto path : paths) {
+      const bool expected =
+          guard == SourceCleanupGuardKind::Always ||
+          (guard == SourceCleanupGuardKind::CurrentValuePresent &&
+           path.currentValuePresent) ||
+          (guard == SourceCleanupGuardKind::OwnedCleanupResponsibilityPresent &&
+           path.ownedCleanupResponsibilityPresent) ||
+          (guard == SourceCleanupGuardKind::
+                        CurrentValueAndOwnedCleanupResponsibilityPresent &&
+           path.currentValuePresent && path.ownedCleanupResponsibilityPresent);
+      ++cleanupGuardCertificates;
+      if (!expect(sourceCleanupGuardSatisfied(guard, path) == expected))
+        return false;
+    }
+  }
+  const SourceSpan span{{0, 1, 1}, {1, 1, 2}};
+  const auto fact = [&](InitState init, SourceOwnershipFlowState ownership) {
+    return SourceBindingFlowFact{
+        DataflowBindingFact{BindingId{1}, MvmTypeKind::VectorFloat64, init,
+                            init == InitState::Uninitialized
+                                ? IdentityState::none()
+                                : IdentityState::unknown()},
+        init == InitState::Initialized
+            ? SourceAbsentCauseSummary{}
+            : SourceAbsentCauseSummary{static_cast<std::uint8_t>(
+                                           SourceAbsentCause::NeverInitialized),
+                                       span, std::nullopt},
+        span, ownership};
+  };
+  const struct {
+    SourceBindingFlowFact binding;
+    std::optional<SourceCleanupGuardKind> expected;
+  } classifications[] = {
+      {fact(InitState::Initialized, SourceOwnershipFlowState::Owned),
+       SourceCleanupGuardKind::Always},
+      {fact(InitState::MaybeInitialized, SourceOwnershipFlowState::Owned),
+       SourceCleanupGuardKind::CurrentValuePresent},
+      {fact(InitState::Initialized, SourceOwnershipFlowState::MaybeOwned),
+       SourceCleanupGuardKind::OwnedCleanupResponsibilityPresent},
+      {fact(InitState::MaybeInitialized, SourceOwnershipFlowState::MaybeOwned),
+       SourceCleanupGuardKind::
+           CurrentValueAndOwnedCleanupResponsibilityPresent},
+      {fact(InitState::Initialized, SourceOwnershipFlowState::Borrowed),
+       std::nullopt},
+      {fact(InitState::Uninitialized, SourceOwnershipFlowState::Owned),
+       std::nullopt}};
+  for (const auto &classification : classifications) {
+    ++cleanupGuardCertificates;
+    if (!expect(classifySourceOwnedCurrentCleanupGuard(
+                    classification.binding) == classification.expected))
+      return false;
+  }
+  return true;
 }
 
 [[nodiscard]] bool branchCasesHold() {
@@ -416,6 +481,38 @@ function parameter_return(x: VectorFloat64, flag: Bool)
   end
   return x
 end
+function parameter_tail(x: VectorFloat64, flag: Bool)
+  if flag
+    x = make_vector()
+  end
+  x
+end
+function parameter_overwrite(x: VectorFloat64, flag: Bool)
+  if flag
+    x = make_vector()
+  end
+  x = make_vector()
+  ()
+end
+function parameter_branch_exit(x: VectorFloat64, outer: Bool, flag: Bool)
+  if outer
+    if flag
+      x = make_vector()
+    end
+    read_vector(x)
+  else
+    ()
+  end
+  ()
+end
+function parameter_loop_exit(x: VectorFloat64, cond: Bool)
+  while cond
+    x = make_vector()
+    break
+  end
+  read_vector(x)
+  ()
+end
 function borrowed_parameter_cleanup(x: VectorFloat64)
   read_vector(x)
   ()
@@ -434,6 +531,10 @@ end
   const auto *scalarCopy = function(analysis, "scalar_copy");
   const auto *parameterRebind = function(analysis, "parameter_rebind");
   const auto *parameterReturn = function(analysis, "parameter_return");
+  const auto *parameterTail = function(analysis, "parameter_tail");
+  const auto *parameterOverwrite = function(analysis, "parameter_overwrite");
+  const auto *parameterBranchExit = function(analysis, "parameter_branch_exit");
+  const auto *parameterLoopExit = function(analysis, "parameter_loop_exit");
   const auto *borrowedParameterCleanup =
       function(analysis, "borrowed_parameter_cleanup");
   if (!expect(moved != nullptr && overwrite != nullptr &&
@@ -442,7 +543,9 @@ end
               branchLocal != nullptr && loopOwned != nullptr &&
               bothArmOwned != nullptr && loopReinitialize != nullptr &&
               scalarCopy != nullptr && parameterRebind != nullptr &&
-              parameterReturn != nullptr &&
+              parameterReturn != nullptr && parameterTail != nullptr &&
+              parameterOverwrite != nullptr && parameterBranchExit != nullptr &&
+              parameterLoopExit != nullptr &&
               borrowedParameterCleanup != nullptr) ||
       !expect(moved->valueInstanceAllocations == 0 &&
               overwrite->valueInstanceAllocations == 0 &&
@@ -455,44 +558,55 @@ end
               x->absentCauses.contains(SourceAbsentCause::MovedFrom)) ||
       !expect(y->core.init == InitState::Initialized))
     return false;
-  bool conditionalRetire = false;
-  for (const auto &action : overwrite->cleanup)
-    conditionalRetire =
-        conditionalRetire ||
-        action.action == SourceCleanupFlowActionKind::RetireCurrentIfPresent;
-  bool stageCurrent = false;
-  for (const auto &action : returned->cleanup)
-    stageCurrent =
-        stageCurrent ||
-        action.action == SourceCleanupFlowActionKind::StageCurrentResult;
   const auto hasAction = [](const SourceControlFlowFunctionResult &function,
-                            SourceCleanupFlowActionKind kind) {
+                            SourceCleanupFlowActionKind kind,
+                            SourceCleanupGuardKind guard) {
     for (const auto &action : function.cleanup)
-      if (action.action == kind)
+      if (action.action == kind && action.guard == guard)
         return true;
     return false;
   };
-  cleanupCases += 11;
+  const auto enabledActions =
+      [](const SourceControlFlowFunctionResult &function,
+         SourceCleanupRuntimeFacts path) {
+        std::size_t count = 0;
+        for (const auto &action : function.cleanup)
+          if (sourceCleanupGuardSatisfied(action.guard, path))
+            ++count;
+        return count;
+      };
+  const SourceCleanupRuntimeFacts borrowedPath{true, false};
+  const SourceCleanupRuntimeFacts ownedPath{true, true};
+  cleanupCases += 18;
   postJoinCases += 6;
-  return expect(conditionalRetire) && expect(stageCurrent) &&
+  return expect(hasAction(*overwrite,
+                          SourceCleanupFlowActionKind::RetireCurrent,
+                          SourceCleanupGuardKind::CurrentValuePresent)) &&
+         expect(hasAction(*returned,
+                          SourceCleanupFlowActionKind::StageCurrentResult,
+                          SourceCleanupGuardKind::Always) &&
+                returned->cleanup.size() == 1) &&
          expect(returned->abrupt.size() == 1 &&
                 returned->abrupt.front().kind ==
                     SourceAbruptFlowKind::Return) &&
-         expect(hasAction(
-             *oneArmOwned,
-             SourceCleanupFlowActionKind::DischargeCurrentIfPresent)) &&
-         expect(hasAction(
-             *oneArmMove,
-             SourceCleanupFlowActionKind::DischargeCurrentIfPresent)) &&
+         expect(hasAction(*oneArmOwned,
+                          SourceCleanupFlowActionKind::DischargeCurrent,
+                          SourceCleanupGuardKind::CurrentValuePresent)) &&
+         expect(hasAction(*oneArmMove,
+                          SourceCleanupFlowActionKind::DischargeCurrent,
+                          SourceCleanupGuardKind::CurrentValuePresent)) &&
          expect(hasAction(*branchLocal,
-                          SourceCleanupFlowActionKind::DischargeCurrent)) &&
-         expect(hasAction(
-             *loopOwned,
-             SourceCleanupFlowActionKind::DischargeCurrentIfPresent)) &&
+                          SourceCleanupFlowActionKind::DischargeCurrent,
+                          SourceCleanupGuardKind::Always)) &&
+         expect(hasAction(*loopOwned,
+                          SourceCleanupFlowActionKind::DischargeCurrent,
+                          SourceCleanupGuardKind::CurrentValuePresent)) &&
          expect(hasAction(*bothArmOwned,
-                          SourceCleanupFlowActionKind::DischargeCurrent)) &&
+                          SourceCleanupFlowActionKind::DischargeCurrent,
+                          SourceCleanupGuardKind::Always)) &&
          expect(hasAction(*loopReinitialize,
-                          SourceCleanupFlowActionKind::DischargeCurrent)) &&
+                          SourceCleanupFlowActionKind::DischargeCurrent,
+                          SourceCleanupGuardKind::Always)) &&
          expect(!hasDiagnostic(
              *scalarCopy,
              SourceControlFlowDiagnosticKind::PossiblyUninitializedUse)) &&
@@ -506,6 +620,56 @@ end
          expect(hasDiagnostic(
              *parameterReturn,
              SourceControlFlowDiagnosticKind::AssignmentTransferUnavailable)) &&
+         expect(hasDiagnostic(*parameterTail,
+                              SourceControlFlowDiagnosticKind::
+                                  AssignmentTransferUnavailable) &&
+                !hasAction(*parameterTail,
+                           SourceCleanupFlowActionKind::StageCurrentResult,
+                           SourceCleanupGuardKind::Always)) &&
+         expect(
+             hasAction(
+                 *parameterRebind,
+                 SourceCleanupFlowActionKind::DischargeCurrent,
+                 SourceCleanupGuardKind::OwnedCleanupResponsibilityPresent) &&
+             enabledActions(*parameterRebind, borrowedPath) == 0 &&
+             enabledActions(*parameterRebind, ownedPath) == 1) &&
+         expect(
+             hasAction(
+                 *parameterReturn,
+                 SourceCleanupFlowActionKind::DischargeCurrent,
+                 SourceCleanupGuardKind::OwnedCleanupResponsibilityPresent) &&
+             enabledActions(*parameterReturn, borrowedPath) == 0 &&
+             enabledActions(*parameterReturn, ownedPath) == 1) &&
+         expect(
+             hasAction(
+                 *parameterTail, SourceCleanupFlowActionKind::DischargeCurrent,
+                 SourceCleanupGuardKind::OwnedCleanupResponsibilityPresent) &&
+             enabledActions(*parameterTail, borrowedPath) == 0 &&
+             enabledActions(*parameterTail, ownedPath) == 1) &&
+         expect(
+             hasAction(
+                 *parameterOverwrite,
+                 SourceCleanupFlowActionKind::RetireCurrent,
+                 SourceCleanupGuardKind::OwnedCleanupResponsibilityPresent) &&
+             hasAction(*parameterOverwrite,
+                       SourceCleanupFlowActionKind::DischargeCurrent,
+                       SourceCleanupGuardKind::Always) &&
+             enabledActions(*parameterOverwrite, borrowedPath) == 1 &&
+             enabledActions(*parameterOverwrite, ownedPath) == 2) &&
+         expect(
+             hasAction(
+                 *parameterBranchExit,
+                 SourceCleanupFlowActionKind::DischargeCurrent,
+                 SourceCleanupGuardKind::OwnedCleanupResponsibilityPresent) &&
+             enabledActions(*parameterBranchExit, borrowedPath) == 0 &&
+             enabledActions(*parameterBranchExit, ownedPath) == 1) &&
+         expect(
+             hasAction(
+                 *parameterLoopExit,
+                 SourceCleanupFlowActionKind::DischargeCurrent,
+                 SourceCleanupGuardKind::OwnedCleanupResponsibilityPresent) &&
+             enabledActions(*parameterLoopExit, borrowedPath) == 0 &&
+             enabledActions(*parameterLoopExit, ownedPath) == 1) &&
          expect(borrowedParameterCleanup->cleanup.empty());
 }
 
@@ -579,7 +743,8 @@ end
     hasBackedgeDischarge =
         hasBackedgeDischarge ||
         (action.edge == SourceCleanupFlowEdgeKind::LoopBackedge &&
-         action.action == SourceCleanupFlowActionKind::DischargeCurrent);
+         action.action == SourceCleanupFlowActionKind::DischargeCurrent &&
+         action.guard == SourceCleanupGuardKind::Always);
   ++cleanupCases;
   return expect(targets->loops[0].target != targets->loops[1].target) &&
          expect(hasBackedgeDischarge);
@@ -772,10 +937,11 @@ int main() {
   double largeMs = 0.0;
   std::size_t largeSourceBytes = 0;
   std::size_t largeMaximumLoopIterations = 0;
-  if (!sourceEnvironmentLawsHold() || !fixtureCasesHold() ||
-      !branchCasesHold() || !postJoinAndCleanupCasesHold() ||
-      !loopCasesHold() || !conditionAndIterableCasesHold() ||
-      !quantityCasesHold() || !generatedCasesHold() ||
+  if (!sourceEnvironmentLawsHold() || !cleanupGuardLawsHold() ||
+      !fixtureCasesHold() || !branchCasesHold() ||
+      !postJoinAndCleanupCasesHold() || !loopCasesHold() ||
+      !conditionAndIterableCasesHold() || !quantityCasesHold() ||
+      !generatedCasesHold() ||
       !largeStressHolds(largeMs, largeSourceBytes, largeMaximumLoopIterations))
     return 1;
   std::cout << "SOURCE_CONTROL_FLOW_ANALYSIS_TESTS_PASS assertions="
@@ -786,6 +952,7 @@ int main() {
             << " join_law_certificates=" << joinLawCertificates
             << " quantity_cases=" << quantityCases
             << " cleanup_cases=" << cleanupCases
+            << " cleanup_guard_certificates=" << cleanupGuardCertificates
             << " post_join_operation_cases=" << postJoinCases
             << " large_constructs=400 large_source_bytes=" << largeSourceBytes
             << " large_max_fixed_point_iterations="
