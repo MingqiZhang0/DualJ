@@ -124,6 +124,31 @@ add_custom_target(check-dualj-source-syntax
   USES_TERMINAL
 )
 
+add_executable(DualJLexicalResolutionTests EXCLUDE_FROM_ALL
+  DualJ/Source/SourceLexicalResolutionTest.cpp
+)
+
+target_link_libraries(DualJLexicalResolutionTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJLexicalResolutionTests
+  PRIVATE
+    cxx_std_20
+)
+
+target_compile_definitions(DualJLexicalResolutionTests
+  PRIVATE
+    DUALJ_SOURCE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/DualJ/Source/Fixtures"
+)
+
+add_custom_target(check-dualj-lexical-resolution
+  COMMAND $<TARGET_FILE:DualJLexicalResolutionTests>
+  DEPENDS DualJLexicalResolutionTests
+  USES_TERMINAL
+)
+
 add_executable(DualJSourceResultTests EXCLUDE_FROM_ALL
   DualJ/Source/SourceResultProducerTest.cpp
 )
@@ -145,9 +170,11 @@ target_compile_definitions(DualJSourceResultTests
 
 add_custom_target(check-dualj-source-results
   COMMAND $<TARGET_FILE:DualJSourceSyntaxTests>
+  COMMAND $<TARGET_FILE:DualJLexicalResolutionTests>
   COMMAND $<TARGET_FILE:DualJSourceResultTests>
   DEPENDS
     DualJSourceSyntaxTests
+    DualJLexicalResolutionTests
     DualJSourceResultTests
   USES_TERMINAL
 )

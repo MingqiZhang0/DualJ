@@ -1,5 +1,6 @@
 add_library(DualJSourceFrontend STATIC
   SourceSyntax.cpp
+  SourceLexicalResolution.cpp
   SourceResultProducer.cpp
 )
 

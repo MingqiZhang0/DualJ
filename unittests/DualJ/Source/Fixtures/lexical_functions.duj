@@ -1,0 +1,44 @@
+function direct_recursion()
+  direct_recursion()
+end
+
+function no_prehoist()
+  later()
+  function later()
+    ()
+  end
+end
+
+function capture_read()
+  x = 1
+  function inner_read()
+    x
+  end
+end
+
+function capture_assignment()
+  x = 1
+  function inner_assignment()
+    x = 2
+  end
+end
+
+function function_collision()
+  x = 1
+  function x()
+    ()
+  end
+end
+
+function invalid_symbol_assignment()
+  function helper()
+    ()
+  end
+  helper = 1
+end
+
+function outer_parameter(x: Int64)
+  function inner_parameter(x: Float64)
+    x
+  end
+end

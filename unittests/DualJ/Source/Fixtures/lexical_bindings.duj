@@ -1,0 +1,47 @@
+function first_binding()
+  x = 1
+  x
+end
+
+function reassignment()
+  x = 1
+  x = 2
+  x
+end
+
+function branch_bindings(flag: Bool)
+  if flag
+    x = 1
+  else
+    x = 2
+  end
+  x
+end
+
+function explicit_shadow(flag: Bool)
+  x = 1
+  if flag
+    x: Float64 = 2.0
+    x
+  else
+    x = 2
+  end
+  x
+end
+
+function loop_shadow(xs: Int64)
+  x = xs
+  for x in x
+    y = x
+    x = y
+  end
+  x
+  y
+end
+
+function discard_scope()
+  discard
+    x = 1
+  end
+  x
+end

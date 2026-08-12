@@ -1,5 +1,3 @@
-#include "DualJ/Source/SourceResultProducer.h"
-
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -7,6 +5,8 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#include "DualJ/Source/SourceResultProducer.h"
 
 using namespace dualj::semantics;
 using namespace dualj::source;
@@ -23,6 +23,7 @@ constexpr std::size_t iterationAuthorityCaseCount = 4;
 constexpr std::size_t loopLexicalScopeCaseCount = 11;
 constexpr std::size_t assignmentTransferCaseCount = 7;
 constexpr std::size_t typeResolutionCaseCount = 6;
+constexpr std::size_t lexicalIntegrationCaseCount = 12;
 
 [[nodiscard]] bool expect(bool condition) {
   ++assertionCount;
@@ -39,7 +40,8 @@ public:
     case MvmTypeKind::Int64: return SourceDiscardabilityDecision::Allowed;
     case MvmTypeKind::Float64: return SourceDiscardabilityDecision::Allowed;
     case MvmTypeKind::Bool: return SourceDiscardabilityDecision::Forbidden;
-    case MvmTypeKind::VectorFloat64: return SourceDiscardabilityDecision::Unknown;
+    case MvmTypeKind::VectorFloat64:
+      return SourceDiscardabilityDecision::Unknown;
     }
     return SourceDiscardabilityDecision::Unknown;
   }
@@ -78,36 +80,51 @@ private:
 const auto intType = FunctionResultValueType::mvm(MvmTypeKind::Int64);
 const auto floatType = FunctionResultValueType::mvm(MvmTypeKind::Float64);
 const auto boolType = FunctionResultValueType::mvm(MvmTypeKind::Bool);
-const auto vectorType = FunctionResultValueType::mvm(MvmTypeKind::VectorFloat64);
+const auto vectorType =
+    FunctionResultValueType::mvm(MvmTypeKind::VectorFloat64);
 
 const TestDiscardability discardability;
 const TestIterationAuthority iteration;
 const std::vector<SourceKnownCallable> callables{
-    {"touch", {intType},
+    {"touch",
+     {intType},
      SourceExternalResultSemantic::normal(
-         intType, FunctionResultOwnership::Owned,
-         SourceExternalRelationKind::SemanticallyIndependent, std::nullopt,
+         intType,
+         FunctionResultOwnership::Owned,
+         SourceExternalRelationKind::SemanticallyIndependent,
+         std::nullopt,
          SourceExternalOwnedTransferKind::Copy)},
-    {"make_vector", {},
+    {"make_vector",
+     {},
      SourceExternalResultSemantic::normal(
-         vectorType, FunctionResultOwnership::Owned,
-         SourceExternalRelationKind::SemanticallyIndependent, std::nullopt,
+         vectorType,
+         FunctionResultOwnership::Owned,
+         SourceExternalRelationKind::SemanticallyIndependent,
+         std::nullopt,
          SourceExternalOwnedTransferKind::Move)},
-    {"local_view", {},
+    {"local_view",
+     {},
      SourceExternalResultSemantic::normal(
-         vectorType, FunctionResultOwnership::Borrowed,
+         vectorType,
+         FunctionResultOwnership::Borrowed,
          SourceExternalRelationKind::BorrowedLocal)},
-    {"unknown_view", {},
+    {"unknown_view",
+     {},
      SourceExternalResultSemantic::normal(
-         vectorType, FunctionResultOwnership::Borrowed,
+         vectorType,
+         FunctionResultOwnership::Borrowed,
          SourceExternalRelationKind::BorrowedUnknown)},
-    {"view", {vectorType},
+    {"view",
+     {vectorType},
      SourceExternalResultSemantic::normal(
-         vectorType, FunctionResultOwnership::Borrowed,
-         SourceExternalRelationKind::ViewOfArgument, 0)},
+         vectorType,
+         FunctionResultOwnership::Borrowed,
+         SourceExternalRelationKind::ViewOfArgument,
+         0)},
     {"panic", {}, SourceExternalResultSemantic::diverges()},
 };
-const SourceSemanticAuthorities authorities{callables, discardability, iteration};
+const SourceSemanticAuthorities authorities{callables, discardability,
+                                            iteration};
 
 [[nodiscard]] std::string fixture(std::string_view name) {
   std::ifstream input(std::string{DUALJ_SOURCE_FIXTURE_DIR} + "/" +
@@ -118,7 +135,8 @@ const SourceSemanticAuthorities authorities{callables, discardability, iteration
 }
 
 [[nodiscard]] const SourceFunctionResultAnalysis*
-findFunction(const SourceProgramResultAnalysis& analysis, std::string_view name) {
+findFunction(const SourceProgramResultAnalysis& analysis,
+             std::string_view name) {
   for (const auto& function : analysis.functions)
     if (function.name == name) return &function;
   return nullptr;
@@ -155,8 +173,9 @@ findDiagnostic(const SourceFunctionResultAnalysis& function,
   return nullptr;
 }
 
-[[nodiscard]] bool hasProgramDiagnostic(const SourceProgramResultAnalysis& program,
-                                        SourceDiagnosticKind kind) {
+[[nodiscard]] bool
+hasProgramDiagnostic(const SourceProgramResultAnalysis& program,
+                     SourceDiagnosticKind kind) {
   for (const auto& diagnostic : program.programDiagnostics)
     if (diagnostic.kind == kind) return true;
   return false;
@@ -171,23 +190,30 @@ findDiagnostic(const SourceFunctionResultAnalysis& function,
 }
 
 [[nodiscard]] bool fixtureTestsHold() {
-  const auto tail = analyzeDualJSourceResults(fixture("tail_scalar.duj"), authorities);
+  const auto tail =
+      analyzeDualJSourceResults(fixture("tail_scalar.duj"), authorities);
   const auto explicitResult =
       analyzeDualJSourceResults(fixture("explicit_scalar.duj"), authorities);
   const auto discarded =
       analyzeDualJSourceResults(fixture("discard_tail.duj"), authorities);
-  const auto branch = analyzeDualJSourceResults(fixture("branch.duj"), authorities);
+  const auto branch =
+      analyzeDualJSourceResults(fixture("branch.duj"), authorities);
   const auto missing =
       analyzeDualJSourceResults(fixture("bad_missing_else.duj"), authorities);
-  const auto mixed = analyzeDualJSourceResults(fixture("bad_mixed.duj"), authorities);
-  const auto loop = analyzeDualJSourceResults(fixture("loop_unit.duj"), authorities);
-  const auto nested = analyzeDualJSourceResults(fixture("nested_frames.duj"), authorities);
-  const auto ownership = analyzeDualJSourceResults(fixture("ownership.duj"), authorities);
+  const auto mixed =
+      analyzeDualJSourceResults(fixture("bad_mixed.duj"), authorities);
+  const auto loop =
+      analyzeDualJSourceResults(fixture("loop_unit.duj"), authorities);
+  const auto nested =
+      analyzeDualJSourceResults(fixture("nested_frames.duj"), authorities);
+  const auto ownership =
+      analyzeDualJSourceResults(fixture("ownership.duj"), authorities);
   const auto mismatch =
       analyzeDualJSourceResults(fixture("exact_mismatch.duj"), authorities);
 
   const auto* tailFunction = findFunction(tail, "tail_scalar");
-  const auto* explicitFunction = findFunction(explicitResult, "explicit_scalar");
+  const auto* explicitFunction =
+      findFunction(explicitResult, "explicit_scalar");
   const auto* discardFunction = findFunction(discarded, "discard_tail");
   const auto* branchFunction = findFunction(branch, "branch");
   const auto* missingFunction = findFunction(missing, "bad_missing_else");
@@ -200,24 +226,28 @@ findDiagnostic(const SourceFunctionResultAnalysis& function,
   const auto* mismatchFunction = findFunction(mismatch, "exact_mismatch");
 
   return expect(tailFunction && explicitFunction && discardFunction &&
-                branchFunction && missingFunction && mixedFunction && loopFunction &&
-                outerFunction && innerFunction && borrowedFunction &&
-                localViewFunction && mismatchFunction) &&
+                branchFunction && missingFunction && mixedFunction &&
+                loopFunction && outerFunction && innerFunction &&
+                borrowedFunction && localViewFunction && mismatchFunction) &&
          expect(uniformType(*tailFunction, intType)) &&
-         expect(tailFunction->observations[0].origin == SourceResultOrigin::NormalTail) &&
+         expect(tailFunction->observations[0].origin ==
+                SourceResultOrigin::NormalTail) &&
          expect(uniformType(*explicitFunction, intType)) &&
          expect(explicitFunction->observations[0].origin ==
                 SourceResultOrigin::ExplicitReturn) &&
          expect(tailFunction->evidence->completion.resultType ==
                 explicitFunction->evidence->completion.resultType) &&
-         expect(uniformType(*discardFunction, FunctionResultValueType::unit())) &&
+         expect(
+             uniformType(*discardFunction, FunctionResultValueType::unit())) &&
          expect(discardFunction->discipline.usesExplicitDiscard) &&
          expect(uniformType(*branchFunction, intType)) &&
          expect(branchFunction->observations.size() == 2) &&
-         expect(hasDiagnostic(*missingFunction,
-                              SourceDiagnosticKind::MissingValueInDemandedIfBranch)) &&
-         expect(hasDiagnostic(*mixedFunction,
-                              SourceDiagnosticKind::MixedExplicitReturnDiscard)) &&
+         expect(hasDiagnostic(
+             *missingFunction,
+             SourceDiagnosticKind::MissingValueInDemandedIfBranch)) &&
+         expect(
+             hasDiagnostic(*mixedFunction,
+                           SourceDiagnosticKind::MixedExplicitReturnDiscard)) &&
          expect(mixedFunction->observations.size() == 1) &&
          expect(uniformType(*loopFunction, FunctionResultValueType::unit())) &&
          expect(outerFunction->discipline.usesExplicitDiscard &&
@@ -228,10 +258,12 @@ findDiagnostic(const SourceFunctionResultAnalysis& function,
                 FunctionResultOwnership::Borrowed) &&
          expect(borrowedFunction->evidence->lifetime.evidence ==
                 FunctionResultLifetimeEvidenceKind::Uniform) &&
-         expect(hasDiagnostic(*localViewFunction,
-                              SourceDiagnosticKind::InvalidBorrowedResultEscape)) &&
-         expect(hasDiagnostic(*mismatchFunction,
-                              SourceDiagnosticKind::ExplicitResultTypeMismatch)) &&
+         expect(hasDiagnostic(
+             *localViewFunction,
+             SourceDiagnosticKind::InvalidBorrowedResultEscape)) &&
+         expect(
+             hasDiagnostic(*mismatchFunction,
+                           SourceDiagnosticKind::ExplicitResultTypeMismatch)) &&
          expect(findDiagnostic(*mismatchFunction,
                                SourceDiagnosticKind::ExplicitResultTypeMismatch)
                     ->span.begin.line == 2) &&
@@ -326,11 +358,13 @@ end
          expect(uniformType(*mutation, FunctionResultValueType::unit())) &&
          expect(uniformType(*assigned, intType)) &&
          expect(uniformType(*bare, FunctionResultValueType::unit())) &&
-         expect(bare->observations[0].origin == SourceResultOrigin::ExplicitReturn) &&
+         expect(bare->observations[0].origin ==
+                SourceResultOrigin::ExplicitReturn) &&
          expect(uniformType(*branch, intType)) &&
          expect(branch->observations.size() == 2) &&
          expect(uniformType(*localMove, vectorType)) &&
-         expect(localMove->evidence->ownership.witness == FunctionResultOwnership::Owned) &&
+         expect(localMove->evidence->ownership.witness ==
+                FunctionResultOwnership::Owned) &&
          expect(localMove->observations[0].step230.relation->kind ==
                 FunctionResultRelationKind::SameValueInstanceAs);
 }
@@ -372,12 +406,15 @@ end
       findFunction(conservativeAnalysis, "conservative_discard");
   return expect(uniformType(*block, FunctionResultValueType::unit())) &&
          expect(uniformType(*nonTail, intType)) &&
-         expect(hasDiagnostic(*forbidden, SourceDiagnosticKind::DiscardForbidden)) &&
+         expect(hasDiagnostic(*forbidden,
+                              SourceDiagnosticKind::DiscardForbidden)) &&
          expect(forbidden->coverage == FunctionExitCoverage::Incomplete) &&
-         expect(hasDiagnostic(*unknown, SourceDiagnosticKind::DiscardabilityUnknown)) &&
+         expect(hasDiagnostic(*unknown,
+                              SourceDiagnosticKind::DiscardabilityUnknown)) &&
          expect(unknown->coverage == FunctionExitCoverage::Incomplete) &&
          expect(divergent->evidence.has_value() &&
-                isFunctionCompletionAllDiverging(divergent->evidence->completion)) &&
+                isFunctionCompletionAllDiverging(
+                    divergent->evidence->completion)) &&
          expect(divergent->observations.size() == 1 &&
                 divergent->observations[0].origin ==
                     SourceResultOrigin::ProvenDivergence) &&
@@ -479,8 +516,9 @@ end
                 !outerReturn->discipline.usesExplicitDiscard) &&
          expect(innerDiscard->discipline.usesExplicitDiscard &&
                 !innerDiscard->discipline.usesExplicitReturn) &&
-         expect(hasDiagnostic(*returnInDiscard,
-                              SourceDiagnosticKind::MixedExplicitReturnDiscard)) &&
+         expect(
+             hasDiagnostic(*returnInDiscard,
+                           SourceDiagnosticKind::MixedExplicitReturnDiscard)) &&
          expect(returnInDiscard->observations.size() == 1 &&
                 returnInDiscard->observations[0].origin ==
                     SourceResultOrigin::ExplicitReturn) &&
@@ -489,21 +527,27 @@ end
          expect(divergenceThenDiscard->observations.size() == 1 &&
                 divergenceThenDiscard->observations[0].origin ==
                     SourceResultOrigin::ProvenDivergence) &&
-         expect(uniformType(*declarationTail, FunctionResultValueType::unit())) &&
+         expect(
+             uniformType(*declarationTail, FunctionResultValueType::unit())) &&
          expect(uniformType(*missingUnit, FunctionResultValueType::unit())) &&
-         expect(!hasDiagnostic(*missingUnit,
-                               SourceDiagnosticKind::MissingValueInDemandedIfBranch)) &&
-         expect(!hasDiagnostic(*missingAbrupt,
-                               SourceDiagnosticKind::MissingValueInDemandedIfBranch)) &&
-         expect(hasDiagnostic(*missingAbrupt, SourceDiagnosticKind::ResultTypeConflict)) &&
+         expect(!hasDiagnostic(
+             *missingUnit,
+             SourceDiagnosticKind::MissingValueInDemandedIfBranch)) &&
+         expect(!hasDiagnostic(
+             *missingAbrupt,
+             SourceDiagnosticKind::MissingValueInDemandedIfBranch)) &&
+         expect(hasDiagnostic(*missingAbrupt,
+                              SourceDiagnosticKind::ResultTypeConflict)) &&
          expect(uniformType(*nonTailMissing, intType)) &&
-         expect(!hasDiagnostic(*nonTailMissing,
-                               SourceDiagnosticKind::MissingValueInDemandedIfBranch)) &&
+         expect(!hasDiagnostic(
+             *nonTailMissing,
+             SourceDiagnosticKind::MissingValueInDemandedIfBranch)) &&
          expect(uniformType(*valueReturn, intType)) &&
          expect(valueReturn->observations.size() == 2) &&
          expect(uniformType(*valueDiverge, intType)) &&
          expect(valueDiverge->evidence->completion.observedDivergence) &&
-         expect(hasDiagnostic(*conflict, SourceDiagnosticKind::ResultTypeConflict));
+         expect(hasDiagnostic(*conflict,
+                              SourceDiagnosticKind::ResultTypeConflict));
 }
 
 [[nodiscard]] bool loopAndControlTestsHold() {
@@ -549,17 +593,21 @@ end
   const auto* badBreak = findFunction(analysis, "bad_break");
   const auto* badContinue = findFunction(analysis, "bad_continue");
   return expect(uniformType(*body, FunctionResultValueType::unit())) &&
-         expect(hasDiagnostic(*returned, SourceDiagnosticKind::ResultTypeConflict)) &&
+         expect(hasDiagnostic(*returned,
+                              SourceDiagnosticKind::ResultTypeConflict)) &&
          expect(returned->observations.size() == 2) &&
          expect(uniformType(*broken, FunctionResultValueType::unit())) &&
          expect(uniformType(*continued, FunctionResultValueType::unit())) &&
          expect(uniformType(*followed, intType)) &&
-         expect(hasDiagnostic(*badBreak, SourceDiagnosticKind::BreakOutsideLoop)) &&
-         expect(hasDiagnostic(*badContinue, SourceDiagnosticKind::ContinueOutsideLoop));
+         expect(hasDiagnostic(*badBreak,
+                              SourceDiagnosticKind::BreakOutsideLoop)) &&
+         expect(hasDiagnostic(*badContinue,
+                              SourceDiagnosticKind::ContinueOutsideLoop));
 }
 
 [[nodiscard]] bool ownershipAndCoverageTestsHold() {
-  constexpr std::string_view source = R"duj(function borrowed_view(A: VectorFloat64)
+  constexpr std::string_view source =
+      R"duj(function borrowed_view(A: VectorFloat64)
   view(A)
 end
 function unknown_borrow()
@@ -599,13 +647,15 @@ end
   const auto* orderB = findFunction(analysis, "order_b");
   const auto* sequenceA = findFunction(analysis, "sequence_a");
   const auto* sequenceB = findFunction(analysis, "sequence_b");
-  return expect(view->evidence->ownership.witness == FunctionResultOwnership::Borrowed) &&
+  return expect(view->evidence->ownership.witness ==
+                FunctionResultOwnership::Borrowed) &&
          expect(view->observations[0].step230.relation->kind ==
                 FunctionResultRelationKind::ViewOf) &&
-         expect(hasDiagnostic(*unknown,
-                              SourceDiagnosticKind::BorrowedResultLifetimeUnknown)) &&
+         expect(hasDiagnostic(
+             *unknown, SourceDiagnosticKind::BorrowedResultLifetimeUnknown)) &&
          expect(unknown->coverage == FunctionExitCoverage::Incomplete) &&
-         expect(scalar->evidence->ownership.witness == FunctionResultOwnership::Owned) &&
+         expect(scalar->evidence->ownership.witness ==
+                FunctionResultOwnership::Owned) &&
          expect(scalar->observations[0].step230.relation->kind ==
                 FunctionResultRelationKind::SemanticallyIndependent) &&
          expect(orderA->evidence == orderB->evidence) &&
@@ -614,7 +664,8 @@ end
 }
 
 [[nodiscard]] bool iterationAuthorityTestsHold() {
-  constexpr std::string_view knownSource = R"duj(function iteration_element_type()
+  constexpr std::string_view knownSource =
+      R"duj(function iteration_element_type()
   for element in 1
     return element
   end
@@ -634,8 +685,8 @@ end
     return false;
 
   const ConservativeSourceIterationAuthority conservativeIteration;
-  const SourceSemanticAuthorities unknownAuthorities{
-      callables, discardability, conservativeIteration};
+  const SourceSemanticAuthorities unknownAuthorities{callables, discardability,
+                                                     conservativeIteration};
   constexpr std::string_view unknownSource = R"duj(function unknown_iteration()
   for element in 1
     return element
@@ -646,7 +697,8 @@ end
   const auto unknown =
       analyzeDualJSourceResults(unknownSource, unknownAuthorities);
   const auto* unknownFunction = findFunction(unknown, "unknown_iteration");
-  constexpr std::string_view rejectedSource = R"duj(function rejected_iteration()
+  constexpr std::string_view rejectedSource =
+      R"duj(function rejected_iteration()
   for element in 1
     ()
   end
@@ -658,38 +710,41 @@ end
       SourceIterationResolution::invalid()};
   const SourceSemanticAuthorities unsupportedAuthorities{
       callables, discardability, unsupportedIteration};
-  const SourceSemanticAuthorities invalidAuthorities{
-      callables, discardability, invalidIteration};
+  const SourceSemanticAuthorities invalidAuthorities{callables, discardability,
+                                                     invalidIteration};
   const auto unsupported =
       analyzeDualJSourceResults(rejectedSource, unsupportedAuthorities);
   const auto invalid =
       analyzeDualJSourceResults(rejectedSource, invalidAuthorities);
   const auto* unsupportedFunction =
       findFunction(unsupported, "rejected_iteration");
-  const auto* invalidFunction =
-      findFunction(invalid, "rejected_iteration");
+  const auto* invalidFunction = findFunction(invalid, "rejected_iteration");
   return expect(hasDiagnostic(
-                    *unknownFunction,
-                    SourceDiagnosticKind::IterationSemanticsUnavailable)) &&
-         expect(unknownFunction->coverage == FunctionExitCoverage::Incomplete) &&
+             *unknownFunction,
+             SourceDiagnosticKind::IterationSemanticsUnavailable)) &&
+         expect(unknownFunction->coverage ==
+                FunctionExitCoverage::Incomplete) &&
          expect(findBinding(*unknownFunction, "element") == nullptr) &&
          expect(unknownFunction->discipline.usesExplicitReturn &&
                 unknownFunction->discipline.usesExplicitDiscard) &&
-         expect(hasDiagnostic(
-                    *unknownFunction,
-                    SourceDiagnosticKind::MixedExplicitReturnDiscard)) &&
+         expect(
+             hasDiagnostic(*unknownFunction,
+                           SourceDiagnosticKind::MixedExplicitReturnDiscard)) &&
          expect(findObservation(*unknownFunction,
-                                SourceResultOrigin::ExplicitReturn) == nullptr) &&
-         expect(uniformType(*unknownFunction, FunctionResultValueType::unit())) &&
+                                SourceResultOrigin::ExplicitReturn) ==
+                nullptr) &&
+         expect(
+             uniformType(*unknownFunction, FunctionResultValueType::unit())) &&
          expect(hasDiagnostic(
-                    *unsupportedFunction,
-                    SourceDiagnosticKind::IterationSemanticsUnsupported)) &&
+             *unsupportedFunction,
+             SourceDiagnosticKind::IterationSemanticsUnsupported)) &&
          expect(hasDiagnostic(*invalidFunction,
                               SourceDiagnosticKind::InvalidIterationSemantics));
 }
 
 [[nodiscard]] bool loopLexicalScopeTestsHold() {
-  constexpr std::string_view scalarSource = R"duj(function loop_local_not_final()
+  constexpr std::string_view scalarSource =
+      R"duj(function loop_local_not_final()
   for x in 1
     return x
   end
@@ -756,17 +811,15 @@ end
   const auto* collision = findFunction(scalar, "outer_collision");
   const auto* collisionControl =
       findFunction(scalar, "outer_collision_control");
-  const auto* ownedCollision =
-      findFunction(scalar, "outer_owned_collision");
-  const auto* nestedOuter =
-      findFunction(scalar, "nested_outer_survives");
-  const auto* nestedLeak =
-      findFunction(scalar, "nested_inner_does_not_leak");
+  const auto* ownedCollision = findFunction(scalar, "outer_owned_collision");
+  const auto* nestedOuter = findFunction(scalar, "nested_outer_survives");
+  const auto* nestedLeak = findFunction(scalar, "nested_inner_does_not_leak");
   const auto* breakScope = findFunction(scalar, "loop_break_scope");
   const auto* continueScope = findFunction(scalar, "loop_continue_scope");
   if (!expect(scalar.syntaxDiagnostics.empty()) ||
-      !expect(local && leak && collision && collisionControl && ownedCollision &&
-              nestedOuter && nestedLeak && breakScope && continueScope))
+      !expect(local && leak && collision && collisionControl &&
+              ownedCollision && nestedOuter && nestedLeak && breakScope &&
+              continueScope))
     return false;
 
   const auto* localReturn =
@@ -786,8 +839,8 @@ end
 
   const FixedIterationAuthority ownedIteration{
       SourceIterationResolution::knownFreshOwnedElement(vectorType)};
-  const SourceSemanticAuthorities ownedAuthorities{
-      callables, discardability, ownedIteration};
+  const SourceSemanticAuthorities ownedAuthorities{callables, discardability,
+                                                   ownedIteration};
   constexpr std::string_view ownedSource = R"duj(function loop_owned_element()
   for x in 1
     view(x)
@@ -818,19 +871,17 @@ end
          expect(uniformType(*local, floatType)) &&
          expect(findBinding(*local, "x") == nullptr) &&
          expect(local->activeCleanupCount == 0) &&
-         expect(hasDiagnostic(*leak, SourceDiagnosticKind::UnknownIdentifier)) &&
-         expect(findObservation(*leak, SourceResultOrigin::NormalTail) == nullptr) &&
+         expect(
+             hasDiagnostic(*leak, SourceDiagnosticKind::UnknownIdentifier)) &&
+         expect(findObservation(*leak, SourceResultOrigin::NormalTail) ==
+                nullptr) &&
          expect(findBinding(*leak, "x") == nullptr) &&
-         expect(hasDiagnostic(
-                    *collision,
-                    SourceDiagnosticKind::IterationVariableShadowingUnsupported)) &&
+         expect(collision->diagnostics.empty()) &&
          expect(collisionBinding->type == MvmTypeKind::Int64 &&
                 collisionBinding->init == InitState::Initialized) &&
          expect(collisionBinding->value == controlBinding->value) &&
          expect(uniformType(*collision, intType)) &&
-         expect(hasDiagnostic(
-                    *ownedCollision,
-                    SourceDiagnosticKind::IterationVariableShadowingUnsupported)) &&
+         expect(ownedCollision->diagnostics.empty()) &&
          expect(ownedCollisionBinding->type == MvmTypeKind::VectorFloat64 &&
                 ownedCollisionBinding->init == InitState::Initialized &&
                 ownedCollisionBinding->ownsActiveCleanup) &&
@@ -918,8 +969,7 @@ end
   const auto* reinitialize = findFunction(analysis, "move_reinitialize");
   const auto* borrowedAssignment =
       findFunction(analysis, "borrowed_parameter_assignment");
-  const auto* branchAssignment =
-      findFunction(analysis, "branch_assignment");
+  const auto* branchAssignment = findFunction(analysis, "branch_assignment");
 
   const auto* copyX = findBinding(*copy, "x");
   const auto* copyY = findBinding(*copy, "y");
@@ -946,7 +996,8 @@ end
          expect(uniformType(*copy, intType)) &&
          expect(hasDiagnostic(*useAfter, SourceDiagnosticKind::UseAfterMove)) &&
          expect(invalidA->init == InitState::Uninitialized &&
-                invalidA->uninitializedCause == UninitializedCause::MovedFrom) &&
+                invalidA->uninitializedCause ==
+                    UninitializedCause::MovedFrom) &&
          expect(invalidA->lastMovedValue.has_value() &&
                 invalidB->value == invalidA->lastMovedValue) &&
          expect(useAfter->coverage == FunctionExitCoverage::Incomplete) &&
@@ -956,7 +1007,8 @@ end
                 movedB->value == movedA->lastMovedValue) &&
          expect(moveTail->activeCleanupCount == 1 &&
                 movedB->ownsActiveCleanup && !movedA->ownsActiveCleanup) &&
-         expect(movedTailObservation->step230.relation->source == movedB->value) &&
+         expect(movedTailObservation->step230.relation->source ==
+                movedB->value) &&
          expect(overwriteA->init == InitState::Uninitialized &&
                 overwriteB->value == overwriteA->lastMovedValue) &&
          expect(overwrite->activeCleanupCount == 1 &&
@@ -967,29 +1019,30 @@ end
          expect(reinitialize->activeCleanupCount == 2) &&
          expect(uniformType(*reinitialize, vectorType)) &&
          expect(hasDiagnostic(
-                    *borrowedAssignment,
-                    SourceDiagnosticKind::AssignmentTransferUnavailable)) &&
+             *borrowedAssignment,
+             SourceDiagnosticKind::AssignmentTransferUnavailable)) &&
          expect(borrowedA != nullptr &&
                 borrowedA->init == InitState::Initialized &&
                 findBinding(*borrowedAssignment, "B") == nullptr) &&
          expect(hasDiagnostic(
-                    *branchAssignment,
-                    SourceDiagnosticKind::AssignmentControlFlowUnsupported)) &&
+             *branchAssignment,
+             SourceDiagnosticKind::AssignmentControlFlowUnsupported)) &&
          expect(findBinding(*branchAssignment, "x") == nullptr);
 }
 
 [[nodiscard]] bool malformedAndTopLevelTestsHold() {
   constexpr std::string_view top = "return 1\nbreak\ncontinue\n";
   const auto topAnalysis = analyzeDualJSourceResults(top, authorities);
-  if (!expect(hasProgramDiagnostic(topAnalysis,
-                                   SourceDiagnosticKind::ReturnOutsideCallable)) ||
+  if (!expect(hasProgramDiagnostic(
+          topAnalysis, SourceDiagnosticKind::ReturnOutsideCallable)) ||
       !expect(hasProgramDiagnostic(topAnalysis,
                                    SourceDiagnosticKind::BreakOutsideLoop)) ||
       !expect(hasProgramDiagnostic(topAnalysis,
                                    SourceDiagnosticKind::ContinueOutsideLoop)))
     return false;
 
-  constexpr std::string_view unresolvedTypes = R"duj(function unresolved(x: Mystery) -> UnknownResult
+  constexpr std::string_view unresolvedTypes =
+      R"duj(function unresolved(x: Mystery) -> UnknownResult
   ()
 end
 function unsupported_parameter(x: Unit)
@@ -1024,8 +1077,161 @@ function malformed_discard()
   return expect(!analysis.syntaxDiagnostics.empty()) &&
          expect(malformedReturn != nullptr && malformedDiscard != nullptr) &&
          expect(malformedReturn->observations.empty()) &&
-         expect(malformedReturn->coverage == FunctionExitCoverage::Incomplete) &&
+         expect(malformedReturn->coverage ==
+                FunctionExitCoverage::Incomplete) &&
          expect(malformedDiscard->coverage == FunctionExitCoverage::Incomplete);
+}
+
+[[nodiscard]] bool lexicalIntegrationTestsHold() {
+  constexpr std::string_view source = R"duj(function lexical_uninitialized()
+  x: Int64
+  x
+end
+function lexical_duplicate()
+  x = 1
+  x: Int64 = 2
+end
+function lexical_branch(flag: Bool)
+  x: Int64
+  if flag
+    x = 1
+  else
+    x = 2
+  end
+  x
+end
+function lexical_parameter(x: Int64)
+  x = 2
+  x
+end
+function lexical_parameter_duplicate(x: Int64)
+  x: Int64 = 2
+end
+function lexical_capture()
+  x = 1
+  function lexical_inner_capture()
+    x
+  end
+end
+function lexical_capture_assignment()
+  x = 1
+  function lexical_inner_capture_assignment()
+    x = 2
+  end
+end
+function lexical_unreachable_duplicate()
+  return 1
+  x: Int64 = 2
+  x: Int64 = 3
+end
+function lexical_discard_scope()
+  discard
+    x = 1
+  end
+  x
+end
+function lexical_direct_recursion()
+  lexical_direct_recursion()
+end
+function lexical_no_prehoist()
+  later()
+  function later()
+    ()
+  end
+end
+function lexical_same_frame_discipline(flag: Bool)
+  if flag
+    return 1
+  else
+    ()
+  end
+  if flag
+    discard 1
+  else
+    ()
+  end
+end
+)duj";
+  const auto analysis = analyzeDualJSourceResults(source, authorities);
+  const auto* uninitialized = findFunction(analysis, "lexical_uninitialized");
+  const auto* duplicate = findFunction(analysis, "lexical_duplicate");
+  const auto* branch = findFunction(analysis, "lexical_branch");
+  const auto* parameter = findFunction(analysis, "lexical_parameter");
+  const auto* parameterDuplicate =
+      findFunction(analysis, "lexical_parameter_duplicate");
+  const auto* innerCapture = findFunction(analysis, "lexical_inner_capture");
+  const auto* innerCaptureAssignment =
+      findFunction(analysis, "lexical_inner_capture_assignment");
+  const auto* unreachable =
+      findFunction(analysis, "lexical_unreachable_duplicate");
+  const auto* discardScope = findFunction(analysis, "lexical_discard_scope");
+  const auto* recursion = findFunction(analysis, "lexical_direct_recursion");
+  const auto* noPrehoist = findFunction(analysis, "lexical_no_prehoist");
+  const auto* sameFrame =
+      findFunction(analysis, "lexical_same_frame_discipline");
+  if (!expect(analysis.syntaxDiagnostics.empty()) ||
+      !expect(uninitialized && duplicate && branch && parameter &&
+              parameterDuplicate && innerCapture && innerCaptureAssignment &&
+              unreachable && discardScope && recursion && noPrehoist &&
+              sameFrame))
+    return false;
+
+  const auto* parameterBinding = findBinding(*parameter, "x");
+  const auto* unreachableBinding = findBinding(*unreachable, "x");
+  if (!expect(hasDiagnostic(*uninitialized,
+                            SourceDiagnosticKind::UseOfUninitializedBinding)) ||
+      !expect(!hasDiagnostic(*uninitialized,
+                             SourceDiagnosticKind::UnknownIdentifier)) ||
+      !expect(hasDiagnostic(*duplicate,
+                            SourceDiagnosticKind::DuplicateBindingInScope)) ||
+      !expect(hasDiagnostic(
+          *branch, SourceDiagnosticKind::AssignmentControlFlowUnsupported)) ||
+      !expect(parameterBinding != nullptr &&
+              parameterBinding->init == InitState::Initialized) ||
+      !expect(hasDiagnostic(*parameterDuplicate,
+                            SourceDiagnosticKind::DuplicateBindingInScope)) ||
+      !expect(
+          hasDiagnostic(*innerCapture,
+                        SourceDiagnosticKind::CaptureSemanticsUnavailable) &&
+          !hasDiagnostic(*innerCapture,
+                         SourceDiagnosticKind::UnknownIdentifier)) ||
+      !expect(
+          hasDiagnostic(*innerCaptureAssignment,
+                        SourceDiagnosticKind::CaptureSemanticsUnavailable) &&
+          !hasDiagnostic(
+              *innerCaptureAssignment,
+              SourceDiagnosticKind::AssignmentTargetResolutionError)) ||
+      !expect(hasDiagnostic(*unreachable,
+                            SourceDiagnosticKind::DuplicateBindingInScope) &&
+              unreachableBinding == nullptr &&
+              unreachable->activeCleanupCount == 0 &&
+              uniformType(*unreachable, intType)) ||
+      !expect(hasDiagnostic(*discardScope,
+                            SourceDiagnosticKind::UnknownIdentifier) &&
+              findBinding(*discardScope, "x") == nullptr) ||
+      !expect(
+          !hasDiagnostic(*recursion, SourceDiagnosticKind::UnknownCallable)) ||
+      !expect(
+          hasDiagnostic(*noPrehoist, SourceDiagnosticKind::UnknownCallable)) ||
+      !expect(hasDiagnostic(
+          *sameFrame, SourceDiagnosticKind::MixedExplicitReturnDiscard)))
+    return false;
+
+  const auto* branchCallable = [&]() {
+    for (const auto& candidate : analysis.lexical.callables)
+      if (candidate.name == "lexical_branch") return &candidate;
+    return static_cast<const SourceLexicalCallableRecord*>(nullptr);
+  }();
+  if (!expect(branchCallable != nullptr)) return false;
+  std::vector<const SourceLexicalResolutionRecord*> branchTargets;
+  for (const auto& resolution : analysis.lexical.resolutions) {
+    if (resolution.callableOwner == branchCallable->id &&
+        resolution.name == "x" &&
+        resolution.useKind == SourceLexicalUseKind::AssignmentTarget)
+      branchTargets.push_back(&resolution);
+  }
+  return expect(branchTargets.size() == 2 &&
+                branchTargets[0]->binding == branchTargets[1]->binding);
 }
 
 [[nodiscard]] bool exhaustiveBranchJoinCertificatesHold() {
@@ -1034,18 +1240,23 @@ function malformed_discard()
   };
   for (const auto lhs : arms) {
     for (const auto rhs : arms) {
-      const auto makeSource = [](std::string_view first, std::string_view second) {
-        return std::string{"function certificate(flag: Bool)\n  if flag\n    "} +
+      const auto makeSource = [](std::string_view first,
+                                 std::string_view second) {
+        return std::string{
+                   "function certificate(flag: Bool)\n  if flag\n    "} +
                std::string{first} + "\n  else\n    " + std::string{second} +
                "\n  end\nend\n";
       };
-      const auto forward = analyzeDualJSourceResults(makeSource(lhs, rhs), authorities);
-      const auto reverse = analyzeDualJSourceResults(makeSource(rhs, lhs), authorities);
+      const auto forward =
+          analyzeDualJSourceResults(makeSource(lhs, rhs), authorities);
+      const auto reverse =
+          analyzeDualJSourceResults(makeSource(rhs, lhs), authorities);
       const auto* forwardFunction = findFunction(forward, "certificate");
       const auto* reverseFunction = findFunction(reverse, "certificate");
       if (!expect(forwardFunction != nullptr && reverseFunction != nullptr) ||
           !expect(forwardFunction->coverage == FunctionExitCoverage::Complete &&
-                  reverseFunction->coverage == FunctionExitCoverage::Complete) ||
+                  reverseFunction->coverage ==
+                      FunctionExitCoverage::Complete) ||
           !expect(forwardFunction->evidence == reverseFunction->evidence) ||
           !expect(forwardFunction->discipline.usesExplicitReturn ==
                       reverseFunction->discipline.usesExplicitReturn &&
@@ -1065,15 +1276,17 @@ int main() {
       !disciplineAndIfTestsHold() || !loopAndControlTestsHold() ||
       !ownershipAndCoverageTestsHold() || !iterationAuthorityTestsHold() ||
       !loopLexicalScopeTestsHold() || !assignmentTransferTestsHold() ||
-      !malformedAndTopLevelTestsHold() ||
+      !malformedAndTopLevelTestsHold() || !lexicalIntegrationTestsHold() ||
       !exhaustiveBranchJoinCertificatesHold())
     return 1;
   std::cout << "SOURCE_RESULT_PRODUCER_TESTS_PASS assertions=" << assertionCount
             << " fixtures=10 branch_join_certificates="
-            << branchJoinCertificateCount << " iteration_authority_cases="
-            << iterationAuthorityCaseCount << " loop_lexical_scope_cases="
-            << loopLexicalScopeCaseCount << " assignment_transfer_cases="
-            << assignmentTransferCaseCount << " type_resolution_cases="
-            << typeResolutionCaseCount << "\n";
+            << branchJoinCertificateCount
+            << " iteration_authority_cases=" << iterationAuthorityCaseCount
+            << " loop_lexical_scope_cases=" << loopLexicalScopeCaseCount
+            << " assignment_transfer_cases=" << assignmentTransferCaseCount
+            << " type_resolution_cases=" << typeResolutionCaseCount
+            << " lexical_integration_cases=" << lexicalIntegrationCaseCount
+            << "\n";
   return 0;
 }

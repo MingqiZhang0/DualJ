@@ -1,17 +1,18 @@
 #ifndef DUALJ_SOURCE_SOURCERESULTPRODUCER_H
 #define DUALJ_SOURCE_SOURCERESULTPRODUCER_H
 
-#include "DualJ/Semantics/FunctionResultEvidence.h"
-#include "DualJ/Semantics/FunctionResultTypeChecking.h"
-#include "DualJ/Semantics/SemanticState.h"
-#include "DualJ/Source/SourceSyntax.h"
-
 #include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "DualJ/Semantics/FunctionResultEvidence.h"
+#include "DualJ/Semantics/FunctionResultTypeChecking.h"
+#include "DualJ/Semantics/SemanticState.h"
+#include "DualJ/Source/SourceLexicalResolution.h"
+#include "DualJ/Source/SourceSyntax.h"
 
 namespace dualj::source {
 
@@ -37,10 +38,13 @@ enum class SourceDiagnosticKind : std::uint8_t {
   AssignmentTypeMismatch,
   AssignmentTransferUnavailable,
   AssignmentControlFlowUnsupported,
+  DuplicateBindingInScope,
+  AssignmentTargetResolutionError,
+  CaptureSemanticsUnavailable,
+  NotCallable,
   IterationSemanticsUnavailable,
   IterationSemanticsUnsupported,
   InvalidIterationSemantics,
-  IterationVariableShadowingUnsupported,
   MixedExplicitReturnDiscard,
   MissingValueInDemandedIfBranch,
   DiscardForbidden,
@@ -112,8 +116,8 @@ struct SourceIterationResolution {
   SourceIterationResolutionKind kind;
   std::optional<semantics::FunctionResultValueType> elementType;
 
-  [[nodiscard]] static SourceIterationResolution knownFreshOwnedElement(
-      semantics::FunctionResultValueType type);
+  [[nodiscard]] static SourceIterationResolution
+  knownFreshOwnedElement(semantics::FunctionResultValueType type);
   [[nodiscard]] static SourceIterationResolution unknown();
   [[nodiscard]] static SourceIterationResolution unsupported();
   [[nodiscard]] static SourceIterationResolution invalid();
@@ -162,14 +166,14 @@ struct SourceExternalResultSemantic {
   std::optional<std::size_t> argumentIndex;
   std::optional<SourceExternalOwnedTransferKind> ownedTransfer;
 
-  [[nodiscard]] static SourceExternalResultSemantic normal(
-      semantics::FunctionResultValueType type,
-      semantics::FunctionResultOwnership ownership,
-      SourceExternalRelationKind relation =
-          SourceExternalRelationKind::SemanticallyIndependent,
-      std::optional<std::size_t> argumentIndex = std::nullopt,
-      std::optional<SourceExternalOwnedTransferKind> ownedTransfer =
-          std::nullopt);
+  [[nodiscard]] static SourceExternalResultSemantic
+  normal(semantics::FunctionResultValueType type,
+         semantics::FunctionResultOwnership ownership,
+         SourceExternalRelationKind relation =
+             SourceExternalRelationKind::SemanticallyIndependent,
+         std::optional<std::size_t> argumentIndex = std::nullopt,
+         std::optional<SourceExternalOwnedTransferKind> ownedTransfer =
+             std::nullopt);
 
   [[nodiscard]] static SourceExternalResultSemantic diverges();
 };
@@ -226,15 +230,16 @@ struct SourceFunctionResultAnalysis {
 struct SourceProgramResultAnalysis {
   std::vector<SourceSyntaxDiagnostic> syntaxDiagnostics;
   std::vector<SourceDiagnostic> programDiagnostics;
+  SourceLexicalResolutionResult lexical;
   // Preorder by callable declaration; nested callables are independent entries.
   std::vector<SourceFunctionResultAnalysis> functions;
 
   [[nodiscard]] bool successful() const;
 };
 
-[[nodiscard]] SourceProgramResultAnalysis analyzeDualJSourceResults(
-    std::string_view source,
-    const SourceSemanticAuthorities& authorities);
+[[nodiscard]] SourceProgramResultAnalysis
+analyzeDualJSourceResults(std::string_view source,
+                          const SourceSemanticAuthorities& authorities);
 
 } // namespace dualj::source
 

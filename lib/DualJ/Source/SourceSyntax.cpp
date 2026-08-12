@@ -18,13 +18,15 @@ public:
   [[nodiscard]] SourceLexResult run() {
     while (!atEnd())
       lexOne();
-    tokens_.push_back(SourceToken{SourceTokenKind::EndOfFile, {},
-                                  spanFrom(position_, position_)});
+    tokens_.push_back(SourceToken{
+        SourceTokenKind::EndOfFile, {}, spanFrom(position_, position_)});
     return SourceLexResult{std::move(tokens_), std::move(diagnostics_)};
   }
 
 private:
-  [[nodiscard]] bool atEnd() const { return position_.offset >= source_.size(); }
+  [[nodiscard]] bool atEnd() const {
+    return position_.offset >= source_.size();
+  }
 
   [[nodiscard]] char peek(std::size_t lookahead = 0) const {
     const auto offset = position_.offset + lookahead;
@@ -45,7 +47,8 @@ private:
   void add(SourceTokenKind kind, SourcePosition begin) {
     tokens_.push_back(SourceToken{
         kind,
-        std::string{source_.substr(begin.offset, position_.offset - begin.offset)},
+        std::string{
+            source_.substr(begin.offset, position_.offset - begin.offset)},
         spanFrom(begin, position_),
     });
   }
@@ -71,7 +74,8 @@ private:
       advance();
       while (std::isalnum(static_cast<unsigned char>(peek())) || peek() == '_')
         advance();
-      const auto text = source_.substr(begin.offset, position_.offset - begin.offset);
+      const auto text =
+          source_.substr(begin.offset, position_.offset - begin.offset);
       SourceTokenKind kind = SourceTokenKind::Identifier;
       if (text == "function") kind = SourceTokenKind::KwFunction;
       else if (text == "end") kind = SourceTokenKind::KwEnd;
@@ -115,22 +119,31 @@ private:
     case '*': add(SourceTokenKind::Star, begin); return;
     case '/': add(SourceTokenKind::Slash, begin); return;
     case '-':
-      if (peek() == '>') { advance(); add(SourceTokenKind::Arrow, begin); }
-      else add(SourceTokenKind::Minus, begin);
+      if (peek() == '>') {
+        advance();
+        add(SourceTokenKind::Arrow, begin);
+      } else add(SourceTokenKind::Minus, begin);
       return;
     case '=':
-      if (peek() == '=') { advance(); add(SourceTokenKind::EqualEqual, begin); }
-      else add(SourceTokenKind::Equal, begin);
+      if (peek() == '=') {
+        advance();
+        add(SourceTokenKind::EqualEqual, begin);
+      } else add(SourceTokenKind::Equal, begin);
       return;
     case '<':
-      if (peek() == '=') { advance(); add(SourceTokenKind::LessEqual, begin); }
-      else add(SourceTokenKind::Less, begin);
+      if (peek() == '=') {
+        advance();
+        add(SourceTokenKind::LessEqual, begin);
+      } else add(SourceTokenKind::Less, begin);
       return;
     case '!':
-      if (peek() == '=') { advance(); add(SourceTokenKind::BangEqual, begin); return; }
+      if (peek() == '=') {
+        advance();
+        add(SourceTokenKind::BangEqual, begin);
+        return;
+      }
       break;
-    default:
-      break;
+    default: break;
     }
 
     add(SourceTokenKind::Unknown, begin);
@@ -159,7 +172,8 @@ makeNode(SourceSyntaxKind kind, SourceSpan span, std::string text = {}) {
 class Parser {
 public:
   explicit Parser(SourceLexResult lexed)
-      : tokens_(std::move(lexed.tokens)), diagnostics_(std::move(lexed.diagnostics)) {}
+      : tokens_(std::move(lexed.tokens)),
+        diagnostics_(std::move(lexed.diagnostics)) {}
 
   [[nodiscard]] SourceParseResult run() {
     skipSeparators();
@@ -182,10 +196,15 @@ public:
 
 private:
   [[nodiscard]] const SourceToken& current() const { return tokens_[index_]; }
-  [[nodiscard]] const SourceToken& previous() const { return tokens_[index_ - 1]; }
-  [[nodiscard]] bool check(SourceTokenKind kind) const { return current().kind == kind; }
+  [[nodiscard]] const SourceToken& previous() const {
+    return tokens_[index_ - 1];
+  }
+  [[nodiscard]] bool check(SourceTokenKind kind) const {
+    return current().kind == kind;
+  }
   [[nodiscard]] bool atLineEnd() const {
-    return check(SourceTokenKind::Newline) || check(SourceTokenKind::Semicolon) ||
+    return check(SourceTokenKind::Newline) ||
+           check(SourceTokenKind::Semicolon) ||
            check(SourceTokenKind::EndOfFile) || check(SourceTokenKind::KwEnd) ||
            check(SourceTokenKind::KwElse);
   }
@@ -199,16 +218,22 @@ private:
     return true;
   }
   bool matchAny(std::initializer_list<SourceTokenKind> kinds) {
-    for (const auto kind : kinds) if (match(kind)) return true;
+    for (const auto kind : kinds)
+      if (match(kind)) return true;
     return false;
   }
   void skipSeparators() {
-    while (matchAny({SourceTokenKind::Newline, SourceTokenKind::Semicolon})) {}
+    while (matchAny({SourceTokenKind::Newline, SourceTokenKind::Semicolon})) {
+    }
   }
-  void diagnose(SourceSyntaxDiagnosticKind kind, SourceSpan span, std::string message) {
-    diagnostics_.push_back(SourceSyntaxDiagnostic{kind, span, std::move(message)});
+  void diagnose(SourceSyntaxDiagnosticKind kind,
+                SourceSpan span,
+                std::string message) {
+    diagnostics_.push_back(
+        SourceSyntaxDiagnostic{kind, span, std::move(message)});
   }
-  bool consume(SourceTokenKind kind, SourceSyntaxDiagnosticKind diagnostic,
+  bool consume(SourceTokenKind kind,
+               SourceSyntaxDiagnosticKind diagnostic,
                std::string message) {
     if (match(kind)) return true;
     diagnose(diagnostic, current().span, std::move(message));
@@ -217,8 +242,8 @@ private:
 
   [[nodiscard]] std::optional<SourceTypeReferenceSyntax> parseTypeReference() {
     if (!check(SourceTokenKind::Identifier)) {
-      diagnose(SourceSyntaxDiagnosticKind::ExpectedTypeReference, current().span,
-               "expected a type-reference identifier");
+      diagnose(SourceSyntaxDiagnosticKind::ExpectedTypeReference,
+               current().span, "expected a type-reference identifier");
       return std::nullopt;
     }
     const auto token = advance();
@@ -238,10 +263,28 @@ private:
       return makeNode(SourceSyntaxKind::Continue, previous().span);
 
     auto expression = parseExpression();
-    if (expression->kind == SourceSyntaxKind::Identifier && match(SourceTokenKind::Equal)) {
+    if (expression->kind == SourceSyntaxKind::Identifier &&
+        match(SourceTokenKind::Colon)) {
+      const auto begin = expression->span.begin;
+      auto declaration = makeNode(SourceSyntaxKind::VariableDeclaration,
+                                  expression->span, expression->text);
+      declaration->nameSpan = expression->span;
+      declaration->resultType = parseTypeReference();
+      if (declaration->resultType.has_value())
+        declaration->span.end = declaration->resultType->span.end;
+      if (match(SourceTokenKind::Equal)) {
+        declaration->children.push_back(parseExpression());
+        declaration->span.end = declaration->children.back()->span.end;
+      }
+      declaration->span.begin = begin;
+      return declaration;
+    }
+    if (expression->kind == SourceSyntaxKind::Identifier &&
+        match(SourceTokenKind::Equal)) {
       const auto begin = expression->span.begin;
       auto assignment = makeNode(SourceSyntaxKind::Assignment, expression->span,
                                  expression->text);
+      assignment->nameSpan = expression->span;
       assignment->children.push_back(parseExpression());
       assignment->span = spanFrom(begin, assignment->children.back()->span.end);
       return assignment;
@@ -249,28 +292,41 @@ private:
     return expression;
   }
 
-  [[nodiscard]] std::unique_ptr<SourceSyntaxNode> parseSequenceUntil(
-      std::initializer_list<SourceTokenKind> stops, SourcePosition begin) {
-    auto sequence = makeNode(SourceSyntaxKind::Sequence, spanFrom(begin, begin));
+  [[nodiscard]] std::unique_ptr<SourceSyntaxNode>
+  parseSequenceUntil(std::initializer_list<SourceTokenKind> stops,
+                     SourcePosition begin) {
+    auto sequence =
+        makeNode(SourceSyntaxKind::Sequence, spanFrom(begin, begin));
     skipSeparators();
     while (!check(SourceTokenKind::EndOfFile)) {
       bool stop = false;
-      for (const auto kind : stops) if (check(kind)) { stop = true; break; }
+      for (const auto kind : stops)
+        if (check(kind)) {
+          stop = true;
+          break;
+        }
       if (stop) break;
       sequence->children.push_back(parseStatement());
       skipSeparators();
     }
-    sequence->span.end = sequence->children.empty() ? current().span.begin
-                                                     : sequence->children.back()->span.end;
+    sequence->span.end = sequence->children.empty()
+                             ? current().span.begin
+                             : sequence->children.back()->span.end;
     return sequence;
   }
 
-  [[nodiscard]] std::unique_ptr<SourceSyntaxNode> parseFunction(const SourceToken& start) {
+  [[nodiscard]] std::unique_ptr<SourceSyntaxNode>
+  parseFunction(const SourceToken& start) {
     auto node = makeNode(SourceSyntaxKind::Function, start.span);
-    if (check(SourceTokenKind::Identifier)) node->text = advance().text;
-    else diagnose(SourceSyntaxDiagnosticKind::ExpectedIdentifier, current().span,
-                  "expected function name");
-    consume(SourceTokenKind::LeftParen, SourceSyntaxDiagnosticKind::UnexpectedToken,
+    if (check(SourceTokenKind::Identifier)) {
+      const auto name = advance();
+      node->text = name.text;
+      node->nameSpan = name.span;
+    } else
+      diagnose(SourceSyntaxDiagnosticKind::ExpectedIdentifier, current().span,
+               "expected function name");
+    consume(SourceTokenKind::LeftParen,
+            SourceSyntaxDiagnosticKind::UnexpectedToken,
             "expected '(' after function name");
     if (!check(SourceTokenKind::RightParen)) {
       do {
@@ -280,8 +336,8 @@ private:
           parameter.name = name.text;
           parameter.span = name.span;
         } else {
-          diagnose(SourceSyntaxDiagnosticKind::ExpectedIdentifier, current().span,
-                   "expected parameter name");
+          diagnose(SourceSyntaxDiagnosticKind::ExpectedIdentifier,
+                   current().span, "expected parameter name");
           parameter.span = current().span;
         }
         if (match(SourceTokenKind::Colon))
@@ -289,15 +345,16 @@ private:
         node->parameters.push_back(std::move(parameter));
       } while (match(SourceTokenKind::Comma));
     }
-    consume(SourceTokenKind::RightParen, SourceSyntaxDiagnosticKind::UnexpectedToken,
+    consume(SourceTokenKind::RightParen,
+            SourceSyntaxDiagnosticKind::UnexpectedToken,
             "expected ')' after parameters");
-    if (match(SourceTokenKind::Arrow))
-      node->resultType = parseTypeReference();
+    if (match(SourceTokenKind::Arrow)) node->resultType = parseTypeReference();
     if (!atLineEnd())
       diagnose(SourceSyntaxDiagnosticKind::UnexpectedToken, current().span,
                "expected a line boundary before function body");
     skipSeparators();
-    node->children.push_back(parseSequenceUntil({SourceTokenKind::KwEnd}, current().span.begin));
+    node->children.push_back(
+        parseSequenceUntil({SourceTokenKind::KwEnd}, current().span.begin));
     if (match(SourceTokenKind::KwEnd)) node->span.end = previous().span.end;
     else {
       diagnose(SourceSyntaxDiagnosticKind::MissingEnd, current().span,
@@ -307,25 +364,30 @@ private:
     return node;
   }
 
-  [[nodiscard]] std::unique_ptr<SourceSyntaxNode> parseIf(const SourceToken& start) {
+  [[nodiscard]] std::unique_ptr<SourceSyntaxNode>
+  parseIf(const SourceToken& start) {
     auto node = makeNode(SourceSyntaxKind::If, start.span);
     node->children.push_back(parseExpression());
     skipSeparators();
-    node->children.push_back(parseSequenceUntil(
-        {SourceTokenKind::KwElse, SourceTokenKind::KwEnd}, current().span.begin));
+    node->children.push_back(
+        parseSequenceUntil({SourceTokenKind::KwElse, SourceTokenKind::KwEnd},
+                           current().span.begin));
     if (match(SourceTokenKind::KwElse)) {
       skipSeparators();
-      node->children.push_back(parseSequenceUntil({SourceTokenKind::KwEnd}, current().span.begin));
+      node->children.push_back(
+          parseSequenceUntil({SourceTokenKind::KwEnd}, current().span.begin));
     }
     if (match(SourceTokenKind::KwEnd)) node->span.end = previous().span.end;
     else {
-      diagnose(SourceSyntaxDiagnosticKind::MissingEnd, current().span, "if is missing end");
+      diagnose(SourceSyntaxDiagnosticKind::MissingEnd, current().span,
+               "if is missing end");
       node->span.end = current().span.end;
     }
     return node;
   }
 
-  [[nodiscard]] std::unique_ptr<SourceSyntaxNode> parseReturn(const SourceToken& start) {
+  [[nodiscard]] std::unique_ptr<SourceSyntaxNode>
+  parseReturn(const SourceToken& start) {
     auto node = makeNode(SourceSyntaxKind::Return, start.span);
     if (!atLineEnd()) {
       node->children.push_back(parseExpression());
@@ -334,12 +396,14 @@ private:
     return node;
   }
 
-  [[nodiscard]] std::unique_ptr<SourceSyntaxNode> parseDiscard(const SourceToken& start) {
+  [[nodiscard]] std::unique_ptr<SourceSyntaxNode>
+  parseDiscard(const SourceToken& start) {
     auto node = makeNode(SourceSyntaxKind::Discard, start.span);
     if (atLineEnd()) {
       node->blockForm = true;
       skipSeparators();
-      node->children.push_back(parseSequenceUntil({SourceTokenKind::KwEnd}, current().span.begin));
+      node->children.push_back(
+          parseSequenceUntil({SourceTokenKind::KwEnd}, current().span.begin));
       if (match(SourceTokenKind::KwEnd)) node->span.end = previous().span.end;
       else {
         diagnose(SourceSyntaxDiagnosticKind::MissingEnd, current().span,
@@ -353,32 +417,42 @@ private:
     return node;
   }
 
-  [[nodiscard]] std::unique_ptr<SourceSyntaxNode> parseFor(const SourceToken& start) {
+  [[nodiscard]] std::unique_ptr<SourceSyntaxNode>
+  parseFor(const SourceToken& start) {
     auto node = makeNode(SourceSyntaxKind::For, start.span);
-    if (check(SourceTokenKind::Identifier)) node->text = advance().text;
-    else diagnose(SourceSyntaxDiagnosticKind::ExpectedIdentifier, current().span,
-                  "expected loop variable");
+    if (check(SourceTokenKind::Identifier)) {
+      const auto name = advance();
+      node->text = name.text;
+      node->nameSpan = name.span;
+    } else
+      diagnose(SourceSyntaxDiagnosticKind::ExpectedIdentifier, current().span,
+               "expected loop variable");
     consume(SourceTokenKind::KwIn, SourceSyntaxDiagnosticKind::UnexpectedToken,
             "expected in after loop variable");
     node->children.push_back(parseExpression());
     skipSeparators();
-    node->children.push_back(parseSequenceUntil({SourceTokenKind::KwEnd}, current().span.begin));
+    node->children.push_back(
+        parseSequenceUntil({SourceTokenKind::KwEnd}, current().span.begin));
     if (match(SourceTokenKind::KwEnd)) node->span.end = previous().span.end;
     else {
-      diagnose(SourceSyntaxDiagnosticKind::MissingEnd, current().span, "for is missing end");
+      diagnose(SourceSyntaxDiagnosticKind::MissingEnd, current().span,
+               "for is missing end");
       node->span.end = current().span.end;
     }
     return node;
   }
 
-  [[nodiscard]] std::unique_ptr<SourceSyntaxNode> parseWhile(const SourceToken& start) {
+  [[nodiscard]] std::unique_ptr<SourceSyntaxNode>
+  parseWhile(const SourceToken& start) {
     auto node = makeNode(SourceSyntaxKind::While, start.span);
     node->children.push_back(parseExpression());
     skipSeparators();
-    node->children.push_back(parseSequenceUntil({SourceTokenKind::KwEnd}, current().span.begin));
+    node->children.push_back(
+        parseSequenceUntil({SourceTokenKind::KwEnd}, current().span.begin));
     if (match(SourceTokenKind::KwEnd)) node->span.end = previous().span.end;
     else {
-      diagnose(SourceSyntaxDiagnosticKind::MissingEnd, current().span, "while is missing end");
+      diagnose(SourceSyntaxDiagnosticKind::MissingEnd, current().span,
+               "while is missing end");
       node->span.end = current().span.end;
     }
     return node;
@@ -398,13 +472,15 @@ private:
     }
   }
 
-  [[nodiscard]] std::unique_ptr<SourceSyntaxNode> parseExpression(int minimum = 1) {
+  [[nodiscard]] std::unique_ptr<SourceSyntaxNode>
+  parseExpression(int minimum = 1) {
     auto lhs = parsePrimary();
     while (precedence(current().kind) >= minimum) {
       const auto operation = advance();
       auto rhs = parseExpression(precedence(operation.kind) + 1);
-      auto binary = makeNode(SourceSyntaxKind::Binary,
-                             spanFrom(lhs->span.begin, rhs->span.end), operation.text);
+      auto binary =
+          makeNode(SourceSyntaxKind::Binary,
+                   spanFrom(lhs->span.begin, rhs->span.end), operation.text);
       binary->children.push_back(std::move(lhs));
       binary->children.push_back(std::move(rhs));
       lhs = std::move(binary);
@@ -414,21 +490,27 @@ private:
 
   [[nodiscard]] std::unique_ptr<SourceSyntaxNode> parsePrimary() {
     if (match(SourceTokenKind::Integer))
-      return makeNode(SourceSyntaxKind::IntegerLiteral, previous().span, previous().text);
+      return makeNode(SourceSyntaxKind::IntegerLiteral, previous().span,
+                      previous().text);
     if (match(SourceTokenKind::Float))
-      return makeNode(SourceSyntaxKind::FloatLiteral, previous().span, previous().text);
+      return makeNode(SourceSyntaxKind::FloatLiteral, previous().span,
+                      previous().text);
     if (matchAny({SourceTokenKind::KwTrue, SourceTokenKind::KwFalse}))
-      return makeNode(SourceSyntaxKind::BoolLiteral, previous().span, previous().text);
+      return makeNode(SourceSyntaxKind::BoolLiteral, previous().span,
+                      previous().text);
     if (match(SourceTokenKind::Identifier)) {
       const auto name = previous();
       if (!match(SourceTokenKind::LeftParen))
         return makeNode(SourceSyntaxKind::Identifier, name.span, name.text);
       auto call = makeNode(SourceSyntaxKind::Call, name.span, name.text);
+      call->nameSpan = name.span;
       if (!check(SourceTokenKind::RightParen)) {
-        do { call->children.push_back(parseExpression()); }
-        while (match(SourceTokenKind::Comma));
+        do {
+          call->children.push_back(parseExpression());
+        } while (match(SourceTokenKind::Comma));
       }
-      if (consume(SourceTokenKind::RightParen, SourceSyntaxDiagnosticKind::UnexpectedToken,
+      if (consume(SourceTokenKind::RightParen,
+                  SourceSyntaxDiagnosticKind::UnexpectedToken,
                   "expected ')' after call arguments"))
         call->span.end = previous().span.end;
       return call;
@@ -439,7 +521,8 @@ private:
         return makeNode(SourceSyntaxKind::UnitLiteral,
                         spanFrom(start.span.begin, previous().span.end), "()");
       auto value = parseExpression();
-      if (consume(SourceTokenKind::RightParen, SourceSyntaxDiagnosticKind::UnexpectedToken,
+      if (consume(SourceTokenKind::RightParen,
+                  SourceSyntaxDiagnosticKind::UnexpectedToken,
                   "expected ')' after expression"))
         value->span = spanFrom(start.span.begin, previous().span.end);
       return value;

@@ -109,6 +109,7 @@ enum class SourceSyntaxKind : std::uint8_t {
   Return,
   Discard,
   Assignment,
+  VariableDeclaration,
   For,
   While,
   Break,
@@ -129,6 +130,7 @@ struct SourceSyntaxNode {
   SourceSyntaxKind kind;
   SourceSpan span;
   std::string text;
+  std::optional<SourceSpan> nameSpan;
   std::vector<SourceParameterSyntax> parameters;
   std::optional<SourceTypeReferenceSyntax> resultType;
   std::vector<std::unique_ptr<SourceSyntaxNode>> children;
