@@ -11,6 +11,11 @@ namespace {
   return SourceSpan{begin, end};
 }
 
+[[nodiscard]] constexpr bool isAsciiLetter(char value) {
+  return (value >= 'A' && value <= 'Z') ||
+         (value >= 'a' && value <= 'z');
+}
+
 class Lexer {
 public:
   explicit Lexer(std::string_view source) : source_(source) {}
@@ -53,6 +58,36 @@ private:
     });
   }
 
+  void lexBackslashRun(SourcePosition begin) {
+    std::size_t runLength = 0;
+    while (peek() == '\\') {
+      advance();
+      ++runLength;
+    }
+    if (runLength == 1) {
+      add(SourceTokenKind::LeftDivide, begin);
+      return;
+    }
+    if (runLength == 2) {
+      while (isAsciiLetter(peek())) advance();
+      add(SourceTokenKind::QuantitySymbolCandidate, begin);
+      if (position_.offset == begin.offset + 2)
+        diagnostics_.push_back(SourceSyntaxDiagnostic{
+            SourceSyntaxDiagnosticKind::MissingQuantityCommand,
+            spanFrom(begin, position_),
+            "double backslash must be followed by an ASCII quantity command",
+        });
+      return;
+    }
+    while (isAsciiLetter(peek())) advance();
+    add(SourceTokenKind::MalformedBackslashRun, begin);
+    diagnostics_.push_back(SourceSyntaxDiagnostic{
+        SourceSyntaxDiagnosticKind::MalformedBackslashRun,
+        spanFrom(begin, position_),
+        "only one operator backslash or exactly two quantity backslashes are valid",
+    });
+  }
+
   void lexOne() {
     const auto begin = position_;
     const char current = peek();
@@ -68,6 +103,17 @@ private:
     if (current == '\n') {
       advance();
       add(SourceTokenKind::Newline, begin);
+      return;
+    }
+    if (current == '\\') {
+      lexBackslashRun(begin);
+      return;
+    }
+    if (current == '_' &&
+        !(std::isalnum(static_cast<unsigned char>(peek(1))) ||
+          peek(1) == '_')) {
+      advance();
+      add(SourceTokenKind::Underscore, begin);
       return;
     }
     if (std::isalpha(static_cast<unsigned char>(current)) || current == '_') {
@@ -112,6 +158,10 @@ private:
     switch (current) {
     case '(': add(SourceTokenKind::LeftParen, begin); return;
     case ')': add(SourceTokenKind::RightParen, begin); return;
+    case '{': add(SourceTokenKind::LeftBrace, begin); return;
+    case '}': add(SourceTokenKind::RightBrace, begin); return;
+    case '[': add(SourceTokenKind::LeftBracket, begin); return;
+    case ']': add(SourceTokenKind::RightBracket, begin); return;
     case ',': add(SourceTokenKind::Comma, begin); return;
     case ':': add(SourceTokenKind::Colon, begin); return;
     case ';': add(SourceTokenKind::Semicolon, begin); return;
@@ -240,6 +290,134 @@ private:
     return false;
   }
 
+  [[nodiscard]] static bool adjacent(SourceSpan left, SourceSpan right) {
+    return left.end.offset == right.begin.offset;
+  }
+
+  [[nodiscard]] std::unique_ptr<SourceSyntaxNode>
+  parseQuantityOccurrence() {
+    const auto candidate = advance();
+    const auto command = std::string_view{candidate.text}.substr(2);
+    const auto* catalogEntry = findQuantitySymbol(command);
+    auto occurrenceSpan = candidate.span;
+    std::string raw = candidate.text;
+    std::optional<DecimalQuantityLabel> label;
+    MathematicalSymbolUseKind useKind = MathematicalSymbolUseKind::Variable;
+    bool suffixValid = true;
+
+    if (check(SourceTokenKind::Underscore)) {
+      const auto underscore = advance();
+      if (!adjacent(candidate.span, underscore.span)) {
+        diagnose(SourceSyntaxDiagnosticKind::IllegalWhitespaceInQuantityOccurrence,
+                 SourceSpan{candidate.span.begin, underscore.span.end},
+                 "whitespace is not allowed inside a quantity occurrence");
+        suffixValid = false;
+      }
+      raw += underscore.text;
+      occurrenceSpan.end = underscore.span.end;
+
+      SourceTokenKind closer = SourceTokenKind::Unknown;
+      SourceSyntaxDiagnosticKind malformed =
+          SourceSyntaxDiagnosticKind::MalformedQuantityIdentitySuffix;
+      if (check(SourceTokenKind::LeftBrace)) {
+        closer = SourceTokenKind::RightBrace;
+        useKind = MathematicalSymbolUseKind::Variable;
+      } else if (check(SourceTokenKind::LeftBracket)) {
+        closer = SourceTokenKind::RightBracket;
+        useKind = MathematicalSymbolUseKind::Element;
+        malformed = SourceSyntaxDiagnosticKind::MalformedQuantityElementSuffix;
+      } else if (check(SourceTokenKind::LeftParen)) {
+        closer = SourceTokenKind::RightParen;
+        useKind = MathematicalSymbolUseKind::Iteration;
+        malformed =
+            SourceSyntaxDiagnosticKind::MalformedQuantityIterationSuffix;
+      } else {
+        diagnose(malformed, underscore.span,
+                 "quantity suffix requires a tight '{', '[', or '('");
+        return makeNode(SourceSyntaxKind::Error, occurrenceSpan);
+      }
+
+      const auto opener = advance();
+      if (!adjacent(underscore.span, opener.span)) {
+        diagnose(SourceSyntaxDiagnosticKind::IllegalWhitespaceInQuantityOccurrence,
+                 SourceSpan{underscore.span.begin, opener.span.end},
+                 "whitespace is not allowed inside a quantity suffix");
+        suffixValid = false;
+      }
+      raw += opener.text;
+      occurrenceSpan.end = opener.span.end;
+
+      if (check(SourceTokenKind::Integer)) {
+        const auto digits = advance();
+        if (!adjacent(opener.span, digits.span)) {
+          diagnose(SourceSyntaxDiagnosticKind::IllegalWhitespaceInQuantityOccurrence,
+                   SourceSpan{opener.span.begin, digits.span.end},
+                   "whitespace is not allowed before a quantity label");
+          suffixValid = false;
+        }
+        if (digits.text.size() > 1 && digits.text.front() == '0') {
+          diagnose(SourceSyntaxDiagnosticKind::LeadingZeroDecimalLabel,
+                   digits.span,
+                   "quantity decimal labels cannot contain leading zeroes");
+          suffixValid = false;
+        }
+        label = DecimalQuantityLabel{digits.text};
+        raw += digits.text;
+        occurrenceSpan.end = digits.span.end;
+      } else if (check(SourceTokenKind::Identifier)) {
+        const auto symbolic = advance();
+        diagnose(SourceSyntaxDiagnosticKind::UnsupportedSymbolicQuantityLabel,
+                 symbolic.span,
+                 "symbolic quantity labels are unsupported in v0");
+        raw += symbolic.text;
+        occurrenceSpan.end = symbolic.span.end;
+        suffixValid = false;
+      } else {
+        diagnose(malformed, current().span,
+                 "quantity suffix requires one canonical decimal label");
+        suffixValid = false;
+      }
+
+      if (check(closer)) {
+        const auto close = advance();
+        if (!adjacent(occurrenceSpan, close.span)) {
+          diagnose(SourceSyntaxDiagnosticKind::IllegalWhitespaceInQuantityOccurrence,
+                   SourceSpan{occurrenceSpan.end, close.span.end},
+                   "whitespace is not allowed before a quantity suffix closer");
+          suffixValid = false;
+        }
+        raw += close.text;
+        occurrenceSpan.end = close.span.end;
+      } else {
+        diagnose(malformed, occurrenceSpan,
+                 "quantity suffix is missing its matching closer");
+        suffixValid = false;
+      }
+    }
+
+    if (command.empty())
+      return makeNode(SourceSyntaxKind::Error, occurrenceSpan);
+    if (catalogEntry == nullptr) {
+      diagnose(SourceSyntaxDiagnosticKind::InvalidQuantitySymbol,
+               occurrenceSpan,
+               "candidate is absent from the v0 QuantitySymbolCatalog");
+      return makeNode(SourceSyntaxKind::Error, occurrenceSpan);
+    }
+    if (!suffixValid) return makeNode(SourceSyntaxKind::Error, occurrenceSpan);
+
+    SourceSyntaxKind kind = SourceSyntaxKind::MathematicalVariable;
+    if (useKind == MathematicalSymbolUseKind::Element)
+      kind = SourceSyntaxKind::MathematicalElementReference;
+    else if (useKind == MathematicalSymbolUseKind::Iteration)
+      kind = SourceSyntaxKind::MathematicalIterationReference;
+    auto node = makeNode(kind, occurrenceSpan, std::move(raw));
+    node->nameSpan = occurrenceSpan;
+    node->quantityOccurrence =
+        SourceQuantityOccurrenceSyntax{catalogEntry->id, std::move(label),
+                                       useKind};
+    return node;
+  }
+
   [[nodiscard]] std::optional<SourceTypeReferenceSyntax> parseTypeReference() {
     if (!check(SourceTokenKind::Identifier)) {
       diagnose(SourceSyntaxDiagnosticKind::ExpectedTypeReference,
@@ -263,12 +441,14 @@ private:
       return makeNode(SourceSyntaxKind::Continue, previous().span);
 
     auto expression = parseExpression();
-    if (expression->kind == SourceSyntaxKind::Identifier &&
+    if ((expression->kind == SourceSyntaxKind::Identifier ||
+         expression->kind == SourceSyntaxKind::MathematicalVariable) &&
         match(SourceTokenKind::Colon)) {
       const auto begin = expression->span.begin;
       auto declaration = makeNode(SourceSyntaxKind::VariableDeclaration,
                                   expression->span, expression->text);
       declaration->nameSpan = expression->span;
+      declaration->quantityOccurrence = expression->quantityOccurrence;
       declaration->resultType = parseTypeReference();
       if (declaration->resultType.has_value())
         declaration->span.end = declaration->resultType->span.end;
@@ -279,12 +459,17 @@ private:
       declaration->span.begin = begin;
       return declaration;
     }
-    if (expression->kind == SourceSyntaxKind::Identifier &&
+    if ((expression->kind == SourceSyntaxKind::Identifier ||
+         expression->kind == SourceSyntaxKind::MathematicalVariable ||
+         expression->kind == SourceSyntaxKind::MathematicalElementReference ||
+         expression->kind ==
+             SourceSyntaxKind::MathematicalIterationReference) &&
         match(SourceTokenKind::Equal)) {
       const auto begin = expression->span.begin;
       auto assignment = makeNode(SourceSyntaxKind::Assignment, expression->span,
                                  expression->text);
       assignment->nameSpan = expression->span;
+      assignment->quantityOccurrence = expression->quantityOccurrence;
       assignment->children.push_back(parseExpression());
       assignment->span = spanFrom(begin, assignment->children.back()->span.end);
       return assignment;
@@ -322,6 +507,12 @@ private:
       const auto name = advance();
       node->text = name.text;
       node->nameSpan = name.span;
+    } else if (check(SourceTokenKind::QuantitySymbolCandidate)) {
+      auto unsupported = parseQuantityOccurrence();
+      node->text = unsupported->text;
+      diagnose(SourceSyntaxDiagnosticKind::QuantityFunctionDeclarationUnsupported,
+               unsupported->span,
+               "quantity-symbol function declaration names are unsupported in v0");
     } else
       diagnose(SourceSyntaxDiagnosticKind::ExpectedIdentifier, current().span,
                "expected function name");
@@ -335,6 +526,19 @@ private:
           const auto name = advance();
           parameter.name = name.text;
           parameter.span = name.span;
+        } else if (check(SourceTokenKind::QuantitySymbolCandidate)) {
+          auto name = parseQuantityOccurrence();
+          parameter.name = name->text;
+          parameter.span = name->span;
+          if (name->kind == SourceSyntaxKind::MathematicalVariable &&
+              name->quantityOccurrence.has_value())
+            parameter.quantityName = QuantityName{
+                name->quantityOccurrence->symbol,
+                name->quantityOccurrence->label};
+          else
+            diagnose(SourceSyntaxDiagnosticKind::ExpectedIdentifier,
+                     name->span,
+                     "parameter requires a declaration-capable quantity variable");
         } else {
           diagnose(SourceSyntaxDiagnosticKind::ExpectedIdentifier,
                    current().span, "expected parameter name");
@@ -424,6 +628,15 @@ private:
       const auto name = advance();
       node->text = name.text;
       node->nameSpan = name.span;
+    } else if (check(SourceTokenKind::QuantitySymbolCandidate)) {
+      auto name = parseQuantityOccurrence();
+      node->text = name->text;
+      node->nameSpan = name->span;
+      if (name->kind == SourceSyntaxKind::MathematicalVariable)
+        node->quantityOccurrence = name->quantityOccurrence;
+      else
+        diagnose(SourceSyntaxDiagnosticKind::ExpectedIdentifier, name->span,
+                 "loop binder requires a declaration-capable quantity variable");
     } else
       diagnose(SourceSyntaxDiagnosticKind::ExpectedIdentifier, current().span,
                "expected loop variable");
@@ -467,7 +680,8 @@ private:
     case SourceTokenKind::Plus:
     case SourceTokenKind::Minus: return 3;
     case SourceTokenKind::Star:
-    case SourceTokenKind::Slash: return 4;
+    case SourceTokenKind::Slash:
+    case SourceTokenKind::LeftDivide: return 4;
     default: return 0;
     }
   }
@@ -515,6 +729,8 @@ private:
         call->span.end = previous().span.end;
       return call;
     }
+    if (check(SourceTokenKind::QuantitySymbolCandidate))
+      return parseQuantityOccurrence();
     if (match(SourceTokenKind::LeftParen)) {
       const auto start = previous();
       if (match(SourceTokenKind::RightParen))

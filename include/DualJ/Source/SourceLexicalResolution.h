@@ -16,11 +16,14 @@ struct LexicalScopeIdTag;
 struct LexicalDeclarationIdTag;
 struct LexicalCallableIdTag;
 struct CallableSymbolIdTag;
+struct MathematicalOccurrenceIdTag;
 
 using LexicalScopeId = semantics::StrongId<LexicalScopeIdTag>;
 using LexicalDeclarationId = semantics::StrongId<LexicalDeclarationIdTag>;
 using LexicalCallableId = semantics::StrongId<LexicalCallableIdTag>;
 using CallableSymbolId = semantics::StrongId<CallableSymbolIdTag>;
+using MathematicalOccurrenceId =
+    semantics::StrongId<MathematicalOccurrenceIdTag>;
 
 enum class SourceLexicalScopeKind : std::uint8_t {
   ProgramRoot,
@@ -44,6 +47,10 @@ enum class SourceLexicalUseKind : std::uint8_t {
   Identifier,
   CallCallee,
   AssignmentTarget,
+  ElementReference,
+  ElementAssignmentTarget,
+  IterationReference,
+  IterationAssignmentTarget,
 };
 
 enum class SourceLexicalResolutionKind : std::uint8_t {
@@ -58,6 +65,7 @@ enum class SourceLexicalDiagnosticKind : std::uint8_t {
   DuplicateBindingInScope,
   AssignmentTargetResolutionError,
   CaptureSemanticsUnavailable,
+  UnknownQuantityBaseBinding,
 };
 
 struct SourceLexicalScopeRecord {
@@ -72,6 +80,7 @@ struct SourceLexicalScopeRecord {
 
 struct SourceLexicalDeclarationRecord {
   LexicalDeclarationId id;
+  LexicalNameKey nameKey;
   std::string name;
   SourceLexicalDeclarationKind kind;
   SourceSpan span;
@@ -88,6 +97,7 @@ struct SourceLexicalDeclarationRecord {
 struct SourceLexicalResolutionRecord {
   SourceLexicalUseKind useKind;
   SourceLexicalResolutionKind kind;
+  LexicalNameKey nameKey;
   std::string name;
   SourceSpan span;
   LexicalScopeId useScope;
@@ -97,6 +107,20 @@ struct SourceLexicalResolutionRecord {
   std::optional<CallableSymbolId> symbol;
   bool callableBoundaryCrossed = false;
   bool introducedImplicitBinding = false;
+};
+
+// Renderer-neutral, one-way frontend facts. The symbol and decimal label form
+// the mathematical payload; useKind preserves semantic distinction even when
+// different source structures have the same payload.
+struct MathematicalPresentationDescriptor {
+  MathematicalOccurrenceId occurrence;
+  QuantitySymbolId symbol;
+  std::optional<DecimalQuantityLabel> presentationLabel;
+  MathematicalSymbolUseKind useKind;
+  SourceSpan span;
+  std::string sourceSpelling;
+  std::optional<semantics::BindingId> binding;
+  std::optional<semantics::BindingId> baseBinding;
 };
 
 struct SourceLexicalDiagnostic {
@@ -121,6 +145,7 @@ struct SourceLexicalResolutionResult {
   std::vector<SourceLexicalResolutionRecord> resolutions;
   std::vector<SourceLexicalDiagnostic> diagnostics;
   std::vector<SourceLexicalCallableRecord> callables;
+  std::vector<MathematicalPresentationDescriptor> mathematicalOccurrences;
 
   [[nodiscard]] const SourceLexicalScopeRecord*
   findScope(LexicalScopeId id) const;
@@ -132,6 +157,8 @@ struct SourceLexicalResolutionResult {
   findResolution(SourceSpan span, SourceLexicalUseKind kind) const;
   [[nodiscard]] const SourceLexicalCallableRecord*
   findCallable(SourceSpan functionSpan) const;
+  [[nodiscard]] const MathematicalPresentationDescriptor*
+  findMathematicalOccurrence(SourceSpan span) const;
 };
 
 struct SourceLexicalAnalysis {

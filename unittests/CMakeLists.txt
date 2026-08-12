@@ -149,6 +149,31 @@ add_custom_target(check-dualj-lexical-resolution
   USES_TERMINAL
 )
 
+add_executable(DualJQuantitySymbolTests EXCLUDE_FROM_ALL
+  DualJ/Source/QuantitySymbolTest.cpp
+)
+
+target_link_libraries(DualJQuantitySymbolTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJQuantitySymbolTests
+  PRIVATE
+    cxx_std_20
+)
+
+target_compile_definitions(DualJQuantitySymbolTests
+  PRIVATE
+    DUALJ_SOURCE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/DualJ/Source/Fixtures"
+)
+
+add_custom_target(check-dualj-quantity-symbols
+  COMMAND $<TARGET_FILE:DualJQuantitySymbolTests>
+  DEPENDS DualJQuantitySymbolTests
+  USES_TERMINAL
+)
+
 add_executable(DualJSourceResultTests EXCLUDE_FROM_ALL
   DualJ/Source/SourceResultProducerTest.cpp
 )
@@ -175,6 +200,7 @@ add_custom_target(check-dualj-source-results
   DEPENDS
     DualJSourceSyntaxTests
     DualJLexicalResolutionTests
+    DualJQuantitySymbolTests
     DualJSourceResultTests
   USES_TERMINAL
 )

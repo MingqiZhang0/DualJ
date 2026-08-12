@@ -1,0 +1,25 @@
+function quantity_scopes(flag: Bool)
+  \\psi = 1
+  if flag
+    \\psi: Int64 = \\psi
+    \\psi
+  end
+  \\psi
+end
+
+function quantity_loop(states: Int64)
+  \\psi = 1
+  for \\psi in states
+    \\psi
+  end
+  \\psi
+end
+
+function quantity_capture()
+  psi = 1
+  \\psi = 2
+  \\psi_{0} = 3
+  function quantity_capture_inner()
+    \\psi
+  end
+end

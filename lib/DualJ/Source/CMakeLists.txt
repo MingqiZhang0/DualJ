@@ -1,4 +1,5 @@
 add_library(DualJSourceFrontend STATIC
+  QuantitySymbol.cpp
   SourceSyntax.cpp
   SourceLexicalResolution.cpp
   SourceResultProducer.cpp

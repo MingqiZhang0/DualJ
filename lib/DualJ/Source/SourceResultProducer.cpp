@@ -250,6 +250,9 @@ private:
       case SourceLexicalDiagnosticKind::CaptureSemanticsUnavailable:
         kind = SourceDiagnosticKind::CaptureSemanticsUnavailable;
         break;
+      case SourceLexicalDiagnosticKind::UnknownQuantityBaseBinding:
+        kind = SourceDiagnosticKind::UnknownQuantityBaseBinding;
+        break;
       }
       addDiagnostic(frame, kind, diagnostic.span, diagnostic.message);
     }
@@ -680,6 +683,11 @@ private:
     case SourceSyntaxKind::Discard:
       return analyzeDiscard(node, demanded, reachable, frame);
     case SourceSyntaxKind::Assignment:
+      if (node.quantityOccurrence.has_value() &&
+          node.quantityOccurrence->useKind !=
+              MathematicalSymbolUseKind::Variable)
+        return analyzeQuantityReferenceAssignment(node, demanded, reachable,
+                                                  frame);
       return analyzeAssignment(node, demanded, reachable, frame);
     case SourceSyntaxKind::VariableDeclaration:
       return analyzeVariableDeclaration(node, demanded, reachable, frame);
@@ -713,7 +721,11 @@ private:
     case SourceSyntaxKind::UnitLiteral:
       return valueEffect(unitValue(node.span), demanded, reachable);
     case SourceSyntaxKind::Identifier:
+    case SourceSyntaxKind::MathematicalVariable:
       return analyzeIdentifier(node, demanded, reachable, frame);
+    case SourceSyntaxKind::MathematicalElementReference:
+    case SourceSyntaxKind::MathematicalIterationReference:
+      return analyzeQuantityReference(node, demanded, reachable, frame);
     case SourceSyntaxKind::Call:
       return analyzeCall(node, demanded, reachable, frame);
     case SourceSyntaxKind::Binary:
@@ -1060,6 +1072,67 @@ private:
     if (firstBinding) frame.bindings.push_back(std::move(destination));
     else *destinationPosition = destination;
     return true;
+  }
+
+  [[nodiscard]] Effect analyzeQuantityReference(const SourceSyntaxNode& node,
+                                                bool,
+                                                bool reachable,
+                                                Frame& frame) {
+    Effect effect;
+    if (!reachable) return effect;
+    const bool element = node.quantityOccurrence->useKind ==
+                         MathematicalSymbolUseKind::Element;
+    const auto useKind = element ? SourceLexicalUseKind::ElementReference
+                                 : SourceLexicalUseKind::IterationReference;
+    const auto* resolution = lexicalResolution(node, useKind);
+    if (resolution == nullptr ||
+        resolution->kind == SourceLexicalResolutionKind::Unresolved ||
+        resolution->kind == SourceLexicalResolutionKind::CaptureCandidate) {
+      effect.incomplete = true;
+      return effect;
+    }
+    addDiagnostic(
+        frame,
+        element ? SourceDiagnosticKind::ElementReferenceSemanticsUnavailable
+                : SourceDiagnosticKind::IterationReferenceSemanticsUnavailable,
+        node.span,
+        element ? "quantity element read awaits place/projection semantics"
+                : "quantity iteration-reference execution semantics are unavailable");
+    effect.incomplete = true;
+    return effect;
+  }
+
+  [[nodiscard]] Effect analyzeQuantityReferenceAssignment(
+      const SourceSyntaxNode& node,
+      bool,
+      bool reachable,
+      Frame& frame) {
+    auto rhs = analyzeNode(*node.children.front(), true, reachable, frame);
+    Effect result;
+    if (reachable && rhs.normalReachable) {
+      const bool element = node.quantityOccurrence->useKind ==
+                           MathematicalSymbolUseKind::Element;
+      const auto useKind =
+          element ? SourceLexicalUseKind::ElementAssignmentTarget
+                  : SourceLexicalUseKind::IterationAssignmentTarget;
+      const auto* resolution = lexicalResolution(node, useKind);
+      if (resolution != nullptr &&
+          resolution->kind == SourceLexicalResolutionKind::LocalBinding &&
+          resolution->binding.has_value())
+        addDiagnostic(
+            frame,
+            element
+                ? SourceDiagnosticKind::ElementAssignmentSemanticsUnavailable
+                : SourceDiagnosticKind::IterationAssignmentSemanticsUnavailable,
+            node.nameSpan.value_or(node.span),
+            element
+                ? "quantity element assignment awaits place/mutation semantics"
+                : "quantity iteration-reference assignment semantics are unavailable");
+      result.incomplete = true;
+    }
+    rhs.normals.clear();
+    mergeAbrupt(result, std::move(rhs));
+    return result;
   }
 
   [[nodiscard]] Effect analyzeAssignment(const SourceSyntaxNode& node,

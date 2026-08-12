@@ -1,7 +1,9 @@
 #include "DualJ/Source/SourceLexicalResolution.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <optional>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 
@@ -45,11 +47,27 @@ SourceLexicalResolutionResult::findCallable(SourceSpan functionSpan) const {
   return nullptr;
 }
 
+const MathematicalPresentationDescriptor*
+SourceLexicalResolutionResult::findMathematicalOccurrence(
+    SourceSpan span) const {
+  for (const auto& occurrence : mathematicalOccurrences)
+    if (occurrence.span == span) return &occurrence;
+  return nullptr;
+}
+
+static_assert(!std::is_same_v<LexicalScopeId, semantics::BindingId>);
+static_assert(!std::is_same_v<LexicalScopeId, semantics::CleanupScopeId>);
+static_assert(!std::is_same_v<semantics::BindingId,
+                              semantics::ValueInstanceId>);
+static_assert(!std::is_same_v<MathematicalOccurrenceId,
+                              semantics::BindingId>);
+
 namespace {
 
 struct ScopeState {
   SourceLexicalScopeRecord record;
-  std::unordered_map<std::string, LexicalDeclarationId> names;
+  std::unordered_map<LexicalNameKey, LexicalDeclarationId, LexicalNameKeyHash>
+      names;
 };
 
 struct LookupResult {
@@ -69,6 +87,14 @@ public:
     result_.scopes.reserve(scopes_.size());
     for (auto& scope : scopes_)
       result_.scopes.push_back(std::move(scope.record));
+    std::sort(result_.mathematicalOccurrences.begin(),
+              result_.mathematicalOccurrences.end(),
+              [](const auto& lhs, const auto& rhs) {
+                return lhs.span.begin.offset < rhs.span.begin.offset;
+              });
+    std::uint64_t occurrence = 1;
+    for (auto& descriptor : result_.mathematicalOccurrences)
+      descriptor.occurrence = MathematicalOccurrenceId{occurrence++};
     return std::move(result_);
   }
 
@@ -118,12 +144,12 @@ private:
   }
 
   [[nodiscard]] LookupResult lookup(LexicalScopeId scope,
-                                    std::string_view name) const {
+                                    const LexicalNameKey& name) const {
     auto cursor = std::optional<LexicalScopeId>{scope};
     bool crossed = false;
     while (cursor.has_value()) {
       const auto& state = scopeState(*cursor);
-      const auto position = state.names.find(std::string{name});
+      const auto position = state.names.find(name);
       if (position != state.names.end())
         return LookupResult{declaration(position->second), crossed};
       if (state.record.parentCrossesCallableBoundary) crossed = true;
@@ -133,7 +159,8 @@ private:
   }
 
   [[nodiscard]] std::optional<LexicalDeclarationId>
-  nearestOuterDeclaration(LexicalScopeId scope, std::string_view name) const {
+  nearestOuterDeclaration(LexicalScopeId scope,
+                          const LexicalNameKey& name) const {
     const auto& current = scopeState(scope).record;
     if (!current.parent.has_value()) return std::nullopt;
     const auto found = lookup(*current.parent, name);
@@ -143,14 +170,16 @@ private:
 
   [[nodiscard]] SourceLexicalDeclarationRecord&
   declareName(LexicalScopeId scope,
+              LexicalNameKey nameKey,
               std::string name,
               SourceLexicalDeclarationKind kind,
               SourceSpan span,
               bool assignable) {
     auto& state = scopeState(scope);
     const auto id = LexicalDeclarationId{nextDeclaration_++};
-    const auto duplicate = state.names.find(name);
+    const auto duplicate = state.names.find(nameKey);
     SourceLexicalDeclarationRecord record{id,
+                                          std::move(nameKey),
                                           std::move(name),
                                           kind,
                                           span,
@@ -163,10 +192,11 @@ private:
                                           assignable,
                                           duplicate == state.names.end()};
     if (record.valid) {
-      record.shadowedDeclaration = nearestOuterDeclaration(scope, record.name);
+      record.shadowedDeclaration =
+          nearestOuterDeclaration(scope, record.nameKey);
       if (assignable) record.binding = semantics::BindingId{nextBinding_++};
       else record.symbol = CallableSymbolId{nextSymbol_++};
-      state.names.emplace(record.name, id);
+      state.names.emplace(record.nameKey, id);
     } else {
       result_.diagnostics.push_back(SourceLexicalDiagnostic{
           SourceLexicalDiagnosticKind::DuplicateBindingInScope, span,
@@ -178,14 +208,100 @@ private:
     return result_.declarations.back();
   }
 
-  void recordUse(SourceLexicalUseKind useKind,
-                 std::string_view name,
-                 SourceSpan span,
-                 LexicalScopeId scope) {
-    const auto found = lookup(scope, name);
+  [[nodiscard]] static LexicalNameKey
+  quantityVariableKey(const SourceQuantityOccurrenceSyntax& occurrence) {
+    return LexicalNameKey::quantityName(
+        QuantityName{occurrence.symbol, occurrence.label});
+  }
+
+  [[nodiscard]] static LexicalNameKey
+  quantityBaseKey(const SourceQuantityOccurrenceSyntax& occurrence) {
+    return LexicalNameKey::quantityName(
+        QuantityName{occurrence.symbol, std::nullopt});
+  }
+
+  void recordPresentation(
+      const SourceQuantityOccurrenceSyntax& occurrence,
+      SourceSpan span,
+      std::string_view spelling,
+      std::optional<semantics::BindingId> binding,
+      std::optional<semantics::BindingId> baseBinding) {
+    result_.mathematicalOccurrences.push_back(
+        MathematicalPresentationDescriptor{
+            MathematicalOccurrenceId{0}, occurrence.symbol, occurrence.label,
+            occurrence.useKind, span, std::string{spelling}, binding,
+            baseBinding});
+  }
+
+  void recordQuantityReference(const SourceSyntaxNode& node,
+                               LexicalScopeId scope,
+                               bool assignmentTarget) {
+    const auto& occurrence = *node.quantityOccurrence;
+    const auto key = quantityBaseKey(occurrence);
+    const auto found = lookup(scope, key);
+    const auto element =
+        occurrence.useKind == MathematicalSymbolUseKind::Element;
+    const auto useKind =
+        element ? (assignmentTarget
+                       ? SourceLexicalUseKind::ElementAssignmentTarget
+                       : SourceLexicalUseKind::ElementReference)
+                : (assignmentTarget
+                       ? SourceLexicalUseKind::IterationAssignmentTarget
+                       : SourceLexicalUseKind::IterationReference);
     SourceLexicalResolutionRecord record{
         useKind,
         SourceLexicalResolutionKind::Unresolved,
+        key,
+        node.text,
+        node.nameSpan.value_or(node.span),
+        scope,
+        scopeState(scope).record.callableOwner,
+        std::nullopt,
+        std::nullopt,
+        std::nullopt,
+        found.callableBoundaryCrossed,
+        false};
+    if (found.declaration == nullptr) {
+      result_.diagnostics.push_back(SourceLexicalDiagnostic{
+          SourceLexicalDiagnosticKind::UnknownQuantityBaseBinding,
+          record.span,
+          "quantity element or iteration reference has no visible base binding",
+          record.callableOwner,
+          std::nullopt});
+    } else {
+      record.declaration = found.declaration->id;
+      record.binding = found.declaration->binding;
+      record.symbol = found.declaration->symbol;
+      if (found.declaration->binding.has_value() &&
+          found.callableBoundaryCrossed) {
+        record.kind = SourceLexicalResolutionKind::CaptureCandidate;
+        result_.diagnostics.push_back(SourceLexicalDiagnostic{
+            SourceLexicalDiagnosticKind::CaptureSemanticsUnavailable,
+            record.span,
+            "quantity base binding requires unavailable capture semantics",
+            record.callableOwner,
+            found.declaration->id});
+      } else if (found.declaration->binding.has_value()) {
+        record.kind = SourceLexicalResolutionKind::LocalBinding;
+      } else {
+        record.kind = SourceLexicalResolutionKind::InvalidAssignmentTarget;
+      }
+    }
+    recordPresentation(occurrence, record.span, node.text, std::nullopt,
+                       record.binding);
+    result_.resolutions.push_back(std::move(record));
+  }
+
+  void recordUse(SourceLexicalUseKind useKind,
+                 const LexicalNameKey& nameKey,
+                 std::string_view name,
+                 SourceSpan span,
+                 LexicalScopeId scope) {
+    const auto found = lookup(scope, nameKey);
+    SourceLexicalResolutionRecord record{
+        useKind,
+        SourceLexicalResolutionKind::Unresolved,
+        nameKey,
         std::string{name},
         span,
         scope,
@@ -216,12 +332,14 @@ private:
   }
 
   void recordAssignment(std::string_view name,
+                        const LexicalNameKey& nameKey,
                         SourceSpan span,
                         LexicalScopeId scope) {
-    const auto found = lookup(scope, name);
+    const auto found = lookup(scope, nameKey);
     SourceLexicalResolutionRecord record{
         SourceLexicalUseKind::AssignmentTarget,
         SourceLexicalResolutionKind::Unresolved,
+        nameKey,
         std::string{name},
         span,
         scope,
@@ -233,7 +351,7 @@ private:
         false};
     if (found.declaration == nullptr) {
       auto& introduced = declareName(
-          scope, std::string{name},
+          scope, nameKey, std::string{name},
           SourceLexicalDeclarationKind::ImplicitVariable, span, true);
       record.kind = SourceLexicalResolutionKind::LocalBinding;
       record.declaration = introduced.id;
@@ -266,20 +384,35 @@ private:
 
   void visitFunction(const SourceSyntaxNode& node, LexicalScopeId scope) {
     const auto nameSpan = node.nameSpan.value_or(node.span);
-    auto& symbol = declareName(scope, node.text,
-                               SourceLexicalDeclarationKind::FunctionSymbol,
-                               nameSpan, false);
+    std::optional<LexicalDeclarationId> symbolDeclaration;
+    if (node.nameSpan.has_value()) {
+      auto& symbol =
+          declareName(scope, LexicalNameKey::ordinary(node.text), node.text,
+                      SourceLexicalDeclarationKind::FunctionSymbol, nameSpan,
+                      false);
+      if (symbol.valid) symbolDeclaration = symbol.id;
+    }
     const auto callable = LexicalCallableId{nextCallable_++};
     const auto root = createScope(SourceLexicalScopeKind::CallableRoot,
                                   node.span, scope, callable, true);
     result_.callables.push_back(SourceLexicalCallableRecord{
-        callable, node.text, node.span, root,
-        symbol.valid ? std::optional<LexicalDeclarationId>{symbol.id}
-                     : std::nullopt});
-    for (const auto& parameter : node.parameters)
-      static_cast<void>(declareName(root, parameter.name,
-                                    SourceLexicalDeclarationKind::Parameter,
-                                    parameter.span, true));
+        callable, node.text, node.span, root, symbolDeclaration});
+    for (const auto& parameter : node.parameters) {
+      const auto key = parameter.quantityName.has_value()
+                           ? LexicalNameKey::quantityName(*parameter.quantityName)
+                           : LexicalNameKey::ordinary(parameter.name);
+      auto& declaration =
+          declareName(root, key, parameter.name,
+                      SourceLexicalDeclarationKind::Parameter, parameter.span,
+                      true);
+      if (parameter.quantityName.has_value())
+        recordPresentation(
+            SourceQuantityOccurrenceSyntax{
+                parameter.quantityName->symbol,
+                parameter.quantityName->identityLabel,
+                MathematicalSymbolUseKind::Variable},
+            parameter.span, parameter.name, declaration.binding, std::nullopt);
+    }
     if (!node.children.empty()) visitNode(*node.children.front(), root);
   }
 
@@ -320,22 +453,60 @@ private:
       return;
     case SourceSyntaxKind::Assignment:
       if (!node.children.empty()) visitNode(*node.children.front(), scope);
-      recordAssignment(node.text, node.nameSpan.value_or(node.span), scope);
+      if (node.quantityOccurrence.has_value()) {
+        if (node.quantityOccurrence->useKind ==
+            MathematicalSymbolUseKind::Variable) {
+          recordAssignment(
+              node.text, quantityVariableKey(*node.quantityOccurrence),
+              node.nameSpan.value_or(node.span), scope);
+          const auto& resolution = result_.resolutions.back();
+          recordPresentation(*node.quantityOccurrence,
+                             node.nameSpan.value_or(node.span), node.text,
+                             resolution.binding, std::nullopt);
+        } else {
+          recordQuantityReference(node, scope, true);
+        }
+      } else {
+        recordAssignment(node.text, LexicalNameKey::ordinary(node.text),
+                         node.nameSpan.value_or(node.span), scope);
+      }
       return;
     case SourceSyntaxKind::VariableDeclaration:
       if (!node.children.empty()) visitNode(*node.children.front(), scope);
-      static_cast<void>(declareName(
-          scope, node.text, SourceLexicalDeclarationKind::ExplicitVariable,
-          node.nameSpan.value_or(node.span), true));
+      if (node.quantityOccurrence.has_value()) {
+        auto& declaration = declareName(
+            scope, quantityVariableKey(*node.quantityOccurrence), node.text,
+            SourceLexicalDeclarationKind::ExplicitVariable,
+            node.nameSpan.value_or(node.span), true);
+        recordPresentation(*node.quantityOccurrence,
+                           node.nameSpan.value_or(node.span), node.text,
+                           declaration.binding, std::nullopt);
+      } else {
+        static_cast<void>(declareName(
+            scope, LexicalNameKey::ordinary(node.text), node.text,
+            SourceLexicalDeclarationKind::ExplicitVariable,
+            node.nameSpan.value_or(node.span), true));
+      }
       return;
     case SourceSyntaxKind::For: {
       visitNode(*node.children.front(), scope);
       const auto bodyScope =
           createScope(SourceLexicalScopeKind::ForBody, node.children[1]->span,
                       scope, scopeState(scope).record.callableOwner, false);
-      static_cast<void>(declareName(bodyScope, node.text,
-                                    SourceLexicalDeclarationKind::LoopBinder,
-                                    node.nameSpan.value_or(node.span), true));
+      if (node.quantityOccurrence.has_value()) {
+        auto& declaration = declareName(
+            bodyScope, quantityVariableKey(*node.quantityOccurrence), node.text,
+            SourceLexicalDeclarationKind::LoopBinder,
+            node.nameSpan.value_or(node.span), true);
+        recordPresentation(*node.quantityOccurrence,
+                           node.nameSpan.value_or(node.span), node.text,
+                           declaration.binding, std::nullopt);
+      } else {
+        static_cast<void>(declareName(
+            bodyScope, LexicalNameKey::ordinary(node.text), node.text,
+            SourceLexicalDeclarationKind::LoopBinder,
+            node.nameSpan.value_or(node.span), true));
+      }
       visitNode(*node.children[1], bodyScope);
       return;
     }
@@ -348,10 +519,24 @@ private:
       return;
     }
     case SourceSyntaxKind::Identifier:
-      recordUse(SourceLexicalUseKind::Identifier, node.text, node.span, scope);
+      recordUse(SourceLexicalUseKind::Identifier,
+                LexicalNameKey::ordinary(node.text), node.text, node.span,
+                scope);
+      return;
+    case SourceSyntaxKind::MathematicalVariable:
+      recordUse(SourceLexicalUseKind::Identifier,
+                quantityVariableKey(*node.quantityOccurrence), node.text,
+                node.span, scope);
+      recordPresentation(*node.quantityOccurrence, node.span, node.text,
+                         result_.resolutions.back().binding, std::nullopt);
+      return;
+    case SourceSyntaxKind::MathematicalElementReference:
+    case SourceSyntaxKind::MathematicalIterationReference:
+      recordQuantityReference(node, scope, false);
       return;
     case SourceSyntaxKind::Call:
-      recordUse(SourceLexicalUseKind::CallCallee, node.text,
+      recordUse(SourceLexicalUseKind::CallCallee,
+                LexicalNameKey::ordinary(node.text), node.text,
                 node.nameSpan.value_or(node.span), scope);
       for (const auto& child : node.children)
         visitNode(*child, scope);

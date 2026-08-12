@@ -9,6 +9,8 @@
 #include <string_view>
 #include <vector>
 
+#include "DualJ/Source/QuantitySymbol.h"
+
 namespace dualj::source {
 
 struct SourcePosition {
@@ -30,6 +32,8 @@ enum class SourceTokenKind : std::uint8_t {
   EndOfFile,
   Newline,
   Identifier,
+  QuantitySymbolCandidate,
+  MalformedBackslashRun,
   Integer,
   Float,
   KwFunction,
@@ -47,6 +51,11 @@ enum class SourceTokenKind : std::uint8_t {
   KwFalse,
   LeftParen,
   RightParen,
+  LeftBrace,
+  RightBrace,
+  LeftBracket,
+  RightBracket,
+  Underscore,
   Comma,
   Colon,
   Semicolon,
@@ -56,6 +65,7 @@ enum class SourceTokenKind : std::uint8_t {
   Minus,
   Star,
   Slash,
+  LeftDivide,
   Less,
   LessEqual,
   EqualEqual,
@@ -71,6 +81,16 @@ struct SourceToken {
 
 enum class SourceSyntaxDiagnosticKind : std::uint8_t {
   UnknownCharacter,
+  MalformedBackslashRun,
+  MissingQuantityCommand,
+  InvalidQuantitySymbol,
+  MalformedQuantityIdentitySuffix,
+  MalformedQuantityElementSuffix,
+  MalformedQuantityIterationSuffix,
+  LeadingZeroDecimalLabel,
+  IllegalWhitespaceInQuantityOccurrence,
+  UnsupportedSymbolicQuantityLabel,
+  QuantityFunctionDeclarationUnsupported,
   UnexpectedToken,
   ExpectedExpression,
   ExpectedIdentifier,
@@ -97,8 +117,15 @@ struct SourceTypeReferenceSyntax {
 
 struct SourceParameterSyntax {
   std::string name;
+  std::optional<QuantityName> quantityName;
   std::optional<SourceTypeReferenceSyntax> type;
   SourceSpan span;
+};
+
+struct SourceQuantityOccurrenceSyntax {
+  QuantitySymbolId symbol;
+  std::optional<DecimalQuantityLabel> label;
+  MathematicalSymbolUseKind useKind;
 };
 
 enum class SourceSyntaxKind : std::uint8_t {
@@ -119,6 +146,9 @@ enum class SourceSyntaxKind : std::uint8_t {
   BoolLiteral,
   UnitLiteral,
   Identifier,
+  MathematicalVariable,
+  MathematicalElementReference,
+  MathematicalIterationReference,
   Call,
   Binary,
 };
@@ -131,6 +161,7 @@ struct SourceSyntaxNode {
   SourceSpan span;
   std::string text;
   std::optional<SourceSpan> nameSpan;
+  std::optional<SourceQuantityOccurrenceSyntax> quantityOccurrence;
   std::vector<SourceParameterSyntax> parameters;
   std::optional<SourceTypeReferenceSyntax> resultType;
   std::vector<std::unique_ptr<SourceSyntaxNode>> children;
