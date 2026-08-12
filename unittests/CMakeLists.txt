@@ -76,6 +76,7 @@ target_compile_features(DualJContractProjectionOriginRuntimeTests
 
 add_executable(DualJResultProjectionRuntimeTests EXCLUDE_FROM_ALL
   DualJ/Semantics/ResultProjectionIntegrationTest.cpp
+  DualJ/Semantics/FunctionResultProjectionBridgeTest.cpp
 )
 
 target_link_libraries(DualJResultProjectionRuntimeTests
