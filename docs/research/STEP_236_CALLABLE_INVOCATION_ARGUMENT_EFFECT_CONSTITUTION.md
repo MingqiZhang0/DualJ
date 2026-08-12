@@ -5,6 +5,11 @@ Status: **RESEARCH ONLY**
 
 Production status: **PRODUCTION NOT AUTHORIZED**
 
+Step 236-A amendment (2026-08-12): quantity-identifier examples use the exact
+Step-234 double-backslash source spelling (for example, `\\psi`). Previous
+single-backslash forms were documentation defects; callable semantics are
+unchanged.
+
 This document freezes the source-semantic meaning of invoking a resolved
 DualJ callable. It does not implement call resolution, effect inference,
 mutation, Consume syntax, an interprocedural solver, FFI, or backend
@@ -949,10 +954,10 @@ energy2 = expectation(H, psi)
 
 ## 33. Quantity-symbol neutrality
 
-`x`, `\psi`, `\Sigma`, `\pi`, and `\hbar` use exactly the same call laws once
+`x`, `\\psi`, `\\Sigma`, `\\pi`, and `\\hbar` use exactly the same call laws once
 lexical resolution produces their BindingIds. Quantity spelling changes no
 access, ownership, escape, alias, cleanup, result, or completion fact.
-`\pi` and `\hbar` have no builtin constant or physical meaning. If declared as
+`\\pi` and `\\hbar` have no builtin constant or physical meaning. If declared as
 variables, they are ordinary argument values.
 
 ## 34. Required adversarial source/semantic matrix
@@ -1019,14 +1024,14 @@ cleanup; and legality/diagnostic.
 | 42 parameter rename | same argument states | `P0` unchanged; `x` -> `state` | no semantic change | Bp spelling changes only | same | same | compatible |
 | 43 two bindings, same ValueInstance | `Ba:V1/Oa`, `Bb:V1/b` (legal alias) | any non-double-C pair | compare ValueInstance/provenance, not names | alias behavior follows matrix | declared relation names slot, not binding | Oa remains owner for R/M; if one C, Oa transfers and Bb expires after call | legal subject to matrix/lifetime |
 | 44 branch-local argument | outer `Bf`; arm local `Bt:Vt/Ot` | call P0:R in that arm | create/call only on reached arm | Bp borrows Vt in call | result cannot borrow past Bt scope unless lifetime fits | Ot cleans at arm exit; no binding escapes join | legal local call; escaping borrow rejected |
-| 45 quantity variable argument | `Bpsi:V1/O1` from declared `\psi` | P0:R/M/C as ordinary | lexical ID then normal rule | no quantity-special carrier | ordinary relation | ordinary post/cleanup | legal exactly like `x` |
-| 46 `\pi` ordinary argument | `Bpi:V1` declared variable | P0:R | borrow; no builtin constant substitution | ordinary Bp | ordinary | Bpi unchanged | legal; undeclared remains lexical error |
+| 45 quantity variable argument | `Bpsi:V1/O1` from declared `\\psi` | P0:R/M/C as ordinary | lexical ID then normal rule | no quantity-special carrier | ordinary relation | ordinary post/cleanup | legal exactly like `x` |
+| 46 `\\pi` ordinary argument | `Bpi:V1` declared variable | P0:R | borrow; no builtin constant substitution | ordinary Bp | ordinary | Bpi unchanged | legal; undeclared remains lexical error |
 | 47 caller after callee rebind | `Bv:V1/Ov` | P0:R or M | borrow V1 | Bp rebinds V2 | Unit/independent | `use(v)` sees V1 (possibly mutated only if M action preceded rebind); Ov intact | legal; theorem certificate |
 | 48 caller cleanup after Read | `Bv:V1/Ov` | P0:R | no transfer | Bp never owns cleanup | any nonborrow escape per contract | caller Ov remains and cleans exactly once | legal; callee cleanup would be double-owner bug |
 | 49 caller cleanup after Consume | `Bv:V1/Ov` | P0:C | atomic xfer Ov -> Op | Bp owns/stages/cleans V1 | declared | caller has no Ov and Bv moved | legal; caller cleanup would double-clean |
 | 50 returned owned V after pass-through | `Bv:V1/Ov` | P0:C | caller->callee xfer | Bp stages same V1 before local cleanup | Owned SameValue(P0) | result carrier adopts V1/Oresult; Bv moved | legal; exactly one carrier throughout |
-| 51 `\Sigma` alias mutation | `BS:V1/O1` passed twice | P0:M, P1:R | two borrows | sequential alias semantics | declared | same V1/O1 | legal, symbol-neutral |
-| 52 `\hbar` independent result | `Bh:V1` declared scalar | P0:R | borrow | compute fresh V2 | Owned Independent | Bh unchanged; result owns V2 as applicable | legal, no physical builtin |
+| 51 `\\Sigma` alias mutation | `BS:V1/O1` passed twice | P0:M, P1:R | two borrows | sequential alias semantics | declared | same V1/O1 | legal, symbol-neutral |
+| 52 `\\hbar` independent result | `Bh:V1` declared scalar | P0:R | borrow | compute fresh V2 | Owned Independent | Bh unchanged; result owns V2 as applicable | legal, no physical builtin |
 | 53 Consume + Mutate through different bindings | `Ba:V1/Oa`, `Bb:V1/b` | P0:C, P1:M | one atomic xfer plus mutable alias | Op sole owner; Bp1 may mutate while V1 live | no borrowed result/retention rooted in either actual alias | Ba moved, Bb expired, no caller cleanup | legal with lifetime proof |
 | 54 Consume then independent result | `Bv:V1/Ov` | P0:C | xfer V1 | callee cleans V1, computes V2 | Owned Independent | Bv moved; caller owns V2 only | legal; V1/V2 responsibilities distinct |
 
@@ -1227,7 +1232,7 @@ Required test families:
 14. public compatibility directions for every finite axis and combined
     Breaking-dominates cases;
 15. parameter renaming and resolved-callable identity independent of spelling;
-16. `x`, `\psi`, `\Sigma`, `\pi`, and `\hbar` argument neutrality;
+16. `x`, `\\psi`, `\\Sigma`, `\\pi`, and `\\hbar` argument neutrality;
 17. self-host compiler corpus and theoretical-physics corpus; and
 18. policy/backend negative tests proving no authority creep.
 
