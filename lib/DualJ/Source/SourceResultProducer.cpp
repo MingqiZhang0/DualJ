@@ -34,6 +34,50 @@ SourceExternalResultSemantic SourceExternalResultSemantic::diverges() {
       std::nullopt};
 }
 
+namespace {
+[[nodiscard]] CallableResolution resolveCanonicalDeclaration(
+    ResolvedCallableIdentity identity,
+    const CanonicalCallableContract &contract,
+    std::span<const FunctionResultValueType> arguments) {
+  if (!isCanonicalCallableContractWellFormed(contract))
+    return {CallableResolutionStatus::InvalidCall, std::nullopt,
+            "canonical callable declaration is invalid"};
+  if (contract.parameterTypes().size() != arguments.size() ||
+      !std::equal(arguments.begin(), arguments.end(),
+                  contract.parameterTypes().begin()))
+    return {CallableResolutionStatus::InvalidCall, std::nullopt,
+            "canonical callable signature mismatch"};
+  return {CallableResolutionStatus::Resolved,
+          ResolvedCallable{identity, contract}, {}};
+}
+} // namespace
+
+CallableResolution SourceCanonicalCallableAuthority::resolveInternal(
+    CallableSymbolId symbol,
+    std::span<const FunctionResultValueType> arguments,
+    SourceSpan) const {
+  for (const auto &declaration : internal_)
+    if (declaration.first == symbol)
+      return resolveCanonicalDeclaration(
+          ResolvedCallableIdentity::internal(symbol), declaration.second,
+          arguments);
+  return {CallableResolutionStatus::EffectUnavailable, std::nullopt,
+          "internal callable has no complete provisional contract"};
+}
+
+CallableResolution SourceCanonicalCallableAuthority::resolveExternal(
+    std::string_view spelling,
+    std::span<const FunctionResultValueType> arguments,
+    SourceSpan) const {
+  for (const auto &declaration : external_)
+    if (declaration.name == spelling)
+      return resolveCanonicalDeclaration(
+          ResolvedCallableIdentity::external(declaration.identity),
+          declaration.contract, arguments);
+  return {CallableResolutionStatus::UnknownCallable, std::nullopt,
+          "external canonical declaration was not resolved"};
+}
+
 SourceIterationResolution SourceIterationResolution::knownFreshOwnedElement(
     FunctionResultValueType type) {
   return SourceIterationResolution{
@@ -69,52 +113,133 @@ bool SourceProgramResultAnalysis::successful() const {
 
 namespace {
 
-[[nodiscard]] SourceFlowValueType flowType(FunctionResultValueType type) {
-  return type.kind == FunctionResultValueTypeKind::Unit
-             ? SourceFlowValueType::unit()
-             : SourceFlowValueType::mvm(*type.mvmType);
-}
-
 class ResultProducerFlowAuthority final : public SourceControlFlowAuthority {
 public:
   explicit ResultProducerFlowAuthority(
       const SourceSemanticAuthorities &authorities)
       : authorities_(authorities) {}
 
-  [[nodiscard]] SourceFlowCallResolution
-  resolveCall(std::string_view name,
-              std::span<const SourceFlowValueType> arguments,
-              SourceSpan) const override {
-    for (const auto &callable : authorities_.callables) {
+  [[nodiscard]] CallableResolution resolveInternal(
+      CallableSymbolId symbol,
+      std::span<const FunctionResultValueType> arguments,
+      SourceSpan) const override {
+    for (const auto &declaration : authorities_.canonicalInternalCallables)
+      if (declaration.first == symbol)
+        return resolveCanonicalDeclaration(
+            ResolvedCallableIdentity::internal(symbol), declaration.second,
+            arguments);
+    return {CallableResolutionStatus::EffectUnavailable, std::nullopt,
+            "local callable has no complete provisional contract"};
+  }
+
+  [[nodiscard]] CallableResolution resolveExternal(
+      std::string_view name,
+      std::span<const FunctionResultValueType> arguments,
+      SourceSpan) const override {
+    for (const auto &declaration : authorities_.canonicalCallables)
+      if (declaration.name == name)
+        return resolveCanonicalDeclaration(
+            ResolvedCallableIdentity::external(declaration.identity),
+            declaration.contract, arguments);
+    for (std::size_t ordinal = 0; ordinal < authorities_.callables.size();
+         ++ordinal) {
+      const auto &callable = authorities_.callables[ordinal];
       if (callable.name != name)
         continue;
       if (callable.parameterTypes.size() != arguments.size())
-        return {SourceFlowCallCompletion::Invalid, std::nullopt,
-                std::vector<SourceFlowArgumentEffect>(
-                    arguments.size(), SourceFlowArgumentEffect::Read)};
+        return {CallableResolutionStatus::InvalidCall, std::nullopt,
+                "external declaration arity mismatch"};
       for (std::size_t index = 0; index < arguments.size(); ++index)
-        if (flowType(callable.parameterTypes[index]) != arguments[index])
-          return {SourceFlowCallCompletion::Invalid, std::nullopt,
-                  std::vector<SourceFlowArgumentEffect>(
-                      arguments.size(), SourceFlowArgumentEffect::Read)};
-      if (callable.result.completion == SourceExternalCompletionKind::Diverges)
-        return {SourceFlowCallCompletion::Diverges, std::nullopt,
-                std::vector<SourceFlowArgumentEffect>(
-                    arguments.size(), SourceFlowArgumentEffect::Read)};
-      if (!callable.result.type.has_value())
-        return {SourceFlowCallCompletion::Unavailable, std::nullopt,
-                std::vector<SourceFlowArgumentEffect>(
-                    arguments.size(), SourceFlowArgumentEffect::Unavailable)};
-      // The current source-call contract performs read-only argument access.
-      // Consume/mutate calls require a future explicit effect summary and are
-      // not inferred from result ownership.
-      return {SourceFlowCallCompletion::Normal, flowType(*callable.result.type),
-              std::vector<SourceFlowArgumentEffect>(
-                  arguments.size(), SourceFlowArgumentEffect::Read)};
+        if (callable.parameterTypes[index] != arguments[index])
+          return {CallableResolutionStatus::InvalidCall, std::nullopt,
+                  "external declaration argument type mismatch"};
+
+      std::vector<ParameterContract> parameters;
+      parameters.reserve(arguments.size());
+      for (std::size_t i = 0; i < arguments.size(); ++i)
+        parameters.push_back(ParameterContract{
+            ContractParameterIndex{static_cast<std::uint32_t>(i)},
+            BoundaryOwnership::CallerRetains, AccessPermission::Read,
+            ShapePermission::ShapeStable, StoragePermission::StorageStable});
+
+      const bool diverges = callable.result.completion ==
+                            SourceExternalCompletionKind::Diverges;
+      ResultContract resultContract{
+          ResultOwnership::Owned, ResultRelation::semanticallyIndependent()};
+      std::vector<LifetimeDependency> dependencies;
+      std::optional<FunctionResultTransferMode> transfer;
+      if (!diverges) {
+        if (!callable.result.type.has_value() ||
+            !callable.result.ownership.has_value())
+          return {CallableResolutionStatus::EffectUnavailable, std::nullopt,
+                  "external declaration result summary is incomplete"};
+        resultContract.ownership =
+            *callable.result.ownership == FunctionResultOwnership::Owned
+                ? ResultOwnership::Owned
+                : ResultOwnership::Borrowed;
+        switch (callable.result.relation) {
+        case SourceExternalRelationKind::SemanticallyIndependent:
+          resultContract.relation = ResultRelation::semanticallyIndependent();
+          break;
+        case SourceExternalRelationKind::SameValueAsArgument:
+        case SourceExternalRelationKind::ViewOfArgument: {
+          if (!callable.result.argumentIndex.has_value() ||
+              *callable.result.argumentIndex >= arguments.size())
+            return {CallableResolutionStatus::InvalidCall, std::nullopt,
+                    "external result parameter relation is invalid"};
+          const auto p = ContractParameterIndex{static_cast<std::uint32_t>(
+              *callable.result.argumentIndex)};
+          resultContract.relation =
+              callable.result.relation ==
+                      SourceExternalRelationKind::SameValueAsArgument
+                  ? ResultRelation::sameValueInstanceAs(p)
+                  : ResultRelation::viewOf(p);
+          dependencies.push_back(LifetimeDependency{
+              ContractEntityRef::result(), ContractEntityRef::parameter(p)});
+          break;
+        }
+        case SourceExternalRelationKind::BorrowedLocal:
+          return {CallableResolutionStatus::BorrowedLocalResultInvalid,
+                  std::nullopt,
+                  "external borrowed result is rooted in a callee local"};
+        case SourceExternalRelationKind::BorrowedUnknown:
+          return {CallableResolutionStatus::BorrowedResultRootUnavailable,
+                  std::nullopt,
+                  "external borrowed result root is unavailable"};
+        }
+        if (resultContract.ownership == ResultOwnership::Owned &&
+            callable.result.type->kind == FunctionResultValueTypeKind::Mvm) {
+          if (!callable.result.ownedTransfer.has_value())
+            return {CallableResolutionStatus::EffectUnavailable, std::nullopt,
+                    "external owned result transfer is unavailable"};
+          transfer = *callable.result.ownedTransfer ==
+                             SourceExternalOwnedTransferKind::Move
+                         ? FunctionResultTransferMode::Move
+                         : FunctionResultTransferMode::Copy;
+        }
+      }
+
+      CanonicalCallableContract contract{
+          callable.parameterTypes,
+          diverges ? std::optional<FunctionResultValueType>{}
+                   : callable.result.type,
+          std::move(parameters), resultContract, std::move(dependencies), {},
+          {}, ObservableSemantics{IoPermission::NoIO, PanicPermission::NoPanic,
+                                  NumericContract::Strict},
+          diverges ? CallableCompletion::AlwaysDiverges
+                   : CallableCompletion::NormalOnly,
+          transfer};
+      if (!isCanonicalCallableContractWellFormed(contract))
+        return {CallableResolutionStatus::InvalidCall, std::nullopt,
+                "external declaration does not validate canonically"};
+      return {CallableResolutionStatus::Resolved,
+              ResolvedCallable{ResolvedCallableIdentity::external(
+                                   ExternalCallableId{ordinal + 1}),
+                               std::move(contract)},
+              {}};
     }
-    return {SourceFlowCallCompletion::Invalid, std::nullopt,
-            std::vector<SourceFlowArgumentEffect>(
-                arguments.size(), SourceFlowArgumentEffect::Read)};
+    return {CallableResolutionStatus::UnknownCallable, std::nullopt,
+            "external callable declaration was not resolved"};
   }
 
   [[nodiscard]] SourceFlowIterationResolution
@@ -187,6 +312,7 @@ struct Binding {
   std::optional<UninitializedDiagnosticFact> diagnostic;
   std::optional<FunctionParameterIndex> borrowedParameter;
   std::optional<ValueInstanceId> lastMovedValue;
+  CallCapabilityValidity capabilityValidity = CallCapabilityValidity::Valid;
 };
 
 struct Frame {
@@ -294,8 +420,10 @@ void mergeAbrupt(Effect &destination, Effect source) {
 class Analyzer {
 public:
   Analyzer(const SourceSemanticAuthorities &authorities,
+           const SourceControlFlowAuthority &callAuthority,
            SourceProgramResultAnalysis &result, bool syntaxComplete)
-      : authorities_(authorities), result_(result), lexical_(result.lexical),
+      : authorities_(authorities), callAuthority_(callAuthority),
+        result_(result), lexical_(result.lexical),
         syntaxComplete_(syntaxComplete) {}
 
   void analyzeRoots(const SourceParseResult &parsed) {
@@ -395,6 +523,21 @@ private:
         break;
       case SourceControlFlowDiagnosticKind::IterableEffectUnavailable:
         kind = SourceDiagnosticKind::IterableEffectUnavailable;
+        break;
+      case SourceControlFlowDiagnosticKind::OwnershipTransferUnavailable:
+        kind = SourceDiagnosticKind::OwnershipTransferUnavailable;
+        break;
+      case SourceControlFlowDiagnosticKind::LifetimeViolation:
+        kind = SourceDiagnosticKind::LifetimeViolation;
+        break;
+      case SourceControlFlowDiagnosticKind::AliasConsumeConflict:
+        kind = SourceDiagnosticKind::AliasConsumeConflict;
+        break;
+      case SourceControlFlowDiagnosticKind::UseAfterConsume:
+        kind = SourceDiagnosticKind::UseAfterConsume;
+        break;
+      case SourceControlFlowDiagnosticKind::ResultRelationUnavailable:
+        kind = SourceDiagnosticKind::ResultRelationUnavailable;
         break;
       case SourceControlFlowDiagnosticKind::EnvironmentDomainMismatch:
       case SourceControlFlowDiagnosticKind::EnvironmentTypeMismatch:
@@ -1809,6 +1952,14 @@ private:
       return effect;
     }
     auto *found = findNamedBindingById(frame, *resolution->binding);
+    if (found != nullptr &&
+        found->capabilityValidity != CallCapabilityValidity::Valid) {
+      addDiagnostic(frame, SourceDiagnosticKind::UseAfterConsume, node.span,
+                    "binding alias is rooted in a consumed value");
+      Effect effect;
+      effect.incomplete = true;
+      return effect;
+    }
     if (frame.abstractFlowMode) {
       const auto *flow = flowFactBefore(node, *resolution->binding, frame);
       if (flow == nullptr || flow->core.init != InitState::Initialized) {
@@ -1923,8 +2074,21 @@ private:
       argument.normals.clear();
       mergeAbrupt(result, std::move(argument));
     }
-    if (!continuation)
+    if (!continuation) {
+      // Earlier argument temporaries remain real side effects, but the outer
+      // boundary is unreachable. Discharge their still-caller-owned cleanup
+      // responsibilities on the argument abrupt route exactly once.
+      for (const auto &argument : arguments) {
+        if (!argument.sourceValue.has_value() ||
+            !argument.sourceBinding.has_value() ||
+            findNamedBindingById(frame, *argument.sourceBinding) != nullptr)
+          continue;
+        for (auto &obligation : frame.cleanup)
+          if (obligation.value == *argument.sourceValue && obligation.active)
+            obligation.active = false;
+      }
       return result;
+    }
 
     const auto *lexicalCallee =
         lexicalResolution(node, SourceLexicalUseKind::CallCallee);
@@ -1940,103 +2104,211 @@ private:
       result.incomplete = true;
       return result;
     }
+    std::vector<FunctionResultValueType> argumentTypes;
+    argumentTypes.reserve(arguments.size());
+    for (const auto &argument : arguments)
+      argumentTypes.push_back(argument.type);
+    CallableResolution resolved{CallableResolutionStatus::UnknownCallable,
+                                std::nullopt, {}};
     if (lexicalCallee != nullptr &&
-        lexicalCallee->kind == SourceLexicalResolutionKind::LexicalSymbol) {
-      addDiagnostic(frame, SourceDiagnosticKind::AnalysisIncomplete, node.span,
-                    "local callable execution semantics are not available");
+        lexicalCallee->kind == SourceLexicalResolutionKind::LexicalSymbol &&
+        lexicalCallee->symbol.has_value())
+      resolved = callAuthority_.resolveInternal(
+          *lexicalCallee->symbol, argumentTypes, node.span);
+    else
+      resolved = callAuthority_.resolveExternal(
+          node.text, argumentTypes, node.span);
+    if (resolved.status != CallableResolutionStatus::Resolved ||
+        !resolved.callable.has_value()) {
+      SourceDiagnosticKind resolutionDiagnostic =
+          SourceDiagnosticKind::ExpressionEffectUnavailable;
+      if (resolved.status == CallableResolutionStatus::UnknownCallable)
+        resolutionDiagnostic = SourceDiagnosticKind::UnknownCallable;
+      else if (resolved.status ==
+               CallableResolutionStatus::BorrowedLocalResultInvalid)
+        resolutionDiagnostic = SourceDiagnosticKind::InvalidBorrowedResultEscape;
+      else if (resolved.status ==
+               CallableResolutionStatus::BorrowedResultRootUnavailable)
+        resolutionDiagnostic = SourceDiagnosticKind::BorrowedResultLifetimeUnknown;
+      addDiagnostic(frame, resolutionDiagnostic, node.span,
+                    resolved.message.empty()
+                        ? "call has no complete canonical callable contract"
+                        : resolved.message);
       result.incomplete = true;
       return result;
     }
 
-    const SourceKnownCallable *callable = nullptr;
-    for (const auto &candidate : authorities_.callables) {
-      if (candidate.name == node.text) {
-        callable = &candidate;
+    auto ownsCleanup = [&](ValueInstanceId value) {
+      for (const auto &obligation : frame.cleanup)
+        if (obligation.value == value && obligation.active)
+          return true;
+      return false;
+    };
+    std::vector<CallCallerBindingState> callerState;
+    callerState.reserve(frame.bindings.size());
+    for (const auto &binding : frame.bindings) {
+      const auto identity = binding.fact.identity;
+      const auto cleanup = identity.exactValue().has_value() &&
+                           ownsCleanup(*identity.exactValue());
+      callerState.push_back(CallCallerBindingState{
+          binding.fact.binding, binding.fact.type, binding.fact.init, identity,
+          identity,
+          binding.borrowedParameter.has_value()
+              ? CallArgumentOwnership::Borrowed
+              : CallArgumentOwnership::Owned,
+          cleanup, binding.capabilityValidity});
+    }
+    std::vector<EvaluatedCallArgument> observations;
+    observations.reserve(arguments.size());
+    for (const auto &argument : arguments) {
+      const auto value = argument.sourceValue.has_value()
+                             ? IdentityState::exact(*argument.sourceValue)
+                             : IdentityState::unknown();
+      const auto root = argument.lifetimeSource.has_value()
+                            ? IdentityState::exact(*argument.lifetimeSource)
+                            : value;
+      const bool named = argument.sourceBinding.has_value() &&
+                         findNamedBindingById(frame,
+                                              *argument.sourceBinding) != nullptr;
+      observations.push_back(EvaluatedCallArgument{
+          argument.type, value, root, argument.sourceBinding,
+          argument.ownership == FunctionResultOwnership::Owned
+              ? CallArgumentOwnership::Owned
+              : CallArgumentOwnership::Borrowed,
+          argument.sourceValue.has_value() &&
+              ownsCleanup(*argument.sourceValue),
+          !named, CallCapabilityValidity::Valid, argument.span});
+    }
+    const auto applied = applyCanonicalCallSite(
+        *resolved.callable, observations, callerState, node.span);
+    if (!applied.application.has_value()) {
+      const auto &diagnostic = *applied.diagnostic;
+      SourceDiagnosticKind kind = SourceDiagnosticKind::ExpressionEffectUnavailable;
+      switch (diagnostic.kind) {
+      case CallSiteDiagnosticKind::InvalidCall:
+        kind = SourceDiagnosticKind::CallArgumentMismatch;
+        break;
+      case CallSiteDiagnosticKind::EffectUnavailable:
+        break;
+      case CallSiteDiagnosticKind::OwnershipTransferUnavailable:
+        kind = SourceDiagnosticKind::OwnershipTransferUnavailable;
+        break;
+      case CallSiteDiagnosticKind::LifetimeViolation:
+        kind = SourceDiagnosticKind::LifetimeViolation;
+        break;
+      case CallSiteDiagnosticKind::AliasConsumeConflict:
+        kind = SourceDiagnosticKind::AliasConsumeConflict;
+        break;
+      case CallSiteDiagnosticKind::UseAfterConsume:
+        kind = SourceDiagnosticKind::UseAfterConsume;
+        break;
+      case CallSiteDiagnosticKind::ResultRelationUnavailable:
+        kind = SourceDiagnosticKind::ResultRelationUnavailable;
         break;
       }
-    }
-    if (callable == nullptr) {
-      addDiagnostic(frame, SourceDiagnosticKind::UnknownCallable, node.span,
-                    "call has no source semantic authority");
-      result.incomplete = true;
-      return result;
-    }
-    if (arguments.size() != callable->parameterTypes.size()) {
-      addDiagnostic(frame, SourceDiagnosticKind::CallArgumentMismatch,
-                    node.span,
-                    "call argument count is incompatible with authority");
-      result.incomplete = true;
-      return result;
-    }
-    for (std::size_t i = 0; i < arguments.size(); ++i) {
-      if (arguments[i].type != callable->parameterTypes[i]) {
-        addDiagnostic(frame, SourceDiagnosticKind::CallArgumentMismatch,
-                      arguments[i].span,
-                      "call argument type is incompatible with authority");
-        result.incomplete = true;
-        return result;
-      }
-    }
-    if (callable->result.completion == SourceExternalCompletionKind::Diverges) {
-      result.diverges = true;
-      return result;
-    }
-    if (!callable->result.type.has_value() ||
-        !callable->result.ownership.has_value()) {
+      addDiagnostic(frame, kind, diagnostic.span, diagnostic.message);
       result.incomplete = true;
       return result;
     }
 
+    const auto &application = *applied.application;
+    if (application.result.has_value() &&
+        application.result->contract.relation.kind() !=
+            ResultRelation::Kind::SemanticallyIndependent &&
+        (!application.result->actualRoot.has_value() ||
+         !application.result->actualRoot->exactValue().has_value())) {
+      addDiagnostic(frame, SourceDiagnosticKind::ResultRelationUnavailable,
+                    node.span,
+                    "call result relation has no concrete actual root");
+      result.incomplete = true;
+      return result;
+    }
+    for (const auto &post : application.postCallerState) {
+      auto *binding = findNamedBindingById(frame, post.binding);
+      if (binding == nullptr)
+        continue;
+      if (binding->fact.init == InitState::Initialized &&
+          post.init == InitState::Uninitialized) {
+        const auto moved = binding->fact.identity.exactValue();
+        binding->fact.init = InitState::Uninitialized;
+        binding->fact.identity = IdentityState::none();
+        binding->diagnostic = UninitializedDiagnosticFact{
+            binding->fact.binding, UninitializedCause::MovedFrom};
+        binding->lastMovedValue = moved;
+      }
+      binding->capabilityValidity = post.capabilityValidity;
+    }
+    for (const auto &transfer : application.ownershipTransfers) {
+      const auto transferred = transfer.value.exactValue();
+      if (!transferred.has_value())
+        continue;
+      for (auto &obligation : frame.cleanup)
+        if (obligation.value == *transferred && obligation.active)
+          obligation.active = false;
+    }
+    for (std::size_t i = 0; i < observations.size(); ++i) {
+      if (!observations[i].temporary ||
+          !arguments[i].sourceValue.has_value())
+        continue;
+      const bool consumed =
+          resolved.callable->contract.parameters()[i].boundaryOwnership ==
+          BoundaryOwnership::OwnershipTransferred;
+      if (consumed)
+        continue;
+      for (auto &obligation : frame.cleanup)
+        if (obligation.value == *arguments[i].sourceValue && obligation.active)
+          obligation.active = false;
+    }
+
+    if (application.completion != CallableCompletion::NormalOnly)
+      result.diverges = true;
+    if (application.completion == CallableCompletion::AlwaysDiverges)
+      return result;
+
     TypedValue value = unitValue(node.span);
-    if (callable->result.type->kind == FunctionResultValueTypeKind::Unit) {
+    const auto &produced = *application.result;
+    if (produced.type.kind == FunctionResultValueTypeKind::Unit) {
       value = unitValue(node.span);
-    } else if (*callable->result.ownership == FunctionResultOwnership::Owned) {
-      if (callable->result.relation !=
-              SourceExternalRelationKind::SemanticallyIndependent ||
-          !callable->result.ownedTransfer.has_value()) {
-        addDiagnostic(frame, SourceDiagnosticKind::ResultTransferUnavailable,
+    } else if (produced.contract.ownership == ResultOwnership::Owned &&
+               produced.contract.relation.kind() ==
+                   ResultRelation::Kind::SemanticallyIndependent) {
+      value = registerOwnedValue(
+          frame, produced.type, node.span,
+          produced.transfer == FunctionResultTransferMode::Move
+              ? TransferKind::Move
+              : TransferKind::Copy);
+    } else if (produced.contract.ownership == ResultOwnership::Owned) {
+      const auto root = produced.actualRoot->exactValue();
+      if (!root.has_value()) {
+        addDiagnostic(frame, SourceDiagnosticKind::ResultRelationUnavailable,
                       node.span,
-                      "owned call result lacks explicit transfer authority");
+                      "owned pass-through result has no concrete root");
         result.incomplete = true;
         return result;
       }
-      value = registerOwnedValue(frame, *callable->result.type, node.span,
-                                 *callable->result.ownedTransfer ==
-                                         SourceExternalOwnedTransferKind::Move
-                                     ? TransferKind::Move
-                                     : TransferKind::Copy);
-    } else {
-      value.type = *callable->result.type;
-      value.ownership = FunctionResultOwnership::Borrowed;
-      value.transfer = TransferKind::Borrow;
-      value.span = node.span;
-      const auto relation = callable->result.relation;
-      if (relation == SourceExternalRelationKind::SameValueAsArgument ||
-          relation == SourceExternalRelationKind::ViewOfArgument) {
-        if (!callable->result.argumentIndex.has_value() ||
-            *callable->result.argumentIndex >= arguments.size() ||
-            !arguments[*callable->result.argumentIndex]
-                 .sourceValue.has_value()) {
-          result.incomplete = true;
-          return result;
+      const auto carrier = newBinding(frame);
+      for (auto &obligation : frame.cleanup)
+        if (obligation.value == *root) {
+          obligation.active = true;
+          obligation.carrier = carrier;
         }
-        const auto &argument = arguments[*callable->result.argumentIndex];
-        const auto root =
-            argument.lifetimeSource.value_or(*argument.sourceValue);
-        value.lifetimeSource = root;
-        value.relation =
-            relation == SourceExternalRelationKind::SameValueAsArgument
-                ? FunctionResultRelation::sameValueInstanceAs(root)
-                : FunctionResultRelation::viewOf(root);
-      } else {
-        const auto root = newValue(frame);
-        value.lifetimeSource = root;
-        value.relation = FunctionResultRelation::viewOf(root);
-        frame.provenance.push_back(
-            relation == SourceExternalRelationKind::BorrowedLocal
-                ? ValueLifetimeProvenance::localRoot(root)
-                : ValueLifetimeProvenance::unknown(root));
+      value = TypedValue{produced.type, FunctionResultOwnership::Owned,
+                         FunctionResultRelation::sameValueInstanceAs(*root),
+                         std::nullopt, TransferKind::Move, carrier, *root,
+                         node.span};
+    } else {
+      const auto root = produced.actualRoot->exactValue();
+      if (!root.has_value()) {
+        result.incomplete = true;
+        return result;
       }
+      value = TypedValue{
+          produced.type, FunctionResultOwnership::Borrowed,
+          produced.contract.relation.kind() ==
+                  ResultRelation::Kind::SameValueInstanceAsParameter
+              ? FunctionResultRelation::sameValueInstanceAs(*root)
+              : FunctionResultRelation::viewOf(*root),
+          *root, TransferKind::Borrow, std::nullopt, std::nullopt, node.span};
     }
     result.normalReachable = true;
     if (demanded)
@@ -2097,6 +2369,7 @@ private:
   }
 
   const SourceSemanticAuthorities &authorities_;
+  const SourceControlFlowAuthority &callAuthority_;
   SourceProgramResultAnalysis &result_;
   const SourceLexicalResolutionResult &lexical_;
   bool syntaxComplete_;
@@ -2114,7 +2387,8 @@ analyzeDualJSourceResults(std::string_view source,
   const ResultProducerFlowAuthority flowAuthority{authorities};
   result.controlFlow =
       analyzeSourceControlFlow(parsed, result.lexical, flowAuthority);
-  Analyzer{authorities, result, parsed.complete()}.analyzeRoots(parsed);
+  Analyzer{authorities, flowAuthority, result, parsed.complete()}
+      .analyzeRoots(parsed);
   return result;
 }
 

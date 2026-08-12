@@ -76,6 +76,14 @@ joinOwnership(SourceOwnershipFlowState lhs, SourceOwnershipFlowState rhs) {
   return SourceOwnershipFlowState::MaybeOwned;
 }
 
+[[nodiscard]] CallCapabilityValidity
+joinCapabilityValidity(CallCapabilityValidity lhs,
+                       CallCapabilityValidity rhs) {
+  if (lhs == rhs)
+    return lhs;
+  return CallCapabilityValidity::MaybeExpiredConsumedRoot;
+}
+
 [[nodiscard]] DataflowEnvironment
 coreEnvironment(const SourceFlowEnvironment &environment) {
   DataflowEnvironment result;
@@ -117,6 +125,12 @@ resolveType(const SourceTypeReferenceSyntax &type) {
 struct Value {
   SourceFlowValueType type = SourceFlowValueType::unit();
   std::optional<BindingId> sourceBinding;
+  IdentityState value = IdentityState::unknown();
+  IdentityState lifetimeRoot = IdentityState::unknown();
+  CallArgumentOwnership ownership = CallArgumentOwnership::Owned;
+  bool ownsCleanupResponsibility = false;
+  bool temporary = true;
+  CallCapabilityValidity capabilityValidity = CallCapabilityValidity::Valid;
 };
 
 struct Effect {
@@ -162,7 +176,11 @@ sourceEnvironmentSubsumes(const SourceFlowEnvironment &general,
     if (generalFact == nullptr ||
         (generalFact->absentCauses.bits | specificFact.absentCauses.bits) !=
             generalFact->absentCauses.bits ||
-        !ownershipSubsumes(generalFact->ownership, specificFact.ownership))
+        !ownershipSubsumes(generalFact->ownership, specificFact.ownership) ||
+        (generalFact->capabilityValidity !=
+             CallCapabilityValidity::MaybeExpiredConsumedRoot &&
+         generalFact->capabilityValidity !=
+             specificFact.capabilityValidity))
       return false;
   }
   return true;
@@ -199,7 +217,8 @@ public:
           declaration->span,
           requiresCleanupForType(*type)
               ? SourceOwnershipFlowState::Borrowed
-              : SourceOwnershipFlowState::NotApplicable});
+              : SourceOwnershipFlowState::NotApplicable,
+          IdentityState::unknown(), CallCapabilityValidity::Valid});
     }
     sortEnvironment(entry);
     auto body = function_.children.empty()
@@ -514,8 +533,24 @@ private:
       result.completeness = SourceFlowCompleteness::Invalid;
       return result;
     }
-    result.value =
-        Value{SourceFlowValueType::mvm(fact->core.type), fact->core.binding};
+    if (fact->capabilityValidity != CallCapabilityValidity::Valid) {
+      diagnose(SourceControlFlowDiagnosticKind::UseAfterConsume, node.span,
+               "binding capability is rooted in a consumed value",
+               fact->core.binding);
+      result.completeness = SourceFlowCompleteness::Invalid;
+      return result;
+    }
+    const auto ownership =
+        fact->ownership == SourceOwnershipFlowState::Borrowed
+            ? CallArgumentOwnership::Borrowed
+            : fact->ownership == SourceOwnershipFlowState::MaybeOwned
+                  ? CallArgumentOwnership::Unknown
+                  : CallArgumentOwnership::Owned;
+    result.value = Value{SourceFlowValueType::mvm(fact->core.type),
+                         fact->core.binding, fact->core.identity,
+                         fact->lifetimeRoot, ownership,
+                         fact->ownership == SourceOwnershipFlowState::Owned,
+                         false, fact->capabilityValidity};
     return result;
   }
 
@@ -562,7 +597,7 @@ private:
     Effect result;
     result.normal = std::move(incoming);
     std::vector<Value> arguments;
-    std::vector<SourceFlowValueType> types;
+    std::vector<FunctionResultValueType> types;
     for (const auto &child : node.children) {
       auto argument = analyze(*child, std::move(result.normal), true);
       result.normal = std::move(argument.normal);
@@ -576,77 +611,151 @@ private:
         return result;
       }
       arguments.push_back(*argument.value);
-      types.push_back(argument.value->type);
+      types.push_back(argument.value->type.kind == SourceFlowValueTypeKind::Unit
+                          ? FunctionResultValueType::unit()
+                          : FunctionResultValueType::mvm(
+                                *argument.value->type.mvmType));
     }
     const auto *callee = resolution(node, SourceLexicalUseKind::CallCallee);
-    if (callee != nullptr &&
-        callee->kind == SourceLexicalResolutionKind::LexicalSymbol) {
-      diagnose(
-          SourceControlFlowDiagnosticKind::AnalysisIncomplete, node.span,
-          "local callable effects are unavailable to intraprocedural flow");
-      result.completeness = SourceFlowCompleteness::Unavailable;
+    CallableResolution resolutionResult{
+        CallableResolutionStatus::UnknownCallable, std::nullopt, {}};
+    if (callee != nullptr && callee->kind ==
+                                 SourceLexicalResolutionKind::LexicalSymbol &&
+        callee->symbol.has_value())
+      resolutionResult =
+          authority_.resolveInternal(*callee->symbol, types, node.span);
+    else
+      resolutionResult = authority_.resolveExternal(node.text, types, node.span);
+
+    if (resolutionResult.status != CallableResolutionStatus::Resolved ||
+        !resolutionResult.callable.has_value()) {
+      const bool unavailable =
+          resolutionResult.status == CallableResolutionStatus::EffectUnavailable ||
+          resolutionResult.status ==
+              CallableResolutionStatus::BorrowedLocalResultInvalid ||
+          resolutionResult.status ==
+              CallableResolutionStatus::BorrowedResultRootUnavailable;
+      diagnose(unavailable
+                   ? SourceControlFlowDiagnosticKind::ExpressionEffectUnavailable
+                   : SourceControlFlowDiagnosticKind::UnknownCallable,
+               node.span,
+               resolutionResult.message.empty()
+                   ? "call has no complete canonical callable authority"
+                   : resolutionResult.message);
+      result.completeness = unavailable ? SourceFlowCompleteness::Unavailable
+                                        : SourceFlowCompleteness::Invalid;
       return result;
     }
-    const auto query = authority_.resolveCall(node.text, types, node.span);
-    if (query.argumentEffects.size() != arguments.size()) {
-      diagnose(SourceControlFlowDiagnosticKind::CallArgumentMismatch, node.span,
-               "call effect summary has the wrong argument arity");
-      result.completeness = SourceFlowCompleteness::Incomplete;
+
+    std::vector<CallCallerBindingState> callerState;
+    callerState.reserve(result.normal.environment->bindings.size());
+    for (const auto &fact : result.normal.environment->bindings) {
+      const auto ownership =
+          fact.ownership == SourceOwnershipFlowState::Borrowed
+              ? CallArgumentOwnership::Borrowed
+              : fact.ownership == SourceOwnershipFlowState::MaybeOwned
+                    ? CallArgumentOwnership::Unknown
+                    : CallArgumentOwnership::Owned;
+      callerState.push_back(CallCallerBindingState{
+          fact.core.binding, fact.core.type, fact.core.init, fact.core.identity,
+          fact.lifetimeRoot, ownership,
+          fact.ownership == SourceOwnershipFlowState::Owned,
+          fact.capabilityValidity});
+    }
+    std::vector<EvaluatedCallArgument> observations;
+    observations.reserve(arguments.size());
+    for (std::size_t i = 0; i < arguments.size(); ++i)
+      observations.push_back(EvaluatedCallArgument{
+          types[i], arguments[i].value, arguments[i].lifetimeRoot,
+          arguments[i].sourceBinding, arguments[i].ownership,
+          arguments[i].ownsCleanupResponsibility, arguments[i].temporary,
+          arguments[i].capabilityValidity, node.children[i]->span});
+
+    const auto applied = applyCanonicalCallSite(
+        *resolutionResult.callable, observations, callerState, node.span);
+    if (!applied.application.has_value()) {
+      const auto &diagnostic = *applied.diagnostic;
+      SourceControlFlowDiagnosticKind kind =
+          SourceControlFlowDiagnosticKind::ExpressionEffectUnavailable;
+      switch (diagnostic.kind) {
+      case CallSiteDiagnosticKind::InvalidCall:
+        kind = SourceControlFlowDiagnosticKind::CallArgumentMismatch;
+        break;
+      case CallSiteDiagnosticKind::EffectUnavailable:
+        break;
+      case CallSiteDiagnosticKind::OwnershipTransferUnavailable:
+        kind = SourceControlFlowDiagnosticKind::OwnershipTransferUnavailable;
+        break;
+      case CallSiteDiagnosticKind::LifetimeViolation:
+        kind = SourceControlFlowDiagnosticKind::LifetimeViolation;
+        break;
+      case CallSiteDiagnosticKind::AliasConsumeConflict:
+        kind = SourceControlFlowDiagnosticKind::AliasConsumeConflict;
+        break;
+      case CallSiteDiagnosticKind::UseAfterConsume:
+        kind = SourceControlFlowDiagnosticKind::UseAfterConsume;
+        break;
+      case CallSiteDiagnosticKind::ResultRelationUnavailable:
+        kind = SourceControlFlowDiagnosticKind::ResultRelationUnavailable;
+        break;
+      }
+      diagnose(kind, diagnostic.span, diagnostic.message);
+      result.completeness =
+          diagnostic.kind == CallSiteDiagnosticKind::EffectUnavailable
+              ? SourceFlowCompleteness::Unavailable
+              : SourceFlowCompleteness::Invalid;
       return result;
     }
-    for (std::size_t index = 0; index < arguments.size(); ++index) {
-      if (query.argumentEffects[index] ==
-          SourceFlowArgumentEffect::Unavailable) {
-        diagnose(SourceControlFlowDiagnosticKind::ExpressionEffectUnavailable,
-                 node.children[index]->span,
-                 "call argument effect is unavailable");
-        result.completeness = SourceFlowCompleteness::Unavailable;
-        return result;
+
+    const auto &application = *applied.application;
+    for (std::size_t i = 0; i < application.postCallerState.size(); ++i) {
+      auto &fact = result.normal.environment->bindings[i];
+      const auto &post = application.postCallerState[i];
+      const bool moved = fact.core.init == InitState::Initialized &&
+                         post.init == InitState::Uninitialized;
+      fact.core.init = post.init;
+      fact.core.identity = post.value;
+      fact.lifetimeRoot = post.lifetimeRoot;
+      fact.capabilityValidity = post.capabilityValidity;
+      if (moved) {
+        fact.absentCauses =
+            cause(SourceAbsentCause::MovedFrom, node.span);
+        fact.ownership = requiresCleanupForType(fact.core.type)
+                             ? SourceOwnershipFlowState::Borrowed
+                             : SourceOwnershipFlowState::NotApplicable;
       }
-      if (query.argumentEffects[index] != SourceFlowArgumentEffect::Consume ||
-          !arguments[index].sourceBinding.has_value())
-        continue;
-      auto *source =
-          find(*result.normal.environment, *arguments[index].sourceBinding);
-      if (source == nullptr || source->core.init != InitState::Initialized) {
-        diagnose(SourceControlFlowDiagnosticKind::AssignmentTransferUnavailable,
-                 node.children[index]->span,
-                 "consuming call requires a definitely initialized binding",
-                 arguments[index].sourceBinding);
-        result.completeness = SourceFlowCompleteness::Invalid;
-        return result;
-      }
-      source->core.init = InitState::Uninitialized;
-      source->core.identity = IdentityState::none();
-      source->absentCauses =
-          cause(SourceAbsentCause::MovedFrom, node.children[index]->span);
-      cleanup(SourceCleanupFlowActionKind::TransferCurrent,
-              SourceCleanupFlowEdgeKind::Normal, source->core.binding,
-              node.children[index]->span);
     }
-    switch (query.completion) {
-    case SourceFlowCallCompletion::Diverges:
+    for (const auto &transfer : application.ownershipTransfers)
+      if (transfer.sourceBinding.has_value())
+        cleanup(SourceCleanupFlowActionKind::TransferCurrent,
+                SourceCleanupFlowEdgeKind::Normal, *transfer.sourceBinding,
+                node.span);
+
+    if (application.completion == CallableCompletion::AlwaysDiverges) {
       result.abrupt.push_back(
           SourceAbruptFlow{SourceAbruptFlowKind::Divergence, std::nullopt,
                            *result.normal.environment, node.span});
       result.normal = SourceNormalFlow::noNormalFlow();
       return result;
-    case SourceFlowCallCompletion::Unavailable:
-      diagnose(SourceControlFlowDiagnosticKind::ExpressionEffectUnavailable,
-               node.span, "call effects are not completely known");
-      result.completeness = SourceFlowCompleteness::Unavailable;
-      return result;
-    case SourceFlowCallCompletion::Invalid:
-      diagnose(SourceControlFlowDiagnosticKind::UnknownCallable, node.span,
-               "call has no valid source semantic authority");
-      result.completeness = SourceFlowCompleteness::Invalid;
-      return result;
-    case SourceFlowCallCompletion::Normal:
-      result.value =
-          query.resultType.has_value()
-              ? std::optional<Value>{Value{*query.resultType, std::nullopt}}
-              : std::nullopt;
-      return result;
+    }
+    if (application.completion == CallableCompletion::MayDiverge)
+      result.abrupt.push_back(
+          SourceAbruptFlow{SourceAbruptFlowKind::Divergence, std::nullopt,
+                           *result.normal.environment, node.span});
+    if (application.result.has_value()) {
+      const auto &produced = *application.result;
+      const auto flow = produced.type.kind == FunctionResultValueTypeKind::Unit
+                            ? SourceFlowValueType::unit()
+                            : SourceFlowValueType::mvm(*produced.type.mvmType);
+      const auto identity = produced.actualRoot.value_or(IdentityState::unknown());
+      result.value = Value{flow, std::nullopt, identity, identity,
+                           produced.contract.ownership == ResultOwnership::Owned
+                               ? CallArgumentOwnership::Owned
+                               : CallArgumentOwnership::Borrowed,
+                           produced.contract.ownership == ResultOwnership::Owned &&
+                               produced.type.kind == FunctionResultValueTypeKind::Mvm &&
+                               requiresCleanupForType(*produced.type.mvmType),
+                           true, CallCapabilityValidity::Valid};
     }
     return result;
   }
@@ -1219,6 +1328,10 @@ bool isSourceFlowEnvironmentWellFormed(
     } else if (binding.ownership != SourceOwnershipFlowState::NotApplicable) {
       return false;
     }
+    if (binding.capabilityValidity ==
+            CallCapabilityValidity::ExpiredConsumedRoot &&
+        binding.lifetimeRoot.kind() != IdentityState::Kind::Exact)
+      return false;
   }
   return true;
 }
@@ -1243,7 +1356,10 @@ joinSourceFlowEnvironments(const SourceFlowEnvironment &lhs,
       causes = {};
     result.bindings.push_back(SourceBindingFlowFact{
         core, causes, left->declarationSpan,
-        joinOwnership(left->ownership, right->ownership)});
+        joinOwnership(left->ownership, right->ownership),
+        joinIdentityStates(left->lifetimeRoot, right->lifetimeRoot),
+        joinCapabilityValidity(left->capabilityValidity,
+                               right->capabilityValidity)});
   }
   return result;
 }

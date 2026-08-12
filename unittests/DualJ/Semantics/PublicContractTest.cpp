@@ -84,6 +84,18 @@ static_assert(
     CompatibilityDecision::Breaking);
 
 static_assert(
+    classifyCallableCompletionCompatibility(
+        CallableCompletion::NormalOnly,
+        CallableCompletion::MayDiverge) ==
+    CompatibilityDecision::Breaking);
+
+static_assert(
+    classifyCallableCompletionCompatibility(
+        CallableCompletion::MayDiverge,
+        CallableCompletion::NormalOnly) ==
+    CompatibilityDecision::Compatible);
+
+static_assert(
     classifyNumericCompatibility(
         NumericContract::Strict,
         NumericContract::Strict) ==
@@ -489,6 +501,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -511,6 +524,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -540,6 +554,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -571,6 +586,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -602,6 +618,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -664,6 +681,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -712,6 +730,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -748,6 +767,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -773,6 +793,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -798,6 +819,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -826,6 +848,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -851,6 +874,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -885,6 +909,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -912,6 +937,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -937,6 +963,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -962,6 +989,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -987,6 +1015,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             duplicateCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -1056,6 +1085,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -1116,6 +1146,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -1176,6 +1207,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -1227,6 +1259,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         mayIoObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 constexpr auto ioNarrowingCompatibility =
@@ -1273,6 +1306,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 constexpr CanonicalFunctionContractView
@@ -1288,6 +1322,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -1337,6 +1372,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -1420,6 +1456,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -1463,6 +1500,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             duringCallCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 constexpr CanonicalFunctionContractView
@@ -1478,6 +1516,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             afterReturnCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -1539,6 +1578,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             zeroOrOneCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 constexpr auto cardinalityNarrowingCompatibility =
@@ -1580,6 +1620,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         mayIoObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 constexpr auto breakingDominatesUnknown =
@@ -1614,6 +1655,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -1706,6 +1748,180 @@ static_assert(
 
 static_assert(
     validContractBytes.back() == 0xee);
+
+// === Step 236-B pre-freeze encoding certificates ===
+//
+// These pin structural encoding properties WITHOUT freezing the current
+// exact byte sequence: Contract Core V0 schema/encoding remain pre-freeze.
+// Exact-byte golden certificates are deferred to the first explicit
+// Contract Core V0 freeze gate.
+
+// Schema version and encoding version both participate in canonical
+// identity: they are little-endian u32 fields immediately after the magic.
+static_assert(
+    validContractBytes[8] == 0 &&
+    validContractBytes[9] == 0 &&
+    validContractBytes[10] == 0 &&
+    validContractBytes[11] == 0);
+
+static_assert(
+    validContractBytes[8 + 4] == 0 &&
+    validContractBytes[9 + 4] == 0 &&
+    validContractBytes[10 + 4] == 0 &&
+    validContractBytes[11 + 4] == 0);
+
+static_assert(
+    CanonicalContractCoreEncodingVersionV0 ==
+        0 &&
+    CanonicalPublicContractSchemaV0 == 0);
+
+// Serialization is deterministic: the same contract serialized twice is
+// byte-identical.
+constexpr auto validContractBytesAgain =
+    serializeContractCoreForTest<
+        validContractByteCount>(
+            validFunctionContract);
+
+static_assert(
+    validContractBytes == validContractBytesAgain);
+
+// Completion is a canonical field: it is the final semantic byte before the
+// terminator.
+static_assert(
+    validContractBytes[
+        validContractByteCount - 2] ==
+    *contract_encoding_detail::canonicalTag(
+        CallableCompletion::NormalOnly));
+
+static_assert(
+    *contract_encoding_detail::canonicalTag(
+        CallableCompletion::NormalOnly) ==
+    0xe1);
+
+// Completion distinctions change canonical bytes.
+constexpr CanonicalFunctionContractView
+    mayDivergeFunctionContract{
+        CanonicalPublicContractSchemaV0,
+        std::span<const ParameterContract>{
+            validParameters},
+        validViewResult,
+        std::span<const LifetimeDependency>{
+            validLifetimeDependencies},
+        std::span<const CapabilityRetention>{
+            noCapabilityRetentions},
+        std::span<const CallableUseContract>{
+            noCallableUses},
+        strictPureObservableSemantics,
+        CallableCompletion::MayDiverge,
+    };
+
+constexpr auto mayDivergeContractBytes =
+    serializeContractCoreForTest<
+        validContractByteCount>(
+            mayDivergeFunctionContract);
+
+static_assert(
+    validContractBytes != mayDivergeContractBytes);
+
+static_assert(
+    mayDivergeContractBytes[
+        validContractByteCount - 2] ==
+    *contract_encoding_detail::canonicalTag(
+        CallableCompletion::MayDiverge));
+
+// Global canonical-tag uniqueness certificate: every serialized enum tag is
+// unique across all domains, so no two semantic domains share a wire byte.
+constexpr std::array<std::uint8_t, 34>
+    allCanonicalEnumTags{
+        *contract_encoding_detail::canonicalTag(
+            BoundaryOwnership::CallerRetains),
+        *contract_encoding_detail::canonicalTag(
+            BoundaryOwnership::OwnershipTransferred),
+        *contract_encoding_detail::canonicalTag(
+            AccessPermission::Read),
+        *contract_encoding_detail::canonicalTag(
+            AccessPermission::Mutate),
+        *contract_encoding_detail::canonicalTag(
+            ShapePermission::ShapeStable),
+        *contract_encoding_detail::canonicalTag(
+            ShapePermission::MayChangeShape),
+        *contract_encoding_detail::canonicalTag(
+            StoragePermission::StorageStable),
+        *contract_encoding_detail::canonicalTag(
+            StoragePermission::MayReplaceStorage),
+        *contract_encoding_detail::canonicalTag(
+            ResultOwnership::Owned),
+        *contract_encoding_detail::canonicalTag(
+            ResultOwnership::Borrowed),
+        *contract_encoding_detail::canonicalTag(
+            ResultRelation::Kind::SemanticallyIndependent),
+        *contract_encoding_detail::canonicalTag(
+            ResultRelation::Kind::
+                SameValueInstanceAsParameter),
+        *contract_encoding_detail::canonicalTag(
+            ResultRelation::Kind::ViewOfParameter),
+        *contract_encoding_detail::canonicalTag(
+            ResultRelation::Kind::Unspecified),
+        *contract_encoding_detail::canonicalTag(
+            ContractEntityKind::Parameter),
+        *contract_encoding_detail::canonicalTag(
+            ContractEntityKind::Result),
+        *contract_encoding_detail::canonicalTag(
+            RetirementAnchorKind::CallBoundary),
+        *contract_encoding_detail::canonicalTag(
+            RetirementAnchorKind::EntityLifetime),
+        *contract_encoding_detail::canonicalTag(
+            IoPermission::NoIO),
+        *contract_encoding_detail::canonicalTag(
+            IoPermission::MayIO),
+        *contract_encoding_detail::canonicalTag(
+            PanicPermission::NoPanic),
+        *contract_encoding_detail::canonicalTag(
+            PanicPermission::MayPanic),
+        *contract_encoding_detail::canonicalTag(
+            NumericContract::Strict),
+        *contract_encoding_detail::canonicalTag(
+            InvocationPhase::DuringCall),
+        *contract_encoding_detail::canonicalTag(
+            InvocationPhase::MayAfterReturn),
+        *contract_encoding_detail::canonicalTag(
+            InvocationConcurrency::Serial),
+        *contract_encoding_detail::canonicalTag(
+            InvocationConcurrency::MayOverlap),
+        *contract_encoding_detail::canonicalTag(
+            InvocationCardinality::ZeroOrOne),
+        *contract_encoding_detail::canonicalTag(
+            InvocationCardinality::ExactlyOne),
+        *contract_encoding_detail::canonicalTag(
+            InvocationCardinality::ZeroOrMore),
+        *contract_encoding_detail::canonicalTag(
+            InvocationCardinality::OneOrMore),
+        *contract_encoding_detail::canonicalTag(
+            CallableCompletion::NormalOnly),
+        *contract_encoding_detail::canonicalTag(
+            CallableCompletion::MayDiverge),
+        *contract_encoding_detail::canonicalTag(
+            CallableCompletion::AlwaysDiverges),
+    };
+
+[[nodiscard]] constexpr bool
+canonicalTagsAreGloballyUnique() {
+  for (std::size_t i = 0;
+       i < allCanonicalEnumTags.size();
+       ++i) {
+    for (std::size_t j = i + 1;
+         j < allCanonicalEnumTags.size();
+         ++j) {
+      if (allCanonicalEnumTags[i] ==
+          allCanonicalEnumTags[j])
+        return false;
+    }
+  }
+
+  return true;
+}
+
+static_assert(canonicalTagsAreGloballyUnique());
 
 // Semantic changes must change canonical bytes.
 constexpr auto mutateContractSerializedSize =
@@ -1816,6 +2032,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             orderedCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 constexpr CanonicalFunctionContractView
@@ -1831,6 +2048,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             reversedCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -2081,6 +2299,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -2121,6 +2340,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         invalidIoObservable,
+        CallableCompletion::NormalOnly,
     };
 
 constexpr CanonicalFunctionContractView
@@ -2136,6 +2356,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         invalidPanicObservable,
+        CallableCompletion::NormalOnly,
     };
 
 constexpr CanonicalFunctionContractView
@@ -2151,6 +2372,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         invalidNumericObservable,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -2185,6 +2407,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -2220,6 +2443,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             noCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -2241,6 +2465,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             afterReturnCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -2277,6 +2502,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             transferredAfterReturnCallableUses},
         strictPureObservableSemantics,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(

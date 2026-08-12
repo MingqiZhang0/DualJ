@@ -29,7 +29,8 @@ public:
           capabilityRetentions,
       std::vector<CallableUseContract>
           callableUses,
-      ObservableSemantics observable)
+      ObservableSemantics observable,
+      CallableCompletion completion)
       : parameters_(
             std::move(parameters)),
         result_(result),
@@ -39,7 +40,8 @@ public:
             std::move(capabilityRetentions)),
         callableUses_(
             std::move(callableUses)),
-        observable_(observable) {}
+        observable_(observable),
+        completion_(completion) {}
 
   [[nodiscard]]
   CanonicalFunctionContractView view() const {
@@ -55,6 +57,7 @@ public:
         std::span<const CallableUseContract>{
             callableUses_},
         observable_,
+        completion_,
     };
   }
 
@@ -72,6 +75,10 @@ private:
       callableUses_;
 
   ObservableSemantics observable_;
+
+  // Proven completion evidence carried through projection.  Projection only
+  // succeeds when this fact is known; there is no NormalOnly fallback.
+  CallableCompletion completion_;
 };
 
 enum class ContractProjectionFailureKind
@@ -408,6 +415,12 @@ projectInferredCanonicalFunctionContract(
       *input.body.observable.numerics.value(),
   };
 
+  // KnowledgeReady guarantees the completion fact is present.  An unknown
+  // completion therefore cannot reach this point and can never silently
+  // become NormalOnly.
+  const auto completion =
+      *input.completion.value();
+
   ProjectedCanonicalFunctionContract
       projected{
           std::move(parameters),
@@ -419,6 +432,7 @@ projectInferredCanonicalFunctionContract(
           std::move(
               callableUses),
           observable,
+          completion,
       };
 
   if (!isCanonicalFunctionContractWellFormed(

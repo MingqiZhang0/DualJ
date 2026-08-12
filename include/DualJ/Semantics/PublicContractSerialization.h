@@ -17,6 +17,16 @@ namespace dualj::semantics {
 //
 // Schema version describes semantic fields/invariants.
 // Encoding version describes the deterministic byte representation.
+//
+// Lifecycle boundary: both V0 identifiers are currently PRE-FREEZE
+// development interfaces.  They do not yet promise cross-compiler-revision
+// byte stability, and pre-freeze evolution is permitted while no persisted
+// consumer, stable external artifact contract, or explicit freeze gate
+// exists.  The first explicit Contract Core V0 freeze gate establishes the
+// golden canonical bytes and fingerprints; after that freeze, semantic-field
+// changes require a schema-version bump and deterministic-byte-layout
+// changes require an encoding-version bump.  See
+// docs/research/STEP_236B_PRE_FREEZE_CONTRACT_SCHEMA_FINALIZATION.md.
 inline constexpr std::uint32_t
     CanonicalContractCoreEncodingVersionV0 = 0;
 
@@ -192,6 +202,20 @@ canonicalTag(PanicPermission value) {
     return 0x91;
   case PanicPermission::MayPanic:
     return 0x92;
+  }
+
+  return std::nullopt;
+}
+
+[[nodiscard]] constexpr std::optional<std::uint8_t>
+canonicalTag(CallableCompletion value) {
+  switch (value) {
+  case CallableCompletion::NormalOnly:
+    return 0xe1;
+  case CallableCompletion::MayDiverge:
+    return 0xe2;
+  case CallableCompletion::AlwaysDiverges:
+    return 0xe3;
   }
 
   return std::nullopt;
@@ -562,6 +586,11 @@ emitCanonicalContractCoreV0(
   if (!emitEnum(
           sink,
           contract.observable.numerics))
+    return false;
+
+  if (!emitEnum(
+          sink,
+          contract.completion))
     return false;
 
   // Fixed terminator is part of encoding v0 and provides a cheap truncation

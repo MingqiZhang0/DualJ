@@ -112,6 +112,9 @@ constexpr FunctionBodySummaryView baseBody{
 constexpr FunctionContractProjectionInputView baseInput{
     std::span<const ParameterBoundarySummary>{boundaryParameters},
     baseBody,
+    // Replaced by the authoritative evidence bridge output, like the
+    // result and lifetime facts.
+    AnalysisFact<CallableCompletion>::unknown(),
 };
 
 constexpr FunctionCompletionAnalysis completeCompletion{
@@ -317,8 +320,9 @@ bool runBridgeTests() {
       multiRootContract.lifetimeDependencies.size() != 2)
     return false;
 
-  // Complete AllDiverging remains known upstream and is NotRepresentable in
-  // frozen CCIR v0, even with an explicit signature result type.
+  // Complete AllDiverging remains known upstream; this result-bearing
+  // projection layer still has no result contract for it and reports
+  // NotRepresentable, even though canonical CCIR can name AlwaysDiverges.
   if (!isFunctionResultEvidenceWellFormed(
           FunctionResultEvidence::allDiverging()) ||
       !hasProjectionFailure(
@@ -328,6 +332,51 @@ bool runBridgeTests() {
               signature,
               provenance),
           ContractProjectionFailureKind::NotRepresentable))
+    return false;
+
+  // Completion is projected from the authoritative upstream completion
+  // analysis: complete non-diverging evidence publishes NormalOnly.
+  if (independentContract.completion !=
+      CallableCompletion::NormalOnly)
+    return false;
+
+  // Complete divergence-observing evidence publishes MayDiverge; no path
+  // narrows it to NormalOnly.
+  const FunctionResultEvidence mayDivergeOwned{
+      FunctionCompletionAnalysis{
+          FunctionExitCoverage::Complete,
+          FunctionResultTypeAnalysis::uniform(vectorResultType),
+          true,
+      },
+      FunctionResultOwnershipAnalysis::uniform(
+          FunctionExitCoverage::Complete,
+          FunctionResultOwnership::Owned),
+      FunctionResultRelationAnalysis::uniform(
+          FunctionExitCoverage::Complete,
+          FunctionResultRelation::semanticallyIndependent()),
+      FunctionResultLifetimeAnalysis::noProducedResult(),
+  };
+  const auto mayDivergeProjection =
+      projectCanonicalFunctionContractWithResultEvidence(
+          baseInput, mayDivergeOwned, signature, provenance);
+  if (!std::holds_alternative<ProjectedCanonicalFunctionContract>(
+          mayDivergeProjection))
+    return false;
+  if (std::get<ProjectedCanonicalFunctionContract>(
+          mayDivergeProjection)
+          .view()
+          .completion != CallableCompletion::MayDiverge)
+    return false;
+
+  // Incomplete completion evidence is unavailable knowledge, never an
+  // optimistic NormalOnly contract.
+  if (!hasProjectionFailure(
+          projectCanonicalFunctionContractWithResultEvidence(
+              baseInput,
+              FunctionResultEvidence::unknown(),
+              signature,
+              provenance),
+          ContractProjectionFailureKind::KnowledgeIncomplete))
     return false;
 
   // Decisive ownership conflict survives incomplete coverage.

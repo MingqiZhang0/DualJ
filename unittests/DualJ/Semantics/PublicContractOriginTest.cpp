@@ -100,6 +100,7 @@ constexpr CanonicalFunctionContractView contract{
     std::span<const CallableUseContract>{
         callableUses},
     observable,
+    CallableCompletion::NormalOnly,
 };
 
 static_assert(

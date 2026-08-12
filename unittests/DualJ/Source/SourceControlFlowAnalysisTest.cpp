@@ -38,51 +38,75 @@ expect(bool condition,
 
 class Authority final : public SourceControlFlowAuthority {
 public:
-  [[nodiscard]] SourceFlowCallResolution
-  resolveCall(std::string_view name,
-              std::span<const SourceFlowValueType> arguments,
-              SourceSpan) const override {
-    if (name == "make_vector" && arguments.empty())
-      return {SourceFlowCallCompletion::Normal,
-              SourceFlowValueType::mvm(MvmTypeKind::VectorFloat64),
-              {}};
-    if (name == "panic" && arguments.empty())
-      return {SourceFlowCallCompletion::Diverges, std::nullopt, {}};
-    if (name == "touch" && arguments.size() == 1)
-      return {SourceFlowCallCompletion::Normal,
-              arguments.front(),
-              {SourceFlowArgumentEffect::Read}};
-    if (name == "read_vector" && arguments.size() == 1 &&
-        arguments.front() ==
-            SourceFlowValueType::mvm(MvmTypeKind::VectorFloat64))
-      return {SourceFlowCallCompletion::Normal,
-              SourceFlowValueType::mvm(MvmTypeKind::Bool),
-              {SourceFlowArgumentEffect::Read}};
-    if (name == "consume" && arguments.size() == 1 &&
-        arguments.front() ==
-            SourceFlowValueType::mvm(MvmTypeKind::VectorFloat64))
-      return {SourceFlowCallCompletion::Normal,
-              SourceFlowValueType::unit(),
-              {SourceFlowArgumentEffect::Consume}};
-    if (name == "consume_condition" && arguments.size() == 1 &&
-        arguments.front() ==
-            SourceFlowValueType::mvm(MvmTypeKind::VectorFloat64))
-      return {SourceFlowCallCompletion::Normal,
-              SourceFlowValueType::mvm(MvmTypeKind::Bool),
-              {SourceFlowArgumentEffect::Consume}};
-    if (name == "consume_iterable" && arguments.size() == 1 &&
-        arguments.front() ==
-            SourceFlowValueType::mvm(MvmTypeKind::VectorFloat64))
-      return {SourceFlowCallCompletion::Normal,
-              SourceFlowValueType::mvm(MvmTypeKind::Int64),
-              {SourceFlowArgumentEffect::Consume}};
+  [[nodiscard]] CallableResolution resolveInternal(
+      CallableSymbolId, std::span<const FunctionResultValueType>,
+      SourceSpan) const override {
+    return {CallableResolutionStatus::EffectUnavailable, std::nullopt,
+            "local contract unavailable"};
+  }
+
+  [[nodiscard]] CallableResolution resolveExternal(
+      std::string_view name,
+      std::span<const FunctionResultValueType> arguments,
+      SourceSpan) const override {
     if (name == "unknown_effect")
-      return {SourceFlowCallCompletion::Unavailable, std::nullopt,
-              std::vector<SourceFlowArgumentEffect>(
-                  arguments.size(), SourceFlowArgumentEffect::Unavailable)};
-    return {SourceFlowCallCompletion::Invalid, std::nullopt,
-            std::vector<SourceFlowArgumentEffect>(
-                arguments.size(), SourceFlowArgumentEffect::Read)};
+      return {CallableResolutionStatus::EffectUnavailable, std::nullopt,
+              "effect unavailable"};
+    std::optional<FunctionResultValueType> result;
+    CallableCompletion completion = CallableCompletion::NormalOnly;
+    bool consume = false;
+    if (name == "make_vector" && arguments.empty())
+      result = FunctionResultValueType::mvm(MvmTypeKind::VectorFloat64);
+    else if (name == "panic" && arguments.empty())
+      completion = CallableCompletion::AlwaysDiverges;
+    else if (name == "touch" && arguments.size() == 1)
+      result = arguments.front();
+    else if (name == "read_vector" && arguments.size() == 1)
+      result = FunctionResultValueType::mvm(MvmTypeKind::Bool);
+    else if ((name == "consume" || name == "consume_condition" ||
+              name == "consume_iterable") && arguments.size() == 1) {
+      consume = true;
+      result = name == "consume"
+                   ? FunctionResultValueType::unit()
+                   : FunctionResultValueType::mvm(
+                         name == "consume_condition" ? MvmTypeKind::Bool
+                                                     : MvmTypeKind::Int64);
+    } else
+      return {CallableResolutionStatus::UnknownCallable, std::nullopt,
+              "unknown callable"};
+
+    std::vector<ParameterContract> parameters;
+    for (std::size_t i = 0; i < arguments.size(); ++i)
+      parameters.push_back(ParameterContract{
+          ContractParameterIndex{static_cast<std::uint32_t>(i)},
+          consume ? BoundaryOwnership::OwnershipTransferred
+                  : BoundaryOwnership::CallerRetains,
+          consume ? std::optional<AccessPermission>{}
+                  : std::optional<AccessPermission>{AccessPermission::Read},
+          ShapePermission::ShapeStable, StoragePermission::StorageStable});
+    const auto transfer =
+        result.has_value() && result->kind == FunctionResultValueTypeKind::Mvm
+            ? std::optional<FunctionResultTransferMode>{
+                  result->mvmType == MvmTypeKind::VectorFloat64
+                      ? FunctionResultTransferMode::Move
+                      : FunctionResultTransferMode::Copy}
+            : std::nullopt;
+    CanonicalCallableContract contract{
+        std::vector<FunctionResultValueType>{arguments.begin(), arguments.end()},
+        completion == CallableCompletion::AlwaysDiverges ? std::nullopt
+                                                         : result,
+        std::move(parameters),
+        ResultContract{ResultOwnership::Owned,
+                       ResultRelation::semanticallyIndependent()},
+        {}, {}, {},
+        ObservableSemantics{IoPermission::NoIO, PanicPermission::NoPanic,
+                            NumericContract::Strict},
+        completion, transfer};
+    return {CallableResolutionStatus::Resolved,
+            ResolvedCallable{ResolvedCallableIdentity::external(
+                                 ExternalCallableId{1}),
+                             std::move(contract)},
+            {}};
   }
 
   [[nodiscard]] SourceFlowIterationResolution

@@ -99,6 +99,8 @@ constexpr FunctionContractProjectionInputView
         std::span<const ParameterBoundarySummary>{
             callerRetainsBoundary},
         completeBorrowedBody,
+        AnalysisFact<CallableCompletion>::known(
+            CallableCompletion::NormalOnly),
     };
 
 constexpr std::array<ParameterBodySummary, 1>
@@ -134,6 +136,7 @@ constexpr FunctionContractProjectionInputView
         std::span<const ParameterBoundarySummary>{
             callerRetainsBoundary},
         unknownBody,
+        AnalysisFact<CallableCompletion>::unknown(),
     };
 
 constexpr std::array<ParameterBoundarySummary, 1>
@@ -151,6 +154,8 @@ constexpr FunctionContractProjectionInputView
         std::span<const ParameterBoundarySummary>{
             wrongBoundary},
         completeBorrowedBody,
+        AnalysisFact<CallableCompletion>::known(
+            CallableCompletion::NormalOnly),
     };
 
 // Knowledge-complete but semantically inconsistent:
@@ -191,6 +196,8 @@ constexpr FunctionContractProjectionInputView
         std::span<const ParameterBoundarySummary>{
             callerRetainsBoundary},
         completeButInvalidBody,
+        AnalysisFact<CallableCompletion>::known(
+            CallableCompletion::NormalOnly),
     };
 
 constexpr std::array<ParameterBoundarySummary, 1>
@@ -255,6 +262,8 @@ constexpr FunctionContractProjectionInputView
         std::span<const ParameterBoundarySummary>{
             transferredBoundary},
         transferredBody,
+        AnalysisFact<CallableCompletion>::known(
+            CallableCompletion::NormalOnly),
     };
 
 bool projectionTestsHold() {
@@ -470,8 +479,129 @@ bool projectionTestsHold() {
   return true;
 }
 
+// Completion is proven semantic evidence, never a default.  These
+// certificates pin the Step 236-B hardening:
+//
+//   A. complete NormalOnly evidence     -> canonical NormalOnly
+//   B. complete MayDiverge evidence     -> canonical MayDiverge
+//   C. complete AlwaysDiverges evidence -> canonical AlwaysDiverges
+//   D. missing completion evidence      -> no complete canonical view
+//   E. incomplete completion evidence   -> KnowledgeIncomplete
+//   F. no path silently defaults NormalOnly
+
+constexpr FunctionContractProjectionInputView
+    completeMayDivergeInput{
+        std::span<const ParameterBoundarySummary>{
+            callerRetainsBoundary},
+        completeBorrowedBody,
+        AnalysisFact<CallableCompletion>::known(
+            CallableCompletion::MayDiverge),
+    };
+
+constexpr FunctionContractProjectionInputView
+    completeAlwaysDivergesInput{
+        std::span<const ParameterBoundarySummary>{
+            callerRetainsBoundary},
+        completeBorrowedBody,
+        AnalysisFact<CallableCompletion>::known(
+            CallableCompletion::AlwaysDiverges),
+    };
+
+constexpr FunctionContractProjectionInputView
+    unknownCompletionInput{
+        std::span<const ParameterBoundarySummary>{
+            callerRetainsBoundary},
+        completeBorrowedBody,
+        AnalysisFact<CallableCompletion>::unknown(),
+    };
+
+[[nodiscard]] bool projectedCompletionIs(
+    const FunctionContractProjectionInputView& input,
+    CallableCompletion expected) {
+  const auto result =
+      projectInferredCanonicalFunctionContract(input);
+
+  if (!std::holds_alternative<
+          ProjectedCanonicalFunctionContract>(
+          result))
+    return false;
+
+  const auto view =
+      std::get<ProjectedCanonicalFunctionContract>(
+          result)
+          .view();
+
+  return isCanonicalFunctionContractWellFormed(
+             view) &&
+         view.completion == expected;
+}
+
+bool completionEvidenceTestsHold() {
+  // A.
+  if (!projectedCompletionIs(
+          completeBorrowedInput,
+          CallableCompletion::NormalOnly))
+    return false;
+
+  // B.
+  if (!projectedCompletionIs(
+          completeMayDivergeInput,
+          CallableCompletion::MayDiverge))
+    return false;
+
+  // C.
+  if (!projectedCompletionIs(
+          completeAlwaysDivergesInput,
+          CallableCompletion::AlwaysDiverges))
+    return false;
+
+  // D./E./F.  A knowledge-complete body with unknown completion evidence
+  // is not ready and projects no canonical contract at all.
+  const auto ready =
+      isFunctionContractProjectionKnowledgeReady(
+          unknownCompletionInput);
+
+  if (!ready.has_value() || *ready)
+    return false;
+
+  const auto gap =
+      contractProjectionKnowledgeGapAt(
+          unknownCompletionInput,
+          0);
+
+  if (!gap.has_value() ||
+      gap->kind !=
+          ContractProjectionKnowledgeGapKind::Completion ||
+      gap->parameter.has_value())
+    return false;
+
+  const auto result =
+      projectInferredCanonicalFunctionContract(
+          unknownCompletionInput);
+
+  if (!std::holds_alternative<
+          ContractProjectionFailure>(result))
+    return false;
+
+  const auto& failure =
+      std::get<ContractProjectionFailure>(result);
+
+  if (failure.kind !=
+          ContractProjectionFailureKind::
+              KnowledgeIncomplete ||
+      !failure.firstKnowledgeGap.has_value() ||
+      failure.firstKnowledgeGap->kind !=
+          ContractProjectionKnowledgeGapKind::Completion)
+    return false;
+
+  return true;
+}
+
 } // namespace
 
 int main() {
-  return projectionTestsHold() ? 0 : 1;
+  return projectionTestsHold() &&
+                 completionEvidenceTestsHold()
+             ? 0
+             : 1;
 }

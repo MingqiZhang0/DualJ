@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "DualJ/Semantics/DataflowState.h"
+#include "DualJ/Source/CallableInvocation.h"
 #include "DualJ/Source/SourceLexicalResolution.h"
 #include "DualJ/Source/SourceSyntax.h"
 
@@ -37,25 +38,6 @@ struct SourceFlowValueType {
                                    SourceFlowValueType) = default;
 };
 
-enum class SourceFlowCallCompletion : std::uint8_t {
-  Normal,
-  Diverges,
-  Unavailable,
-  Invalid,
-};
-
-enum class SourceFlowArgumentEffect : std::uint8_t {
-  Read,
-  Consume,
-  Unavailable,
-};
-
-struct SourceFlowCallResolution {
-  SourceFlowCallCompletion completion = SourceFlowCallCompletion::Unavailable;
-  std::optional<SourceFlowValueType> resultType;
-  std::vector<SourceFlowArgumentEffect> argumentEffects;
-};
-
 enum class SourceFlowIterationResolutionKind : std::uint8_t {
   KnownFreshOwnedElement,
   Unknown,
@@ -72,14 +54,9 @@ struct SourceFlowIterationResolution {
 // This interface is deliberately effect-oriented. A call/iterator not proved
 // by the embedding authority is unavailable; the analysis never assumes it is
 // flow-neutral.
-class SourceControlFlowAuthority {
+class SourceControlFlowAuthority : public CanonicalCallableAuthority {
 public:
   virtual ~SourceControlFlowAuthority() = default;
-
-  [[nodiscard]] virtual SourceFlowCallResolution
-  resolveCall(std::string_view name,
-              std::span<const SourceFlowValueType> arguments,
-              SourceSpan span) const = 0;
 
   [[nodiscard]] virtual SourceFlowIterationResolution
   resolveIteration(SourceFlowValueType iterable, SourceSpan span) const = 0;
@@ -118,6 +95,8 @@ struct SourceBindingFlowFact {
   SourceAbsentCauseSummary absentCauses;
   SourceSpan declarationSpan;
   SourceOwnershipFlowState ownership = SourceOwnershipFlowState::NotApplicable;
+  semantics::IdentityState lifetimeRoot = semantics::IdentityState::unknown();
+  CallCapabilityValidity capabilityValidity = CallCapabilityValidity::Valid;
 
   friend constexpr bool operator==(const SourceBindingFlowFact &,
                                    const SourceBindingFlowFact &) = default;
@@ -183,6 +162,11 @@ enum class SourceControlFlowDiagnosticKind : std::uint8_t {
   EnvironmentTypeMismatch,
   MissingVisibleBinding,
   FixedPointInvariantFailure,
+  OwnershipTransferUnavailable,
+  LifetimeViolation,
+  AliasConsumeConflict,
+  UseAfterConsume,
+  ResultRelationUnavailable,
   AnalysisIncomplete,
 };
 

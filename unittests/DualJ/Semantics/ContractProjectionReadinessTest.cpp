@@ -51,6 +51,7 @@ constexpr FunctionContractProjectionInputView
         std::span<const ParameterBoundarySummary>{
             unknownBoundary},
         unknownBody,
+        AnalysisFact<CallableCompletion>::unknown(),
     };
 
 static_assert(
@@ -64,7 +65,7 @@ constexpr auto unknownGapCount =
 static_assert(unknownGapCount.has_value());
 
 // Access is not reported yet because boundary ownership itself is Unknown.
-static_assert(*unknownGapCount == 11);
+static_assert(*unknownGapCount == 12);
 
 constexpr auto unknownGap0 =
     contractProjectionKnowledgeGapAt(
@@ -103,6 +104,21 @@ static_assert(
     ContractProjectionKnowledgeGapKind::
         Numerics);
 
+// Completion evidence is the final knowledge gap; unknown completion is a
+// gap, never an implicit NormalOnly.
+constexpr auto unknownGap11 =
+    contractProjectionKnowledgeGapAt(
+        unknownInput,
+        11);
+
+static_assert(unknownGap11.has_value());
+static_assert(
+    unknownGap11->kind ==
+    ContractProjectionKnowledgeGapKind::
+        Completion);
+static_assert(
+    !unknownGap11->parameter.has_value());
+
 constexpr auto unknownReady =
     isFunctionContractProjectionKnowledgeReady(
         unknownInput);
@@ -124,6 +140,7 @@ constexpr FunctionContractProjectionInputView
         std::span<const ParameterBoundarySummary>{
             callerRetainsBoundary},
         unknownBody,
+        AnalysisFact<CallableCompletion>::unknown(),
     };
 
 constexpr auto callerRetainsFirstGap =
@@ -154,6 +171,7 @@ constexpr FunctionContractProjectionInputView
         std::span<const ParameterBoundarySummary>{
             transferredBoundary},
         unknownBody,
+        AnalysisFact<CallableCompletion>::unknown(),
     };
 
 constexpr auto transferredGapCount =
@@ -163,7 +181,7 @@ constexpr auto transferredGapCount =
 static_assert(transferredGapCount.has_value());
 
 // Consume-like ownership transfer has no caller-retained access requirement.
-static_assert(*transferredGapCount == 10);
+static_assert(*transferredGapCount == 11);
 
 constexpr auto transferredFirstGap =
     contractProjectionKnowledgeGapAt(
@@ -243,6 +261,8 @@ constexpr FunctionContractProjectionInputView
         std::span<const ParameterBoundarySummary>{
             callerRetainsBoundary},
         completeBody,
+        AnalysisFact<CallableCompletion>::known(
+            CallableCompletion::NormalOnly),
     };
 
 static_assert(
@@ -283,6 +303,8 @@ constexpr FunctionContractProjectionInputView
         std::span<const ParameterBoundarySummary>{
             wrongBoundaryParameter},
         completeBody,
+        AnalysisFact<CallableCompletion>::known(
+            CallableCompletion::NormalOnly),
     };
 
 static_assert(
@@ -316,6 +338,8 @@ constexpr FunctionContractProjectionInputView
         std::span<const ParameterBoundarySummary>{
             invalidBoundaryValue},
         completeBody,
+        AnalysisFact<CallableCompletion>::known(
+            CallableCompletion::NormalOnly),
     };
 
 static_assert(

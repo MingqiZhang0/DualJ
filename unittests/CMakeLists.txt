@@ -199,11 +199,30 @@ add_custom_target(check-dualj-source-results
   COMMAND $<TARGET_FILE:DualJQuantitySymbolTests>
   COMMAND $<TARGET_FILE:DualJSourceControlFlowTests>
   COMMAND $<TARGET_FILE:DualJSourceResultTests>
+  COMMAND $<TARGET_FILE:DualJCallableInvocationTests>
   DEPENDS
     DualJSourceSyntaxTests
     DualJLexicalResolutionTests
     DualJQuantitySymbolTests
     DualJSourceResultTests
+    DualJCallableInvocationTests
+  USES_TERMINAL
+)
+
+add_executable(DualJCallableInvocationTests EXCLUDE_FROM_ALL
+  DualJ/Source/CallableInvocationTest.cpp
+)
+
+target_link_libraries(DualJCallableInvocationTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJCallableInvocationTests PRIVATE cxx_std_20)
+
+add_custom_target(check-dualj-callable-invocation
+  COMMAND $<TARGET_FILE:DualJCallableInvocationTests>
+  DEPENDS DualJCallableInvocationTests
   USES_TERMINAL
 )
 

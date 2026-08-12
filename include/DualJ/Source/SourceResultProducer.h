@@ -6,6 +6,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "DualJ/Semantics/FunctionResultEvidence.h"
@@ -67,6 +68,11 @@ enum class SourceDiagnosticKind : std::uint8_t {
   ConsumedParameterBorrowedResult,
   BorrowedResultLifetimeUnknown,
   ResultTransferUnavailable,
+  OwnershipTransferUnavailable,
+  LifetimeViolation,
+  AliasConsumeConflict,
+  UseAfterConsume,
+  ResultRelationUnavailable,
   AnalysisIncomplete,
 };
 
@@ -195,10 +201,51 @@ struct SourceKnownCallable {
   SourceExternalResultSemantic result;
 };
 
+struct SourceCanonicalCallableDeclaration {
+  ExternalCallableId identity{0};
+  std::string name;
+  semantics::CanonicalCallableContract contract;
+};
+
+class SourceCanonicalCallableAuthority final
+    : public SourceControlFlowAuthority {
+public:
+  SourceCanonicalCallableAuthority(
+      std::span<const SourceCanonicalCallableDeclaration> external,
+      std::span<const std::pair<CallableSymbolId,
+                               semantics::CanonicalCallableContract>> internal = {})
+      : external_(external), internal_(internal) {}
+
+  [[nodiscard]] CallableResolution resolveInternal(
+      CallableSymbolId symbol,
+      std::span<const semantics::FunctionResultValueType> arguments,
+      SourceSpan span) const override;
+  [[nodiscard]] CallableResolution resolveExternal(
+      std::string_view spelling,
+      std::span<const semantics::FunctionResultValueType> arguments,
+      SourceSpan span) const override;
+  [[nodiscard]] SourceFlowIterationResolution resolveIteration(
+      SourceFlowValueType, SourceSpan) const override {
+    return {SourceFlowIterationResolutionKind::Unknown, std::nullopt};
+  }
+
+private:
+  std::span<const SourceCanonicalCallableDeclaration> external_;
+  std::span<const std::pair<CallableSymbolId,
+                           semantics::CanonicalCallableContract>> internal_;
+};
+
+// Optional canonical declarations are the production path for external
+// effects that need Mutate/Consume, retention, mixed completion, or precise
+// pass-through results. Legacy SourceExternal* entries are validated adapters.
 struct SourceSemanticAuthorities {
   std::span<const SourceKnownCallable> callables;
   const SourceDiscardabilityAuthority &discardability;
   const SourceIterationAuthority &iteration;
+  std::span<const SourceCanonicalCallableDeclaration> canonicalCallables{};
+  std::span<const std::pair<CallableSymbolId,
+                           semantics::CanonicalCallableContract>>
+      canonicalInternalCallables{};
 };
 
 struct SourceResultObservation {

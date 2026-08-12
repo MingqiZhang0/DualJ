@@ -151,6 +151,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             orderedCallableUses},
         observable,
+        CallableCompletion::NormalOnly,
     };
 
 constexpr CanonicalFunctionContractView
@@ -166,6 +167,7 @@ constexpr CanonicalFunctionContractView
         std::span<const CallableUseContract>{
             reversedCallableUses},
         observable,
+        CallableCompletion::NormalOnly,
     };
 
 static_assert(
@@ -472,6 +474,7 @@ explainTestsHold() {
           std::span<const CallableUseContract>{
               orderedCallableUses},
           observable,
+          CallableCompletion::NormalOnly,
       };
 
   if (explainCanonicalFunctionContract(

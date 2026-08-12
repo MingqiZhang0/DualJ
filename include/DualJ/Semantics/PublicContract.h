@@ -69,6 +69,16 @@ enum class PanicPermission : std::uint8_t {
   MayPanic,
 };
 
+// Canonical call completion keeps normal reachability and divergence in one
+// finite public envelope without collapsing mixed completion.  This is a
+// callable-boundary fact; callee return/break/continue edges never cross into
+// the caller.
+enum class CallableCompletion : std::uint8_t {
+  NormalOnly,
+  MayDiverge,
+  AlwaysDiverges,
+};
+
 // Contract Core v0 intentionally supports only strict numerics.
 // Future numeric contracts must receive an explicit compatibility audit
 // rather than being assigned an accidental ordinal ordering.
@@ -170,6 +180,31 @@ classifyPanicCompatibility(
     return CompatibilityDecision::Compatible;
 
   return CompatibilityDecision::Breaking;
+}
+
+[[nodiscard]] constexpr bool
+callableCompletionAllowsNormal(CallableCompletion completion) {
+  return completion != CallableCompletion::AlwaysDiverges;
+}
+
+[[nodiscard]] constexpr bool
+callableCompletionAllowsDivergence(CallableCompletion completion) {
+  return completion != CallableCompletion::NormalOnly;
+}
+
+[[nodiscard]] constexpr CompatibilityDecision
+classifyCallableCompletionCompatibility(
+    CallableCompletion oldCompletion,
+    CallableCompletion newCompletion) {
+  const bool normalSubset =
+      !callableCompletionAllowsNormal(newCompletion) ||
+      callableCompletionAllowsNormal(oldCompletion);
+  const bool divergenceSubset =
+      !callableCompletionAllowsDivergence(newCompletion) ||
+      callableCompletionAllowsDivergence(oldCompletion);
+  return normalSubset && divergenceSubset
+             ? CompatibilityDecision::Compatible
+             : CompatibilityDecision::Breaking;
 }
 
 [[nodiscard]] constexpr CompatibilityDecision
@@ -624,6 +659,18 @@ isKnown(PanicPermission value) {
 }
 
 [[nodiscard]] constexpr bool
+isKnown(CallableCompletion value) {
+  switch (value) {
+  case CallableCompletion::NormalOnly:
+  case CallableCompletion::MayDiverge:
+  case CallableCompletion::AlwaysDiverges:
+    return true;
+  }
+
+  return false;
+}
+
+[[nodiscard]] constexpr bool
 isKnown(NumericContract value) {
   switch (value) {
   case NumericContract::Strict:
@@ -740,6 +787,11 @@ struct CanonicalFunctionContractView {
   std::span<const CapabilityRetention> capabilityRetentions;
   std::span<const CallableUseContract> callableUses;
   ObservableSemantics observable;
+  // CallableCompletion is a real semantic promise: NormalOnly states that
+  // normal completion is reachable and divergence is excluded.  It must
+  // always be supplied from complete, proven completion evidence; there is
+  // deliberately no default, because "unknown" is not a permission.
+  CallableCompletion completion;
 };
 
 [[nodiscard]] constexpr bool
@@ -1058,6 +1110,8 @@ isCanonicalFunctionContractWellFormed(
           contract.observable.io) ||
       !contract_validation_detail::isKnown(
           contract.observable.panic) ||
+      !contract_validation_detail::isKnown(
+          contract.completion) ||
       !contract_validation_detail::isKnown(
           contract.observable.numerics))
     return false;
@@ -1687,6 +1741,12 @@ classifyCanonicalFunctionContractCompatibility(
       classifyObservableSemanticsCompatibility(
           oldContract.observable,
           newContract.observable));
+
+  decision = combineCompatibilityDecisions(
+      decision,
+      classifyCallableCompletionCompatibility(
+          oldContract.completion,
+          newContract.completion));
 
   return decision;
 }

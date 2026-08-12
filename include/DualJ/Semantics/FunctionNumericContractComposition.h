@@ -43,6 +43,8 @@ composeFunctionContractProjectionInputWithNumericSemanticMode(
   FunctionContractProjectionInputView input{
       analysis.boundaryParameters(),
       body,
+      // This composition layer contributes no completion evidence.
+      AnalysisFact<CallableCompletion>::unknown(),
   };
 
   if (!isFunctionContractProjectionInputWellFormed(

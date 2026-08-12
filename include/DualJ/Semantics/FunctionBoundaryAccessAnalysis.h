@@ -79,6 +79,10 @@ public:
         std::span<const ParameterBoundarySummary>{
             boundaryParameters_},
         bodySummary(),
+        // Boundary-access analysis has no completion/divergence evidence.
+        // Unknown here keeps projection knowledge-incomplete instead of
+        // inventing a NormalOnly promise.
+        AnalysisFact<CallableCompletion>::unknown(),
     };
   }
 

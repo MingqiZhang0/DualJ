@@ -93,6 +93,8 @@ constexpr FunctionContractProjectionInputView
         std::span<const ParameterBoundarySummary>{
             boundary},
         body,
+        AnalysisFact<CallableCompletion>::known(
+            CallableCompletion::NormalOnly),
     };
 
 constexpr std::array<ParameterContractOrigin, 1>

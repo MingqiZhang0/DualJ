@@ -2,6 +2,7 @@
 #define DUALJ_SEMANTICS_FUNCTIONRESULTPROJECTIONBRIDGE_H
 
 #include "DualJ/Semantics/ContractProjection.h"
+#include "DualJ/Semantics/CanonicalCallableContract.h"
 #include "DualJ/Semantics/FunctionResultEvidence.h"
 #include "DualJ/Semantics/FunctionResultLifetimeProvenance.h"
 #include "DualJ/Semantics/FunctionResultTypeChecking.h"
@@ -16,9 +17,14 @@ namespace dualj::semantics {
 
 // Owning bridge output. Compiler-local identities have been eliminated;
 // only Step 229 body-summary/public-boundary types remain.
+//
+// completion carries the authoritative completion evidence projection:
+// unknown when the upstream FunctionCompletionAnalysis is incomplete, never
+// an invented NormalOnly.
 struct BridgedFunctionResultSummary {
   ResultBodySummary result;
   std::vector<LifetimeDependency> lifetimeDependencies;
+  AnalysisFact<CallableCompletion> completion;
 };
 
 using FunctionResultBridgeResult =
@@ -105,10 +111,35 @@ bridgeFunctionResultEvidenceToBodySummary(
     return failure(ContractProjectionFailureKind::InvalidInput);
   }
 
-  // AllDiverging is fully known upstream, but frozen CCIR v0 has no normal-
-  // completion/result-contract representation for it.
+  // AllDiverging is fully known upstream, but this result-bearing
+  // projection layer has no result contract for a function with no normal
+  // completion route, even though canonical CCIR can now name
+  // AlwaysDiverges.
   if (isFunctionCompletionAllDiverging(evidence.completion)) {
     return failure(ContractProjectionFailureKind::NotRepresentable);
+  }
+
+  // Completion evidence comes from the authoritative upstream
+  // FunctionCompletionAnalysis via the canonical projection.  Incomplete or
+  // conflicting evidence stays unknown; it is never defaulted to
+  // NormalOnly.
+  AnalysisFact<CallableCompletion> completion =
+      AnalysisFact<CallableCompletion>::unknown();
+
+  if (const auto projectedCompletion =
+          projectCallableCompletion(evidence.completion);
+      projectedCompletion.has_value()) {
+    // AllDiverging was rejected above; a divergence-only projection here
+    // would have no representable result contract.
+    if (*projectedCompletion ==
+        CallableCompletion::AlwaysDiverges) {
+      return failure(
+          ContractProjectionFailureKind::NotRepresentable);
+    }
+
+    completion =
+        AnalysisFact<CallableCompletion>::known(
+            *projectedCompletion);
   }
 
   // Decisive ownership conflict survives incomplete completion/type
@@ -318,6 +349,7 @@ bridgeFunctionResultEvidenceToBodySummary(
           relationAnalysis,
       },
       std::move(dependencies),
+      completion,
   };
 }
 
@@ -387,6 +419,9 @@ projectCanonicalFunctionContractWithResultEvidence(
       FunctionContractProjectionInputView{
           input.boundaryParameters,
           body,
+          // Completion follows the authoritative Step 230-side evidence
+          // bridge output, like the result and lifetime facts.
+          bridged.completion,
       });
 }
 

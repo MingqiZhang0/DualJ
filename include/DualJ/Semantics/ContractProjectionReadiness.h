@@ -25,6 +25,11 @@ struct FunctionContractProjectionInputView {
       boundaryParameters;
 
   FunctionBodySummaryView body;
+
+  // CallableCompletion is a proven semantic promise, not a default.  The
+  // projection input must carry explicit completion evidence; without it the
+  // projection is knowledge-incomplete rather than NormalOnly.
+  AnalysisFact<CallableCompletion> completion;
 };
 
 enum class ContractProjectionKnowledgeGapKind
@@ -44,6 +49,8 @@ enum class ContractProjectionKnowledgeGapKind
   Io,
   Panic,
   Numerics,
+
+  Completion,
 };
 
 struct ContractProjectionKnowledgeGap {
@@ -140,6 +147,18 @@ isKnownContractValue(PanicPermission value) {
 isKnownContractValue(NumericContract value) {
   switch (value) {
   case NumericContract::Strict:
+    return true;
+  }
+
+  return false;
+}
+
+[[nodiscard]] constexpr bool
+isKnownContractValue(CallableCompletion value) {
+  switch (value) {
+  case CallableCompletion::NormalOnly:
+  case CallableCompletion::MayDiverge:
+  case CallableCompletion::AlwaysDiverges:
     return true;
   }
 
@@ -245,6 +264,11 @@ isFunctionContractProjectionInputWellFormed(
               input.body.observable.numerics))
     return false;
 
+  if (!contract_projection_readiness_detail::
+          isKnownAnalysisFactValueWellFormed(
+              input.completion))
+    return false;
+
   return true;
 }
 
@@ -258,7 +282,8 @@ isFunctionContractProjectionInputWellFormed(
 //
 //   then result ownership/relation,
 //   then set-like facts,
-//   then observable semantics.
+//   then observable semantics,
+//   then completion.
 //
 // If boundary ownership is Unknown, ParameterAccess is intentionally not
 // reported yet because whether caller-visible retained access is required
@@ -441,6 +466,19 @@ contractProjectionKnowledgeGapAt(
       return ContractProjectionKnowledgeGap{
           ContractProjectionKnowledgeGapKind::
               Numerics,
+          std::nullopt,
+      };
+    }
+  }
+
+  if (!input.completion.isKnown()) {
+    if (contract_projection_readiness_detail::
+            selectGap(
+                current,
+                requestedIndex)) {
+      return ContractProjectionKnowledgeGap{
+          ContractProjectionKnowledgeGapKind::
+              Completion,
           std::nullopt,
       };
     }

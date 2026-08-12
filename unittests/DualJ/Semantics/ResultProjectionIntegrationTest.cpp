@@ -65,6 +65,8 @@ makeInput(
       std::span<const ParameterBoundarySummary>{
           noBoundaryParameters},
       body,
+      AnalysisFact<CallableCompletion>::known(
+          CallableCompletion::NormalOnly),
   };
 }
 
