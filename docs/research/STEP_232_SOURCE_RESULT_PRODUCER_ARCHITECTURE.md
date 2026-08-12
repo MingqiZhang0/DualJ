@@ -37,6 +37,22 @@ separate from reachable effects. A `for` iterable is queried through
 loop binding. Unknown, unsupported, and invalid iteration outcomes remain
 separate diagnostics and never copy the iterable value into the element.
 
+The known element is installed inside a loop-body lexical analysis checkpoint,
+not in callable-final persistent state. The checkpoint contains visible named
+bindings plus the value, cleanup, and lifetime-provenance registries. On loop
+scope exit those normal-state facts are restored, while already materialized
+return/divergence/loop-transfer effects, diagnostics, and structural discipline
+presence remain in the enclosing analysis. This models a possible body
+iteration without claiming that an element exists on the zero-iteration path.
+IDs remain monotonic and are not reused.
+
+General lexical shadowing policy is not frozen. A same-name outer binding is
+therefore preserved and diagnosed as
+`IterationVariableShadowingUnsupported`; container insertion behavior never
+decides the language rule. Nested loop checkpoints naturally retain an outer
+iteration binding while the inner body is analyzed, then remove only the
+inner-loop abstract state.
+
 Straight-line source assignment uses the frozen `SemanticState` kernels.
 Copy creates a fresh `ValueInstanceId`; Move preserves identity, makes the
 source binding uninitialized with `MovedFrom`, and transfers the active cleanup

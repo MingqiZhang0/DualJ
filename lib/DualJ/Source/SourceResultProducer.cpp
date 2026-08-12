@@ -114,6 +114,30 @@ struct Frame {
   int nonStraightLineDepth = 0;
 };
 
+// A loop body is one possible abstract iteration, not callable-final state.
+// Diagnostics, abrupt effects, discipline bits, and monotonic ID counters are
+// intentionally outside this checkpoint. Named bindings and the registries
+// which can make a value live after the loop are restored on scope exit.
+struct LoopBodyStateCheckpoint {
+  std::unordered_map<std::string, Binding> bindings;
+  std::vector<ValueRecord> values;
+  std::vector<CleanupObligation> cleanup;
+  std::vector<ValueLifetimeProvenance> provenance;
+};
+
+[[nodiscard]] LoopBodyStateCheckpoint
+checkpointLoopBodyState(const Frame& frame) {
+  return LoopBodyStateCheckpoint{
+      frame.bindings, frame.values, frame.cleanup, frame.provenance};
+}
+
+void restoreLoopBodyState(Frame& frame, LoopBodyStateCheckpoint checkpoint) {
+  frame.bindings = std::move(checkpoint.bindings);
+  frame.values = std::move(checkpoint.values);
+  frame.cleanup = std::move(checkpoint.cleanup);
+  frame.provenance = std::move(checkpoint.provenance);
+}
+
 [[nodiscard]] FunctionResultValueType unitType() {
   return FunctionResultValueType::unit();
 }
@@ -952,11 +976,21 @@ private:
     if (resolution.kind !=
             SourceIterationResolutionKind::KnownFreshOwnedElement ||
         !resolution.elementType.has_value() ||
-        resolution.elementType->kind != FunctionResultValueTypeKind::Mvm ||
-        frame.bindings.contains(std::string{name})) {
+        resolution.elementType->kind != FunctionResultValueTypeKind::Mvm) {
       addDiagnostic(frame, SourceDiagnosticKind::InvalidIterationSemantics,
                     span,
                     "known iteration result cannot initialize a loop binding");
+      return false;
+    }
+
+    // The repository has no frozen general lexical-shadowing policy yet.
+    // Reject this slice explicitly and conservatively; unordered_map insertion
+    // behavior is not language authority, and the outer binding stays intact.
+    if (frame.bindings.contains(std::string{name})) {
+      addDiagnostic(
+          frame,
+          SourceDiagnosticKind::IterationVariableShadowingUnsupported, span,
+          "loop-variable shadowing is unresolved in the Step 232 source slice");
       return false;
     }
 
@@ -977,10 +1011,16 @@ private:
         ValueLifetimeProvenance::localRoot(initialized->createdValue.value));
     if (initialized->cleanup.has_value())
       frame.cleanup.push_back(*initialized->cleanup);
-    frame.bindings.emplace(
+    const auto [position, inserted] = frame.bindings.emplace(
         std::string{name},
         Binding{initialized->binding, std::nullopt, std::nullopt,
                 std::nullopt});
+    static_cast<void>(position);
+    if (!inserted) {
+      addDiagnostic(frame, SourceDiagnosticKind::InvalidIterationSemantics,
+                    span, "iteration binding installation failed");
+      return false;
+    }
     return true;
   }
 
@@ -988,6 +1028,10 @@ private:
                                    bool reachable, Frame& frame) {
     auto header = analyzeNode(*node.children.front(), true, reachable, frame);
     Effect result;
+    // Header evaluation belongs to the enclosing callable path. Everything
+    // created after this point belongs to one possible body iteration and is
+    // removed from callable-persistent normal state when the body scope exits.
+    auto bodyState = checkpointLoopBodyState(frame);
     bool headerNormal = header.normalReachable;
     bool bodySemanticsKnown = true;
     if (node.kind == SourceSyntaxKind::While) {
@@ -1049,6 +1093,7 @@ private:
                             frame);
     --frame.nonStraightLineDepth;
     --frame.loopDepth;
+    restoreLoopBodyState(frame, std::move(bodyState));
     body.breakTransfer = false;
     body.continueTransfer = false;
     mergeAbrupt(result, std::move(body));

@@ -40,6 +40,7 @@ enum class SourceDiagnosticKind : std::uint8_t {
   IterationSemanticsUnavailable,
   IterationSemanticsUnsupported,
   InvalidIterationSemantics,
+  IterationVariableShadowingUnsupported,
   MixedExplicitReturnDiscard,
   MissingValueInDemandedIfBranch,
   DiscardForbidden,

@@ -20,6 +20,7 @@ namespace {
 std::size_t assertionCount = 0;
 constexpr std::size_t branchJoinCertificateCount = 25;
 constexpr std::size_t iterationAuthorityCaseCount = 4;
+constexpr std::size_t loopLexicalScopeCaseCount = 11;
 constexpr std::size_t assignmentTransferCaseCount = 7;
 constexpr std::size_t typeResolutionCaseCount = 6;
 
@@ -625,9 +626,9 @@ end
   const auto* explicitResult =
       findObservation(*knownFunction, SourceResultOrigin::ExplicitReturn);
   if (!expect(known.syntaxDiagnostics.empty()) ||
-      !expect(element != nullptr && explicitResult != nullptr) ||
-      !expect(element->type == MvmTypeKind::Float64) ||
+      !expect(element == nullptr && explicitResult != nullptr) ||
       !expect(explicitResult->step230.completion.valueType == floatType) ||
+      !expect(knownFunction->activeCleanupCount == 0) ||
       !expect(hasDiagnostic(*knownFunction,
                             SourceDiagnosticKind::ResultTypeConflict)))
     return false;
@@ -685,6 +686,187 @@ end
                     SourceDiagnosticKind::IterationSemanticsUnsupported)) &&
          expect(hasDiagnostic(*invalidFunction,
                               SourceDiagnosticKind::InvalidIterationSemantics));
+}
+
+[[nodiscard]] bool loopLexicalScopeTestsHold() {
+  constexpr std::string_view scalarSource = R"duj(function loop_local_not_final()
+  for x in 1
+    return x
+  end
+  0.0
+end
+function loop_scope_leak()
+  for x in 1
+    ()
+  end
+  x
+end
+function outer_collision()
+  x = 1
+  for x in 1
+    ()
+  end
+  x
+end
+function outer_collision_control()
+  x = 1
+  x
+end
+function outer_owned_collision()
+  x = make_vector()
+  for x in 1
+    ()
+  end
+  x
+end
+function nested_outer_survives()
+  for x in 1
+    for y in 1
+      ()
+    end
+    return x
+  end
+  0.0
+end
+function nested_inner_does_not_leak()
+  for x in 1
+    for y in 1
+      ()
+    end
+    y
+  end
+  ()
+end
+function loop_break_scope()
+  for x in 1
+    break
+  end
+  ()
+end
+function loop_continue_scope()
+  for x in 1
+    continue
+  end
+  ()
+end
+)duj";
+  const auto scalar = analyzeDualJSourceResults(scalarSource, authorities);
+  const auto* local = findFunction(scalar, "loop_local_not_final");
+  const auto* leak = findFunction(scalar, "loop_scope_leak");
+  const auto* collision = findFunction(scalar, "outer_collision");
+  const auto* collisionControl =
+      findFunction(scalar, "outer_collision_control");
+  const auto* ownedCollision =
+      findFunction(scalar, "outer_owned_collision");
+  const auto* nestedOuter =
+      findFunction(scalar, "nested_outer_survives");
+  const auto* nestedLeak =
+      findFunction(scalar, "nested_inner_does_not_leak");
+  const auto* breakScope = findFunction(scalar, "loop_break_scope");
+  const auto* continueScope = findFunction(scalar, "loop_continue_scope");
+  if (!expect(scalar.syntaxDiagnostics.empty()) ||
+      !expect(local && leak && collision && collisionControl && ownedCollision &&
+              nestedOuter && nestedLeak && breakScope && continueScope))
+    return false;
+
+  const auto* localReturn =
+      findObservation(*local, SourceResultOrigin::ExplicitReturn);
+  const auto* localTail =
+      findObservation(*local, SourceResultOrigin::NormalTail);
+  const auto* collisionBinding = findBinding(*collision, "x");
+  const auto* controlBinding = findBinding(*collisionControl, "x");
+  const auto* ownedCollisionBinding = findBinding(*ownedCollision, "x");
+  const auto* ownedCollisionTail =
+      findObservation(*ownedCollision, SourceResultOrigin::NormalTail);
+  const auto* nestedReturn =
+      findObservation(*nestedOuter, SourceResultOrigin::ExplicitReturn);
+  if (!expect(localReturn && localTail && collisionBinding && controlBinding &&
+              ownedCollisionBinding && ownedCollisionTail && nestedReturn))
+    return false;
+
+  const FixedIterationAuthority ownedIteration{
+      SourceIterationResolution::knownFreshOwnedElement(vectorType)};
+  const SourceSemanticAuthorities ownedAuthorities{
+      callables, discardability, ownedIteration};
+  constexpr std::string_view ownedSource = R"duj(function loop_owned_element()
+  for x in 1
+    view(x)
+  end
+  ()
+end
+function loop_owned_return()
+  for x in 1
+    return x
+  end
+  make_vector()
+end
+)duj";
+  const auto owned = analyzeDualJSourceResults(ownedSource, ownedAuthorities);
+  const auto* ownedElement = findFunction(owned, "loop_owned_element");
+  const auto* ownedReturn = findFunction(owned, "loop_owned_return");
+  if (!expect(owned.syntaxDiagnostics.empty()) ||
+      !expect(ownedElement && ownedReturn))
+    return false;
+  const auto* ownedExplicit =
+      findObservation(*ownedReturn, SourceResultOrigin::ExplicitReturn);
+  const auto* ownedTail =
+      findObservation(*ownedReturn, SourceResultOrigin::NormalTail);
+
+  return expect(local->observations.size() == 2) &&
+         expect(localReturn->step230.completion.valueType == floatType &&
+                localTail->step230.completion.valueType == floatType) &&
+         expect(uniformType(*local, floatType)) &&
+         expect(findBinding(*local, "x") == nullptr) &&
+         expect(local->activeCleanupCount == 0) &&
+         expect(hasDiagnostic(*leak, SourceDiagnosticKind::UnknownIdentifier)) &&
+         expect(findObservation(*leak, SourceResultOrigin::NormalTail) == nullptr) &&
+         expect(findBinding(*leak, "x") == nullptr) &&
+         expect(hasDiagnostic(
+                    *collision,
+                    SourceDiagnosticKind::IterationVariableShadowingUnsupported)) &&
+         expect(collisionBinding->type == MvmTypeKind::Int64 &&
+                collisionBinding->init == InitState::Initialized) &&
+         expect(collisionBinding->value == controlBinding->value) &&
+         expect(uniformType(*collision, intType)) &&
+         expect(hasDiagnostic(
+                    *ownedCollision,
+                    SourceDiagnosticKind::IterationVariableShadowingUnsupported)) &&
+         expect(ownedCollisionBinding->type == MvmTypeKind::VectorFloat64 &&
+                ownedCollisionBinding->init == InitState::Initialized &&
+                ownedCollisionBinding->ownsActiveCleanup) &&
+         expect(ownedCollision->activeCleanupCount == 1 &&
+                ownedCollisionTail->step230.relation.has_value() &&
+                ownedCollisionTail->step230.relation->source ==
+                    ownedCollisionBinding->value) &&
+         expect(nestedOuter->observations.size() == 2 &&
+                nestedReturn->step230.completion.valueType == floatType) &&
+         expect(findBinding(*nestedOuter, "x") == nullptr &&
+                findBinding(*nestedOuter, "y") == nullptr) &&
+         expect(hasDiagnostic(*nestedLeak,
+                              SourceDiagnosticKind::UnknownIdentifier)) &&
+         expect(findBinding(*nestedLeak, "x") == nullptr &&
+                findBinding(*nestedLeak, "y") == nullptr) &&
+         expect(uniformType(*breakScope, FunctionResultValueType::unit()) &&
+                findBinding(*breakScope, "x") == nullptr) &&
+         expect(uniformType(*continueScope, FunctionResultValueType::unit()) &&
+                findBinding(*continueScope, "x") == nullptr) &&
+         expect(ownedElement->diagnostics.empty()) &&
+         expect(uniformType(*ownedElement, FunctionResultValueType::unit())) &&
+         expect(findBinding(*ownedElement, "x") == nullptr) &&
+         expect(ownedElement->activeCleanupCount == 0 &&
+                ownedElement->retiredCleanupCount == 0) &&
+         expect(ownedExplicit && ownedTail) &&
+         expect(ownedExplicit->step230.completion.valueType == vectorType &&
+                ownedTail->step230.completion.valueType == vectorType) &&
+         expect(ownedExplicit->step230.relation.has_value() &&
+                ownedTail->step230.relation.has_value()) &&
+         expect(ownedExplicit->step230.relation->source.has_value() &&
+                ownedTail->step230.relation->source.has_value() &&
+                ownedExplicit->step230.relation->source !=
+                    ownedTail->step230.relation->source) &&
+         expect(uniformType(*ownedReturn, vectorType)) &&
+         expect(findBinding(*ownedReturn, "x") == nullptr) &&
+         expect(ownedReturn->activeCleanupCount == 1);
 }
 
 [[nodiscard]] bool assignmentTransferTestsHold() {
@@ -882,13 +1064,15 @@ int main() {
       !tailAndReturnTestsHold() || !discardTestsHold() ||
       !disciplineAndIfTestsHold() || !loopAndControlTestsHold() ||
       !ownershipAndCoverageTestsHold() || !iterationAuthorityTestsHold() ||
-      !assignmentTransferTestsHold() || !malformedAndTopLevelTestsHold() ||
+      !loopLexicalScopeTestsHold() || !assignmentTransferTestsHold() ||
+      !malformedAndTopLevelTestsHold() ||
       !exhaustiveBranchJoinCertificatesHold())
     return 1;
   std::cout << "SOURCE_RESULT_PRODUCER_TESTS_PASS assertions=" << assertionCount
             << " fixtures=10 branch_join_certificates="
             << branchJoinCertificateCount << " iteration_authority_cases="
-            << iterationAuthorityCaseCount << " assignment_transfer_cases="
+            << iterationAuthorityCaseCount << " loop_lexical_scope_cases="
+            << loopLexicalScopeCaseCount << " assignment_transfer_cases="
             << assignmentTransferCaseCount << " type_resolution_cases="
             << typeResolutionCaseCount << "\n";
   return 0;
