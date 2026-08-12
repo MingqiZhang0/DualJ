@@ -74,8 +74,7 @@ enum class SourceSyntaxDiagnosticKind : std::uint8_t {
   UnexpectedToken,
   ExpectedExpression,
   ExpectedIdentifier,
-  ExpectedType,
-  InvalidResultType,
+  ExpectedTypeReference,
   MissingEnd,
   UnmatchedElse,
 };
@@ -91,18 +90,14 @@ struct SourceLexResult {
   std::vector<SourceSyntaxDiagnostic> diagnostics;
 };
 
-enum class SourceTypeName : std::uint8_t {
-  Unit,
-  Int64,
-  Float64,
-  Bool,
-  VectorFloat64,
-  Invalid,
+struct SourceTypeReferenceSyntax {
+  std::string spelling;
+  SourceSpan span;
 };
 
 struct SourceParameterSyntax {
   std::string name;
-  std::optional<SourceTypeName> type;
+  std::optional<SourceTypeReferenceSyntax> type;
   SourceSpan span;
 };
 
@@ -135,7 +130,7 @@ struct SourceSyntaxNode {
   SourceSpan span;
   std::string text;
   std::vector<SourceParameterSyntax> parameters;
-  std::optional<SourceTypeName> resultType;
+  std::optional<SourceTypeReferenceSyntax> resultType;
   std::vector<std::unique_ptr<SourceSyntaxNode>> children;
   bool blockForm = false;
 };

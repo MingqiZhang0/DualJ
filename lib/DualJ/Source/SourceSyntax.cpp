@@ -215,24 +215,14 @@ private:
     return false;
   }
 
-  [[nodiscard]] std::optional<SourceTypeName> parseType(bool resultPosition) {
+  [[nodiscard]] std::optional<SourceTypeReferenceSyntax> parseTypeReference() {
     if (!check(SourceTokenKind::Identifier)) {
-      diagnose(resultPosition ? SourceSyntaxDiagnosticKind::InvalidResultType
-                              : SourceSyntaxDiagnosticKind::ExpectedType,
-               current().span, resultPosition ? "expected a valid result type"
-                                               : "expected a parameter type");
-      return SourceTypeName::Invalid;
+      diagnose(SourceSyntaxDiagnosticKind::ExpectedTypeReference, current().span,
+               "expected a type-reference identifier");
+      return std::nullopt;
     }
     const auto token = advance();
-    if (token.text == "Unit") return SourceTypeName::Unit;
-    if (token.text == "Int64") return SourceTypeName::Int64;
-    if (token.text == "Float64") return SourceTypeName::Float64;
-    if (token.text == "Bool") return SourceTypeName::Bool;
-    if (token.text == "VectorFloat64") return SourceTypeName::VectorFloat64;
-    diagnose(resultPosition ? SourceSyntaxDiagnosticKind::InvalidResultType
-                            : SourceSyntaxDiagnosticKind::ExpectedType,
-             token.span, "unknown source type");
-    return SourceTypeName::Invalid;
+    return SourceTypeReferenceSyntax{token.text, token.span};
   }
 
   [[nodiscard]] std::unique_ptr<SourceSyntaxNode> parseStatement() {
@@ -294,13 +284,15 @@ private:
                    "expected parameter name");
           parameter.span = current().span;
         }
-        if (match(SourceTokenKind::Colon)) parameter.type = parseType(false);
+        if (match(SourceTokenKind::Colon))
+          parameter.type = parseTypeReference();
         node->parameters.push_back(std::move(parameter));
       } while (match(SourceTokenKind::Comma));
     }
     consume(SourceTokenKind::RightParen, SourceSyntaxDiagnosticKind::UnexpectedToken,
             "expected ')' after parameters");
-    if (match(SourceTokenKind::Arrow)) node->resultType = parseType(true);
+    if (match(SourceTokenKind::Arrow))
+      node->resultType = parseTypeReference();
     if (!atLineEnd())
       diagnose(SourceSyntaxDiagnosticKind::UnexpectedToken, current().span,
                "expected a line boundary before function body");

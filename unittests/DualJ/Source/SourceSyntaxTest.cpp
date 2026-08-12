@@ -31,8 +31,10 @@ end
   const auto& branch = *parsed.roots[0];
   if (branch.kind != SourceSyntaxKind::Function || branch.text != "branch" ||
       branch.parameters.size() != 1 ||
-      branch.parameters[0].type != SourceTypeName::Bool ||
-      branch.resultType != SourceTypeName::Int64 || branch.children.size() != 1)
+      !branch.parameters[0].type.has_value() ||
+      branch.parameters[0].type->spelling != "Bool" ||
+      !branch.resultType.has_value() || branch.resultType->spelling != "Int64" ||
+      branch.children.size() != 1)
     return false;
   const auto& branchBody = *branch.children[0];
   if (branchBody.kind != SourceSyntaxKind::Sequence || branchBody.children.size() != 1 ||
@@ -66,7 +68,8 @@ end
       {"else\n", SourceSyntaxDiagnosticKind::UnmatchedElse},
       {"function outer()\n function inner(\n end\nend\n",
        SourceSyntaxDiagnosticKind::ExpectedIdentifier},
-      {"function f() -> Mystery\nend\n", SourceSyntaxDiagnosticKind::InvalidResultType},
+      {"function f() ->\nend\n",
+       SourceSyntaxDiagnosticKind::ExpectedTypeReference},
   };
 
   for (const auto& test : cases) {
@@ -77,6 +80,17 @@ end
     if (!found)
       return false;
   }
+
+  const auto unknownTypes = parseDualJSource(
+      "function f(x: Mystery) -> UnknownResult\n  ()\nend\n");
+  if (!unknownTypes.complete() || unknownTypes.roots.size() != 1)
+    return false;
+  const auto& function = *unknownTypes.roots.front();
+  if (!function.parameters.front().type.has_value() ||
+      function.parameters.front().type->spelling != "Mystery" ||
+      !function.resultType.has_value() ||
+      function.resultType->spelling != "UnknownResult")
+    return false;
   return true;
 }
 
@@ -85,6 +99,6 @@ end
 int main() {
   if (!validStructureTestsHold() || !malformedTestsHold())
     return 1;
-  std::cout << "SOURCE_SYNTAX_TESTS_PASS cases=9\n";
+  std::cout << "SOURCE_SYNTAX_TESTS_PASS cases=10\n";
   return 0;
 }

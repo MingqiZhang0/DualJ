@@ -538,6 +538,20 @@ end
                                    SourceDiagnosticKind::ContinueOutsideLoop)))
     return false;
 
+  constexpr std::string_view unresolvedTypes = R"duj(function unresolved(x: Mystery) -> UnknownResult
+  ()
+end
+)duj";
+  const auto unresolvedAnalysis =
+      analyzeDualJSourceResults(unresolvedTypes, authorities);
+  const auto* unresolved = findFunction(unresolvedAnalysis, "unresolved");
+  if (!expect(unresolvedAnalysis.syntaxDiagnostics.empty()) ||
+      !expect(unresolved != nullptr) ||
+      !expect(hasDiagnostic(*unresolved,
+                            SourceDiagnosticKind::UnresolvedSourceType)) ||
+      !expect(unresolved->coverage == FunctionExitCoverage::Incomplete))
+    return false;
+
   constexpr std::string_view malformed = R"duj(function malformed_return()
   return +
 end

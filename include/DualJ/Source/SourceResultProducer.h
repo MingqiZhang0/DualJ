@@ -26,6 +26,8 @@ enum class SourceDiagnosticKind : std::uint8_t {
   ContinueOutsideLoop,
   MissingParameterType,
   InvalidParameterType,
+  UnresolvedSourceType,
+  UnsupportedSourceType,
   UnknownIdentifier,
   UnknownCallable,
   CallArgumentMismatch,

@@ -93,16 +93,17 @@ struct Frame {
 }
 
 [[nodiscard]] std::optional<FunctionResultValueType>
-semanticType(SourceTypeName type) {
-  switch (type) {
-  case SourceTypeName::Unit: return FunctionResultValueType::unit();
-  case SourceTypeName::Int64: return FunctionResultValueType::mvm(MvmTypeKind::Int64);
-  case SourceTypeName::Float64: return FunctionResultValueType::mvm(MvmTypeKind::Float64);
-  case SourceTypeName::Bool: return FunctionResultValueType::mvm(MvmTypeKind::Bool);
-  case SourceTypeName::VectorFloat64:
+resolveSemanticType(const SourceTypeReferenceSyntax& type) {
+  if (type.spelling == "Unit")
+    return FunctionResultValueType::unit();
+  if (type.spelling == "Int64")
+    return FunctionResultValueType::mvm(MvmTypeKind::Int64);
+  if (type.spelling == "Float64")
+    return FunctionResultValueType::mvm(MvmTypeKind::Float64);
+  if (type.spelling == "Bool")
+    return FunctionResultValueType::mvm(MvmTypeKind::Bool);
+  if (type.spelling == "VectorFloat64")
     return FunctionResultValueType::mvm(MvmTypeKind::VectorFloat64);
-  case SourceTypeName::Invalid: return std::nullopt;
-  }
   return std::nullopt;
 }
 
@@ -214,9 +215,15 @@ private:
     bool signatureComplete = true;
 
     if (function.resultType.has_value()) {
-      const auto type = semanticType(*function.resultType);
-      if (type.has_value()) frame.expectation = FunctionResultExpectation::explicitType(*type);
-      else signatureComplete = false;
+      const auto type = resolveSemanticType(*function.resultType);
+      if (type.has_value()) {
+        frame.expectation = FunctionResultExpectation::explicitType(*type);
+      } else {
+        addDiagnostic(frame, SourceDiagnosticKind::UnresolvedSourceType,
+                      function.resultType->span,
+                      "result type reference has no resolved semantic type");
+        signatureComplete = false;
+      }
     }
 
     for (std::size_t i = 0; i < function.parameters.size(); ++i) {
@@ -227,8 +234,15 @@ private:
         signatureComplete = false;
         continue;
       }
-      const auto type = semanticType(*parameter.type);
-      if (!type.has_value() || type->kind != FunctionResultValueTypeKind::Mvm) {
+      const auto type = resolveSemanticType(*parameter.type);
+      if (!type.has_value()) {
+        addDiagnostic(frame, SourceDiagnosticKind::UnresolvedSourceType,
+                      parameter.type->span,
+                      "parameter type reference has no resolved semantic type");
+        signatureComplete = false;
+        continue;
+      }
+      if (type->kind != FunctionResultValueTypeKind::Mvm) {
         addDiagnostic(frame, SourceDiagnosticKind::InvalidParameterType, parameter.span,
                       "parameter type is outside the supported semantic value set");
         signatureComplete = false;
