@@ -291,6 +291,33 @@ analyzeSourceControlFlow(const SourceParseResult &syntax,
                          const SourceLexicalResolutionResult &lexical,
                          const SourceControlFlowAuthority &authority);
 
+// Declared-contract-aware whole-program analysis: a declared/formed
+// canonical contract supplies the entry ownership semantics (Borrow versus
+// Consume) for each function's parameters. Ordinary unmarked parameters keep
+// the frozen Borrow declaration semantics.
+[[nodiscard]] SourceControlFlowAnalysisResult
+analyzeSourceControlFlow(
+    const SourceParseResult &syntax,
+    const SourceLexicalResolutionResult &lexical,
+    const SourceControlFlowAuthority &authority,
+    std::span<const std::pair<CallableSymbolId,
+                              semantics::CanonicalCallableContract>>
+        declaredContracts);
+
+// Analyzes one function body as an independent callable. The whole-program
+// driver above analyzes only top-level roots; contract formation uses this
+// entry for demand-driven per-function analysis (including nested callables,
+// which the result producer already treats as independent entries). Returns
+// nullopt when the node is not a function or has no lexical callable record.
+// A non-null declared contract supplies the parameter entry ownership
+// semantics for the body (the provisional/public declaration path).
+[[nodiscard]] std::optional<SourceControlFlowFunctionResult>
+analyzeSourceFunctionControlFlow(
+    const SourceSyntaxNode &function,
+    const SourceLexicalResolutionResult &lexical,
+    const SourceControlFlowAuthority &authority,
+    const semantics::CanonicalCallableContract *declared = nullptr);
+
 } // namespace dualj::source
 
 #endif // DUALJ_SOURCE_SOURCECONTROLFLOWANALYSIS_H

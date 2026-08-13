@@ -191,17 +191,32 @@ public:
   FunctionAnalyzer(const SourceLexicalResolutionResult &lexical,
                    const SourceControlFlowAuthority &authority,
                    const SourceSyntaxNode &function,
-                   const SourceLexicalCallableRecord &callable)
+                   const SourceLexicalCallableRecord &callable,
+                   const semantics::CanonicalCallableContract *declared =
+                       nullptr)
       : lexical_(lexical), authority_(authority), function_(function),
-        callable_(callable) {
+        callable_(callable), declared_(declared) {
     collectLoopTargets(function_);
     result_.callable = callable_.id;
     result_.span = function_.span;
   }
 
+  // A declared/formed canonical contract supplies the entry ownership
+  // semantics for one parameter position: OwnershipTransferred (Consume)
+  // means ownership crossed the boundary at entry and the body owns the
+  // value with cleanup responsibility; anything else keeps the frozen
+  // Borrow declaration semantics.
+  [[nodiscard]] bool parameterIsConsumed(std::size_t position) const {
+    return declared_ != nullptr && position < declared_->parameters().size() &&
+           declared_->parameters()[position].boundaryOwnership ==
+               semantics::BoundaryOwnership::OwnershipTransferred;
+  }
+
   [[nodiscard]] SourceControlFlowFunctionResult run() {
     SourceFlowEnvironment entry;
-    for (const auto &parameter : function_.parameters) {
+    for (std::size_t position = 0; position < function_.parameters.size();
+         ++position) {
+      const auto &parameter = function_.parameters[position];
       const auto *declaration = declarationAt(
           parameter.span, SourceLexicalDeclarationKind::Parameter);
       if (declaration == nullptr || !declaration->binding.has_value() ||
@@ -216,7 +231,9 @@ public:
           {},
           declaration->span,
           requiresCleanupForType(*type)
-              ? SourceOwnershipFlowState::Borrowed
+              ? (parameterIsConsumed(position)
+                     ? SourceOwnershipFlowState::Owned
+                     : SourceOwnershipFlowState::Borrowed)
               : SourceOwnershipFlowState::NotApplicable,
           IdentityState::unknown(), CallCapabilityValidity::Valid});
     }
@@ -1280,6 +1297,7 @@ private:
   const SourceControlFlowAuthority &authority_;
   const SourceSyntaxNode &function_;
   const SourceLexicalCallableRecord &callable_;
+  const semantics::CanonicalCallableContract *declared_ = nullptr;
   SourceControlFlowFunctionResult result_;
   std::vector<std::pair<SourceSpan, SourceLoopTargetId>> loopTargets_;
   std::vector<SourceLoopTargetId> loopStack_;
@@ -1380,6 +1398,17 @@ SourceControlFlowAnalysisResult
 analyzeSourceControlFlow(const SourceParseResult &syntax,
                          const SourceLexicalResolutionResult &lexical,
                          const SourceControlFlowAuthority &authority) {
+  return analyzeSourceControlFlow(syntax, lexical, authority, {});
+}
+
+SourceControlFlowAnalysisResult
+analyzeSourceControlFlow(
+    const SourceParseResult &syntax,
+    const SourceLexicalResolutionResult &lexical,
+    const SourceControlFlowAuthority &authority,
+    std::span<const std::pair<CallableSymbolId,
+                              semantics::CanonicalCallableContract>>
+        declaredContracts) {
   SourceControlFlowAnalysisResult result;
   for (const auto &root : syntax.roots) {
     if (root->kind != SourceSyntaxKind::Function)
@@ -1387,10 +1416,36 @@ analyzeSourceControlFlow(const SourceParseResult &syntax,
     const auto *callable = lexical.findCallable(root->span);
     if (callable == nullptr)
       continue;
+    const semantics::CanonicalCallableContract *declared = nullptr;
+    if (callable->declaration.has_value())
+      if (const auto *declaration =
+              lexical.findDeclaration(*callable->declaration))
+        if (declaration->symbol.has_value())
+          for (const auto &[symbol, contract] : declaredContracts)
+            if (symbol == *declaration->symbol) {
+              declared = &contract;
+              break;
+            }
     result.functions.push_back(
-        FunctionAnalyzer{lexical, authority, *root, *callable}.run());
+        FunctionAnalyzer{lexical, authority, *root, *callable, declared}
+            .run());
   }
   return result;
+}
+
+std::optional<SourceControlFlowFunctionResult>
+analyzeSourceFunctionControlFlow(
+    const SourceSyntaxNode &function,
+    const SourceLexicalResolutionResult &lexical,
+    const SourceControlFlowAuthority &authority,
+    const semantics::CanonicalCallableContract *declared) {
+  if (function.kind != SourceSyntaxKind::Function)
+    return std::nullopt;
+  const auto *callable = lexical.findCallable(function.span);
+  if (callable == nullptr)
+    return std::nullopt;
+  return FunctionAnalyzer{lexical, authority, function, *callable, declared}
+      .run();
 }
 
 } // namespace dualj::source

@@ -1,0 +1,124 @@
+#ifndef DUALJ_SOURCE_SOURCECALLABLECONTRACTFORMATION_H
+#define DUALJ_SOURCE_SOURCECALLABLECONTRACTFORMATION_H
+
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "DualJ/Semantics/CanonicalCallableContract.h"
+#include "DualJ/Source/SourceResultProducer.h"
+
+namespace dualj::source {
+
+// Step 237 contract formation lifecycle for one source-defined callable.
+//
+//   Unanalyzed -> Declared -> Analyzing -> Complete
+//                          -> AnalyzingWithProvisional -> Complete
+//
+// Failure states are deliberately distinct:
+//   Incomplete  = required evidence is missing (knowledge gap),
+//   Invalid     = available evidence contradicts the declaration/contract,
+//   Unavailable = the v0 analysis cannot support this structure (for example
+//                 recursion without a provisional contract or unavailable
+//                 capture semantics).
+enum class SourceContractFormationState : std::uint8_t {
+  Unanalyzed,
+  Declared,
+  Analyzing,
+  AnalyzingWithProvisional,
+  Complete,
+  Incomplete,
+  Invalid,
+  Unavailable,
+};
+
+enum class SourceContractFormationDiagnosticKind : std::uint8_t {
+  MissingDeclarationEvidence,
+  IncompleteBodyEvidence,
+  ContractNotRepresentable,
+  ProjectedContractInvalid,
+  ContractViolation,
+  OwnershipRequirementViolation,
+  RecursiveContractRequired,
+  RecursiveContractMismatch,
+  CallableStructureUnavailable,
+};
+
+struct SourceContractFormationDiagnostic {
+  SourceContractFormationDiagnosticKind kind;
+  SourceSpan span;
+  std::string message;
+};
+
+// One formation record per resolved callable identity. The contract is
+// published only in the Complete state; a declared contract is typed
+// declaration evidence (the future source contract clause / recursive
+// provisional surface) installed before body analysis.
+struct SourceCallableContractFormationRecord {
+  CallableSymbolId symbol{0};
+  LexicalCallableId callable{0};
+  std::string name;
+  SourceSpan span = {};
+  bool nested = false;
+  SourceContractFormationState state = SourceContractFormationState::Unanalyzed;
+  std::optional<semantics::CanonicalCallableContract> declared;
+  std::optional<semantics::CanonicalCallableContract> contract;
+  bool selfCallObserved = false;
+  bool cyclicContractDemand = false;
+  std::vector<SourceContractFormationDiagnostic> diagnostics;
+};
+
+// The formation result owns every formed contract. completeContracts is the
+// only resolvable view: Step 236 call application consumes Complete
+// contracts keyed by CallableSymbolId, never partial evidence or spellings.
+struct SourceCallableContractFormationResult {
+  std::vector<SourceCallableContractFormationRecord> records;
+  std::vector<std::pair<CallableSymbolId, semantics::CanonicalCallableContract>>
+      completeContracts;
+
+  [[nodiscard]] const SourceCallableContractFormationRecord *
+  find(CallableSymbolId symbol) const;
+
+  [[nodiscard]] std::span<
+      const std::pair<CallableSymbolId, semantics::CanonicalCallableContract>>
+  completeContractsSpan() const {
+    return completeContracts;
+  }
+};
+
+// Forms canonical contracts for every source-defined callable in the
+// program. declaredContracts is typed declaration evidence keyed by resolved
+// callable identity: an installed contract makes formation check body
+// conformance (public clause / recursive provisional path). The exact source
+// spelling of such declarations remains a frozen-research YELLOW; this API
+// is the semantic representation only.
+[[nodiscard]] SourceCallableContractFormationResult formSourceCallableContracts(
+    const SourceParseResult &parsed,
+    const SourceLexicalResolutionResult &lexical,
+    const SourceSemanticAuthorities &authorities,
+    std::span<const std::pair<CallableSymbolId,
+                              semantics::CanonicalCallableContract>>
+        declaredContracts = {});
+
+struct SourceProgramContractAnalysis {
+  SourceCallableContractFormationResult formation;
+  SourceProgramResultAnalysis program;
+};
+
+// End-to-end source program analysis: parse, lexical resolution, contract
+// formation, then whole-program result analysis whose internal callables are
+// served by the formation table. Real source-defined local calls on this
+// path never require host-injected canonical contracts.
+[[nodiscard]] SourceProgramContractAnalysis analyzeDualJSourceProgram(
+    std::string_view source, const SourceSemanticAuthorities &authorities,
+    std::span<const std::pair<CallableSymbolId,
+                              semantics::CanonicalCallableContract>>
+        declaredContracts = {});
+
+} // namespace dualj::source
+
+#endif // DUALJ_SOURCE_SOURCECALLABLECONTRACTFORMATION_H

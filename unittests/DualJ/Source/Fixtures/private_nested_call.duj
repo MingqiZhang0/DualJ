@@ -1,0 +1,7 @@
+function g(x : Float64) -> Float64
+    x + x
+end
+
+function f(x : Float64) -> Float64
+    g(g(x))
+end

@@ -1,0 +1,8 @@
+function normalize(v : VectorFloat64) -> Unit
+    discard touch(v)
+end
+
+function normalize_twice(v : VectorFloat64) -> Unit
+    discard touch(v)
+    discard touch(v)
+end

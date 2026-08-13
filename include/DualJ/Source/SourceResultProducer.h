@@ -10,7 +10,9 @@
 #include <vector>
 
 #include "DualJ/Semantics/FunctionResultEvidence.h"
+#include "DualJ/Semantics/FunctionResultLifetimeProvenance.h"
 #include "DualJ/Semantics/FunctionResultTypeChecking.h"
+#include "DualJ/Semantics/PublicContract.h"
 #include "DualJ/Semantics/SemanticState.h"
 #include "DualJ/Source/SourceControlFlowAnalysis.h"
 #include "DualJ/Source/SourceLexicalResolution.h"
@@ -248,6 +250,36 @@ struct SourceSemanticAuthorities {
       canonicalInternalCallables{};
 };
 
+// Raw applied-call boundary evidence recorded while analyzing a function
+// body. These records are observations of the Step 236 call application
+// output; they are evidence for contract formation, never a second
+// call-semantics authority.
+struct SourceAppliedCallParameterEffect {
+  semantics::ContractParameterIndex parameter;
+  semantics::BoundaryOwnership ownership;
+  std::optional<semantics::AccessPermission> access;
+  semantics::ShapePermission shape;
+  semantics::StoragePermission storage;
+  CallArgumentOwnership argumentOwnership;
+  std::optional<semantics::ValueInstanceId> actualRoot;
+};
+
+struct SourceAppliedCallRetentionEffect {
+  semantics::AccessPermission access;
+  std::optional<semantics::RetirementAnchor> retirement;
+  std::optional<semantics::ContractParameterIndex> sourceParameter;
+  CallArgumentOwnership sourceArgumentOwnership = CallArgumentOwnership::Unknown;
+  std::optional<semantics::ValueInstanceId> sourceActualRoot;
+};
+
+struct SourceAppliedCallEffect {
+  SourceSpan span;
+  std::optional<ResolvedCallableIdentity> callable;
+  std::vector<SourceAppliedCallParameterEffect> parameters;
+  std::vector<SourceAppliedCallRetentionEffect> retentions;
+  semantics::ObservableSemantics observable;
+};
+
 struct SourceResultObservation {
   SourceResultOrigin origin;
   SourceSpan span;
@@ -292,6 +324,10 @@ struct SourceFunctionResultAnalysis {
   std::size_t activeCleanupCount = 0;
   std::size_t retiredCleanupCount = 0;
   std::size_t semanticValueCount = 0;
+  // Step 237 formation evidence: the body's lifetime-provenance registry and
+  // the raw applied-call boundary effects observed during analysis.
+  std::vector<semantics::ValueLifetimeProvenance> provenance;
+  std::vector<SourceAppliedCallEffect> callEffects;
 };
 
 struct SourceProgramResultAnalysis {
@@ -308,6 +344,58 @@ struct SourceProgramResultAnalysis {
 [[nodiscard]] SourceProgramResultAnalysis
 analyzeDualJSourceResults(std::string_view source,
                           const SourceSemanticAuthorities &authorities);
+
+// Whole-program result analysis over an already-parsed/resolved program.
+// Contract formation uses this to avoid re-parsing shared input.
+[[nodiscard]] SourceProgramResultAnalysis
+analyzeDualJSourceResults(const SourceParseResult &parsed,
+                          SourceLexicalResolutionResult lexical,
+                          const SourceSemanticAuthorities &authorities);
+
+// Resolves a source type reference against the closed v0 semantic type set.
+// This is the only parameter/result type evidence authority; there is no
+// inference and no fallback for unknown spellings.
+[[nodiscard]] std::optional<semantics::FunctionResultValueType>
+resolveSourceSemanticType(const SourceTypeReferenceSyntax &type);
+
+// The production flow authority used by result analysis: internal contracts
+// come from the internal span, externals from canonical declarations with
+// the legacy SourceKnownCallable adapter as fallback.
+class SourceResultProducerFlowAuthority final
+    : public SourceControlFlowAuthority {
+public:
+  explicit SourceResultProducerFlowAuthority(
+      const SourceSemanticAuthorities &authorities)
+      : authorities_(authorities) {}
+
+  [[nodiscard]] CallableResolution resolveInternal(
+      CallableSymbolId symbol,
+      std::span<const semantics::FunctionResultValueType> arguments,
+      SourceSpan span) const override;
+  [[nodiscard]] CallableResolution resolveExternal(
+      std::string_view spelling,
+      std::span<const semantics::FunctionResultValueType> arguments,
+      SourceSpan span) const override;
+  [[nodiscard]] SourceFlowIterationResolution
+  resolveIteration(SourceFlowValueType iterable, SourceSpan span) const override;
+
+private:
+  const SourceSemanticAuthorities &authorities_;
+};
+
+// Runs result analysis for one function as an independent callable. The
+// control-flow container supplies this function's flow facts (and may
+// contain exactly one entry); a missing entry degrades structured-control
+// paths to incomplete, never to optimistic facts. A non-null declared
+// contract supplies parameter entry ownership semantics (the
+// provisional/public declaration path).
+[[nodiscard]] SourceFunctionResultAnalysis analyzeDualJSourceFunctionResult(
+    const SourceSemanticAuthorities &authorities,
+    const SourceControlFlowAuthority &callAuthority,
+    const SourceLexicalResolutionResult &lexical,
+    const SourceControlFlowAnalysisResult &controlFlow,
+    const SourceSyntaxNode &function, bool syntaxComplete,
+    const semantics::CanonicalCallableContract *declared = nullptr);
 
 } // namespace dualj::source
 

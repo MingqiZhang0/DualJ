@@ -1,0 +1,15 @@
+function refresh(x : Int64) -> Int64
+    x = 2
+    x
+end
+
+function touch_then_refresh(v : VectorFloat64) -> VectorFloat64
+    discard touch(v)
+    make_vector()
+end
+
+function rebind_then_touch(v : VectorFloat64) -> VectorFloat64
+    u = make_vector()
+    discard touch(u)
+    v
+end

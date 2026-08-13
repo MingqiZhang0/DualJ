@@ -326,6 +326,7 @@ struct Frame {
   std::vector<ValueRecord> values;
   std::vector<CleanupObligation> cleanup;
   std::vector<ValueLifetimeProvenance> provenance;
+  std::vector<SourceAppliedCallEffect> callEffects;
   std::vector<SourceDiagnostic> diagnostics;
   CleanupScopeId scope{1};
   std::uint64_t nextBinding = 1;
@@ -417,14 +418,70 @@ void mergeAbrupt(Effect &destination, Effect source) {
       source.discipline.usesExplicitDiscard;
 }
 
+// Records the boundary facts of one successful Step 236 call application as
+// raw formation evidence. This observes CallSiteApplication output; it does
+// not reinterpret Read/Mutate/Consume, retention, or observable semantics.
+void recordAppliedCallEffect(Frame &frame, SourceSpan span,
+                             const ResolvedCallable &callable,
+                             std::span<const EvaluatedCallArgument> arguments,
+                             const CallSiteApplication &application) {
+  SourceAppliedCallEffect effect;
+  effect.span = span;
+  effect.callable = callable.identity;
+  const auto &contract = callable.contract;
+  const auto &contractParameters = contract.parameters();
+  for (std::size_t i = 0; i < application.parameterRelations.size(); ++i) {
+    const auto &relation = application.parameterRelations[i];
+    const auto position = relation.parameter.value();
+    if (position >= contractParameters.size())
+      continue; // unreachable: resolution validated canonical well-formedness
+    effect.parameters.push_back(SourceAppliedCallParameterEffect{
+        relation.parameter, relation.ownership, relation.access,
+        contractParameters[position].shapePermission,
+        contractParameters[position].storagePermission,
+        i < arguments.size() ? arguments[i].ownership
+                             : CallArgumentOwnership::Unknown,
+        relation.actualRoot.exactValue()});
+  }
+  for (const auto &retention : contract.capabilityRetentions()) {
+    SourceAppliedCallRetentionEffect retentionEffect;
+    retentionEffect.access = retention.access;
+    retentionEffect.retirement = retention.retirement;
+    if (retention.source.kind() == ContractEntityKind::Parameter &&
+        retention.source.parameterIndex().has_value()) {
+      retentionEffect.sourceParameter = retention.source.parameterIndex();
+      for (std::size_t i = 0; i < application.parameterRelations.size(); ++i) {
+        if (application.parameterRelations[i].parameter ==
+            *retention.source.parameterIndex()) {
+          retentionEffect.sourceActualRoot =
+              application.parameterRelations[i].actualRoot.exactValue();
+          retentionEffect.sourceArgumentOwnership =
+              i < arguments.size() ? arguments[i].ownership
+                                   : CallArgumentOwnership::Unknown;
+        }
+      }
+    }
+    effect.retentions.push_back(retentionEffect);
+  }
+  effect.observable = contract.publicView().observable;
+  frame.callEffects.push_back(std::move(effect));
+}
+
 class Analyzer {
 public:
   Analyzer(const SourceSemanticAuthorities &authorities,
            const SourceControlFlowAuthority &callAuthority,
-           SourceProgramResultAnalysis &result, bool syntaxComplete)
+           const SourceLexicalResolutionResult &lexical,
+           const SourceControlFlowAnalysisResult &controlFlow,
+           std::vector<SourceFunctionResultAnalysis> &functions,
+           std::vector<SourceDiagnostic> &programDiagnostics,
+           bool syntaxComplete,
+           const semantics::CanonicalCallableContract *declaredOverride =
+               nullptr)
       : authorities_(authorities), callAuthority_(callAuthority),
-        result_(result), lexical_(result.lexical),
-        syntaxComplete_(syntaxComplete) {}
+        lexical_(lexical), controlFlow_(controlFlow), functions_(functions),
+        programDiagnostics_(programDiagnostics), syntaxComplete_(syntaxComplete),
+        declaredOverride_(declaredOverride) {}
 
   void analyzeRoots(const SourceParseResult &parsed) {
     for (const auto &root : parsed.roots) {
@@ -433,6 +490,16 @@ public:
       else
         diagnoseOutsideCallable(*root, 0);
     }
+  }
+
+  // Per-function entry used by contract formation: analyzes one function as
+  // an independent callable and returns its result analysis. Nested
+  // callables inside the body are analyzed as independent entries appended
+  // after this function's slot, so the entry index is captured up front.
+  SourceFunctionResultAnalysis analyzeSingle(const SourceSyntaxNode &function) {
+    const auto index = functions_.size();
+    analyzeFunction(function);
+    return std::move(functions_[index]);
   }
 
 private:
@@ -646,13 +713,25 @@ private:
   [[nodiscard]] Binding
   registerParameter(Frame &frame, const SourceParameterSyntax &parameter,
                     FunctionParameterIndex index, MvmTypeKind type,
-                    BindingId binding, LexicalScopeId lexicalScope) {
+                    BindingId binding, LexicalScopeId lexicalScope,
+                    FunctionParameterEntryDisposition disposition) {
     const auto value = newValue(frame);
     frame.values.push_back(ValueRecord{value, type, std::nullopt});
     frame.provenance.push_back(
         ValueLifetimeProvenance::parameterRoot(value, index));
     const BindingFact fact{binding, type, InitState::Initialized,
                            IdentityState::exact(value)};
+    if (disposition == FunctionParameterEntryDisposition::Consume) {
+      // A Consume declaration means ownership crossed the boundary at
+      // entry: the body owns the value and carries its cleanup
+      // responsibility. This is declared boundary semantics, never body
+      // inference.
+      if (requiresCleanupForType(type))
+        frame.cleanup.push_back(
+            CleanupObligation{value, frame.scope, binding, true});
+      return Binding{parameter.name, lexicalScope, fact,
+                     std::nullopt,   std::nullopt, std::nullopt};
+    }
     // Narrow v0 adapter: the current closed scalar set is Copy-readable at a
     // Borrow parameter boundary, while VectorFloat64 remains caller-retained.
     // This is source-semantic parameter knowledge, not assignment semantics,
@@ -801,9 +880,30 @@ private:
     return snapshots;
   }
 
+  // The function's own declared/formed canonical contract, when one exists:
+  // an explicit per-function override (the formation provisional/public
+  // path), otherwise the internal contract table entry for this callable.
+  [[nodiscard]] const CanonicalCallableContract *
+  ownDeclaredContract(const SourceSyntaxNode &function) const {
+    if (declaredOverride_ != nullptr)
+      return declaredOverride_;
+    const auto *callable = lexical_.findCallable(function.span);
+    if (callable == nullptr || !callable->declaration.has_value())
+      return nullptr;
+    const auto *declaration =
+        lexical_.findDeclaration(*callable->declaration);
+    if (declaration == nullptr || !declaration->symbol.has_value())
+      return nullptr;
+    for (const auto &[symbol, contract] :
+         authorities_.canonicalInternalCallables)
+      if (symbol == *declaration->symbol)
+        return &contract;
+    return nullptr;
+  }
+
   void analyzeFunction(const SourceSyntaxNode &function) {
-    const auto outputIndex = result_.functions.size();
-    result_.functions.emplace_back();
+    const auto outputIndex = functions_.size();
+    functions_.emplace_back();
 
     Frame frame;
     frame.name = function.text;
@@ -812,7 +912,7 @@ private:
     if (lexicalCallable != nullptr) {
       frame.lexicalCallable = lexicalCallable->id;
       frame.lexicalRoot = lexicalCallable->rootScope;
-      frame.flow = result_.controlFlow.findFunction(lexicalCallable->id);
+      frame.flow = controlFlow_.findFunction(lexicalCallable->id);
     }
     frame.abstractFlowMode = containsStructuredControl(function);
     frame.functionSyntax = &function;
@@ -824,6 +924,7 @@ private:
     importLexicalDiagnostics(frame);
     importControlFlowDiagnostics(frame);
     bool signatureComplete = true;
+    const auto *ownContract = ownDeclaredContract(function);
 
     if (function.resultType.has_value()) {
       const auto type = resolveSemanticType(*function.resultType);
@@ -862,8 +963,14 @@ private:
         continue;
       }
       const auto index = FunctionParameterIndex{static_cast<std::uint32_t>(i)};
+      const auto disposition =
+          ownContract != nullptr && i < ownContract->parameters().size() &&
+                  ownContract->parameters()[i].boundaryOwnership ==
+                      BoundaryOwnership::OwnershipTransferred
+              ? FunctionParameterEntryDisposition::Consume
+              : FunctionParameterEntryDisposition::Borrow;
       frame.parameters.push_back(FunctionParameterSemantic{
-          index, *type->mvmType, FunctionParameterEntryDisposition::Borrow});
+          index, *type->mvmType, disposition});
       const auto *declaration = lexicalDeclarationAt(
           parameter.span, SourceLexicalDeclarationKind::Parameter,
           frame.lexicalCallable);
@@ -871,7 +978,8 @@ private:
           declaration->binding.has_value()) {
         frame.bindings.push_back(
             registerParameter(frame, parameter, index, *type->mvmType,
-                              *declaration->binding, declaration->scope));
+                              *declaration->binding, declaration->scope,
+                              disposition));
       }
     }
 
@@ -942,7 +1050,7 @@ private:
         ++retiredCleanupCount;
     }
 
-    result_.functions[outputIndex] =
+    functions_[outputIndex] =
         SourceFunctionResultAnalysis{function.text,
                                      function.span,
                                      body.discipline,
@@ -955,7 +1063,9 @@ private:
                                      std::move(finalBindings),
                                      activeCleanupCount,
                                      retiredCleanupCount,
-                                     frame.values.size()};
+                                     frame.values.size(),
+                                     std::move(frame.provenance),
+                                     std::move(frame.callEffects)};
   }
 
   void diagnoseExpectation(
@@ -2212,6 +2322,8 @@ private:
     }
 
     const auto &application = *applied.application;
+    recordAppliedCallEffect(frame, node.span, *resolved.callable, observations,
+                            application);
     if (application.result.has_value() &&
         application.result->contract.relation.kind() !=
             ResultRelation::Kind::SemanticallyIndependent &&
@@ -2348,15 +2460,15 @@ private:
       return;
     }
     if (node.kind == SourceSyntaxKind::Return)
-      result_.programDiagnostics.push_back(SourceDiagnostic{
+      programDiagnostics_.push_back(SourceDiagnostic{
           SourceDiagnosticKind::ReturnOutsideCallable, node.span,
           "return has no enclosing callable target"});
     if (node.kind == SourceSyntaxKind::Break && loopDepth == 0)
-      result_.programDiagnostics.push_back(
+      programDiagnostics_.push_back(
           SourceDiagnostic{SourceDiagnosticKind::BreakOutsideLoop, node.span,
                            "break has no enclosing loop target"});
     if (node.kind == SourceSyntaxKind::Continue && loopDepth == 0)
-      result_.programDiagnostics.push_back(
+      programDiagnostics_.push_back(
           SourceDiagnostic{SourceDiagnosticKind::ContinueOutsideLoop, node.span,
                            "continue has no enclosing loop target"});
     const int childLoopDepth =
@@ -2370,26 +2482,81 @@ private:
 
   const SourceSemanticAuthorities &authorities_;
   const SourceControlFlowAuthority &callAuthority_;
-  SourceProgramResultAnalysis &result_;
   const SourceLexicalResolutionResult &lexical_;
+  const SourceControlFlowAnalysisResult &controlFlow_;
+  std::vector<SourceFunctionResultAnalysis> &functions_;
+  std::vector<SourceDiagnostic> &programDiagnostics_;
   bool syntaxComplete_;
+  const semantics::CanonicalCallableContract *declaredOverride_ = nullptr;
 };
 
 } // namespace
+
+CallableResolution SourceResultProducerFlowAuthority::resolveInternal(
+    CallableSymbolId symbol,
+    std::span<const FunctionResultValueType> arguments,
+    SourceSpan span) const {
+  return ResultProducerFlowAuthority{authorities_}.resolveInternal(
+      symbol, arguments, span);
+}
+
+CallableResolution SourceResultProducerFlowAuthority::resolveExternal(
+    std::string_view spelling,
+    std::span<const FunctionResultValueType> arguments,
+    SourceSpan span) const {
+  return ResultProducerFlowAuthority{authorities_}.resolveExternal(
+      spelling, arguments, span);
+}
+
+SourceFlowIterationResolution
+SourceResultProducerFlowAuthority::resolveIteration(
+    SourceFlowValueType iterable, SourceSpan span) const {
+  return ResultProducerFlowAuthority{authorities_}.resolveIteration(iterable,
+                                                                    span);
+}
+
+std::optional<FunctionResultValueType>
+resolveSourceSemanticType(const SourceTypeReferenceSyntax &type) {
+  return resolveSemanticType(type);
+}
+
+SourceFunctionResultAnalysis analyzeDualJSourceFunctionResult(
+    const SourceSemanticAuthorities &authorities,
+    const SourceControlFlowAuthority &callAuthority,
+    const SourceLexicalResolutionResult &lexical,
+    const SourceControlFlowAnalysisResult &controlFlow,
+    const SourceSyntaxNode &function, bool syntaxComplete,
+    const semantics::CanonicalCallableContract *declared) {
+  std::vector<SourceFunctionResultAnalysis> functions;
+  std::vector<SourceDiagnostic> programDiagnostics;
+  return Analyzer{authorities, callAuthority, lexical, controlFlow, functions,
+                  programDiagnostics, syntaxComplete, declared}
+      .analyzeSingle(function);
+}
+
+SourceProgramResultAnalysis
+analyzeDualJSourceResults(const SourceParseResult &parsed,
+                          SourceLexicalResolutionResult lexical,
+                          const SourceSemanticAuthorities &authorities) {
+  SourceProgramResultAnalysis result;
+  result.syntaxDiagnostics = parsed.diagnostics;
+  result.lexical = std::move(lexical);
+  const SourceResultProducerFlowAuthority flowAuthority{authorities};
+  result.controlFlow =
+      analyzeSourceControlFlow(parsed, result.lexical, flowAuthority,
+                               authorities.canonicalInternalCallables);
+  Analyzer{authorities, flowAuthority, result.lexical, result.controlFlow,
+           result.functions, result.programDiagnostics, parsed.complete()}
+      .analyzeRoots(parsed);
+  return result;
+}
 
 SourceProgramResultAnalysis
 analyzeDualJSourceResults(std::string_view source,
                           const SourceSemanticAuthorities &authorities) {
   auto parsed = parseDualJSource(source);
-  SourceProgramResultAnalysis result;
-  result.syntaxDiagnostics = parsed.diagnostics;
-  result.lexical = resolveSourceSyntaxLexically(parsed);
-  const ResultProducerFlowAuthority flowAuthority{authorities};
-  result.controlFlow =
-      analyzeSourceControlFlow(parsed, result.lexical, flowAuthority);
-  Analyzer{authorities, flowAuthority, result, parsed.complete()}
-      .analyzeRoots(parsed);
-  return result;
+  return analyzeDualJSourceResults(
+      parsed, resolveSourceSyntaxLexically(parsed), authorities);
 }
 
 } // namespace dualj::source

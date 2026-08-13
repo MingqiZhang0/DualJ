@@ -5,6 +5,7 @@ add_library(DualJSourceFrontend STATIC
   SourceLexicalResolution.cpp
   SourceControlFlowAnalysis.cpp
   SourceResultProducer.cpp
+  SourceCallableContractFormation.cpp
 )
 
 target_include_directories(DualJSourceFrontend

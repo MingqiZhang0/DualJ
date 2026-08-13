@@ -280,3 +280,25 @@ add_custom_target(check-dualj-mlir-dataflow
   DEPENDS DualJMLIRDataflowAdapterTests
   USES_TERMINAL
 )
+
+add_executable(DualJCallableContractFormationTests EXCLUDE_FROM_ALL
+  DualJ/Source/CallableContractFormationTest.cpp
+)
+
+target_link_libraries(DualJCallableContractFormationTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJCallableContractFormationTests PRIVATE cxx_std_20)
+
+target_compile_definitions(DualJCallableContractFormationTests
+  PRIVATE
+    DUALJ_SOURCE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/DualJ/Source/Fixtures"
+)
+
+add_custom_target(check-dualj-callable-contract-formation
+  COMMAND $<TARGET_FILE:DualJCallableContractFormationTests>
+  DEPENDS DualJCallableContractFormationTests
+  USES_TERMINAL
+)

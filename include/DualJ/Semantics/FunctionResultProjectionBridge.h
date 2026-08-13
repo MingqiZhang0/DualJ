@@ -226,6 +226,20 @@ bridgeFunctionResultEvidenceToBodySummary(
             ContractProjectionKnowledgeGapKind::ResultRelation);
       }
 
+      // An owned result rooted in a callee local is independent of every
+      // caller-visible parameter: the local's identity cannot name a
+      // contract parameter, and Move staging delivers that value to the
+      // caller as a fresh boundary value. This is the Step 231 owned-local
+      // Move tail rule; a borrowed result rooted in a local remains an
+      // invalid escape below.
+      if (resolved->kind ==
+              BorrowedResultLifetimeOutcomeKind::InvalidLocalSource &&
+          ownership == FunctionResultOwnership::Owned &&
+          relation.kind == FunctionResultRelationKind::SameValueInstanceAs) {
+        publicRelation = ResultRelation::semanticallyIndependent();
+        break;
+      }
+
       if (!resolved->parameter.has_value()) {
         return failure(
             ContractProjectionFailureKind::ProjectedContractInvalid);

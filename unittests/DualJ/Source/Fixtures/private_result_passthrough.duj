@@ -1,0 +1,7 @@
+function first(v : VectorFloat64) -> Float64
+    head(v)
+end
+
+function project(w : VectorFloat64) -> Float64
+    first(w)
+end
