@@ -1,0 +1,1345 @@
+#include <algorithm>
+#include <cstdint>
+#include <fstream>
+#include <iostream>
+#include <optional>
+#include <set>
+#include <source_location>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "DualJ/Source/SourceProgramReadiness.h"
+
+using namespace dualj::semantics;
+using namespace dualj::source;
+
+#ifndef DUALJ_SOURCE_FIXTURE_DIR
+#error "DUALJ_SOURCE_FIXTURE_DIR must name the source fixture directory"
+#endif
+
+namespace {
+
+std::size_t assertionCount = 0;
+std::size_t realSourceFixtures = 0;
+std::size_t classificationCertificates = 0;
+std::size_t unitStatusMatrixCases = 0;
+std::size_t eligibilityMatrixCases = 0;
+std::size_t readinessMatrixCases = 0;
+std::size_t determinismCases = 0;
+std::size_t graphCases = 0;
+std::size_t externalBindingCases = 0;
+std::size_t stressFunctions = 0;
+
+[[nodiscard]] bool
+expect(bool condition,
+       std::source_location location = std::source_location::current()) {
+  ++assertionCount;
+  if (!condition)
+    std::cerr << "failed program-readiness assertion at " << location.line()
+              << "\n";
+  return condition;
+}
+
+class AllowDiscard final : public SourceDiscardabilityAuthority {
+public:
+  [[nodiscard]] SourceDiscardabilityDecision
+  query(const SourceDiscardQuery &) const override {
+    return SourceDiscardabilityDecision::Allowed;
+  }
+};
+
+class UnknownIteration final : public SourceIterationAuthority {
+public:
+  [[nodiscard]] SourceIterationResolution
+  resolve(const SourceIterationQuery &) const override {
+    return SourceIterationResolution::unknown();
+  }
+};
+
+AllowDiscard allowDiscard;
+ConservativeSourceDiscardabilityAuthority conservativeDiscard;
+UnknownIteration unknownIteration;
+
+// TEST-ONLY synthetic execution capability authority. It exists to exercise
+// the readiness algebra; it is not an execution engine and proves only that
+// readiness responds correctly to per-callable availability answers.
+class SyntheticExecutionCapabilityAuthority final
+    : public SourceExecutionCapabilityAuthority {
+public:
+  explicit SyntheticExecutionCapabilityAuthority(bool supportAll)
+      : supportAll_(supportAll) {}
+
+  void support(ResolvedCallableIdentity identity) {
+    supported_.insert(
+        {static_cast<int>(identity.kind()), identity.value()});
+  }
+
+  [[nodiscard]] SourceExecutionAvailabilityAnswer
+  queryExecutionAvailability(ResolvedCallableIdentity callable) const override {
+    if (supportAll_ ||
+        supported_.contains(
+            {static_cast<int>(callable.kind()), callable.value()}))
+      return {SourceExecutionAvailability::Supported, {}};
+    return {SourceExecutionAvailability::Unavailable,
+            "synthetic test authority: no binding registered"};
+  }
+
+private:
+  bool supportAll_;
+  std::set<std::pair<int, std::uint64_t>> supported_;
+};
+
+[[nodiscard]] std::string fixture(std::string_view name) {
+  std::ifstream input(std::string{DUALJ_SOURCE_FIXTURE_DIR} + "/" +
+                      std::string{name});
+  std::ostringstream buffer;
+  buffer << input.rdbuf();
+  return buffer.str();
+}
+
+[[nodiscard]] ObservableSemantics strictObservable() {
+  return ObservableSemantics{IoPermission::NoIO, PanicPermission::NoPanic,
+                             NumericContract::Strict};
+}
+
+// () -> Unit external declaration contract.
+[[nodiscard]] CanonicalCallableContract unitActionContract() {
+  return CanonicalCallableContract{
+      {},
+      FunctionResultValueType::unit(),
+      {},
+      ResultContract{ResultOwnership::Owned,
+                     ResultRelation::semanticallyIndependent()},
+      {},
+      {},
+      {},
+      strictObservable(),
+      CallableCompletion::NormalOnly,
+      std::nullopt};
+}
+
+[[nodiscard]] SourceProgramSemanticAnalysis
+analyze(std::string_view source,
+        const SourceDiscardabilityAuthority &discardability) {
+  const SourceSemanticAuthorities authorities{{}, discardability,
+                                              unknownIteration, {}};
+  return analyzeDualJSourceProgramSemantics(source, authorities);
+}
+
+[[nodiscard]] SourceProgramSemanticAnalysis
+analyze(std::string_view source) { return analyze(source, allowDiscard); }
+
+[[nodiscard]] std::optional<CallableSymbolId>
+findFunctionSymbol(const SourceProgramSemanticAnalysis &program,
+                   std::string_view name, bool rootOnly) {
+  for (const auto &declaration : program.analysis.program.lexical.declarations) {
+    if (declaration.kind != SourceLexicalDeclarationKind::FunctionSymbol ||
+        declaration.name != name || !declaration.symbol.has_value())
+      continue;
+    if (rootOnly) {
+      const auto *scope =
+          program.analysis.program.lexical.findScope(declaration.scope);
+      if (scope == nullptr ||
+          scope->kind != SourceLexicalScopeKind::ProgramRoot)
+        continue;
+    }
+    return declaration.symbol;
+  }
+  return std::nullopt;
+}
+
+[[nodiscard]] bool hasReadinessDiagnostic(
+    const SourceProgramExecutionReadiness &readiness,
+    SourceProgramReadinessDiagnosticKind kind) {
+  return std::any_of(readiness.diagnostics.begin(), readiness.diagnostics.end(),
+                     [&](const auto &diagnostic) {
+                       return diagnostic.kind == kind;
+                     });
+}
+
+[[nodiscard]] std::vector<SourceProgramReadinessDiagnosticKind>
+readinessDiagnosticKinds(
+    const SourceProgramExecutionReadiness &readiness) {
+  std::vector<SourceProgramReadinessDiagnosticKind> kinds;
+  for (const auto &diagnostic : readiness.diagnostics)
+    kinds.push_back(diagnostic.kind);
+  return kinds;
+}
+
+[[nodiscard]] std::vector<std::uint64_t>
+identityValues(std::vector<CallableSymbolId> symbols) {
+  std::vector<std::uint64_t> values;
+  for (const auto symbol : symbols)
+    values.push_back(symbol.value());
+  return values;
+}
+
+[[nodiscard]] bool
+sameEdges(const SourceProgramSemanticAnalysis &lhs,
+          const SourceProgramSemanticAnalysis &rhs) {
+  if (lhs.callEdges.size() != rhs.callEdges.size())
+    return false;
+  for (std::size_t i = 0; i < lhs.callEdges.size(); ++i) {
+    const auto &a = lhs.callEdges[i];
+    const auto &b = rhs.callEdges[i];
+    if (!(a.caller == b.caller) || !(a.callee == b.callee) ||
+        !(a.span == b.span))
+      return false;
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostic classification certificates: every existing diagnostic kind is
+// classified explicitly; no future kind may default to nonblocking.
+// ---------------------------------------------------------------------------
+
+[[nodiscard]] bool classificationCertificatesHold() {
+  bool ok = true;
+  const std::vector<std::pair<SourceSyntaxDiagnosticKind,
+                              SourceProgramDiagnosticDisposition>>
+      syntaxCases{
+          {SourceSyntaxDiagnosticKind::UnknownCharacter,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+          {SourceSyntaxDiagnosticKind::MalformedBackslashRun,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+          {SourceSyntaxDiagnosticKind::MissingQuantityCommand,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+          {SourceSyntaxDiagnosticKind::InvalidQuantitySymbol,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+          {SourceSyntaxDiagnosticKind::MalformedQuantityIdentitySuffix,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+          {SourceSyntaxDiagnosticKind::MalformedQuantityElementSuffix,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+          {SourceSyntaxDiagnosticKind::MalformedQuantityIterationSuffix,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+          {SourceSyntaxDiagnosticKind::LeadingZeroDecimalLabel,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+          {SourceSyntaxDiagnosticKind::IllegalWhitespaceInQuantityOccurrence,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+          {SourceSyntaxDiagnosticKind::UnsupportedSymbolicQuantityLabel,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+          {SourceSyntaxDiagnosticKind::QuantityFunctionDeclarationUnsupported,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+          {SourceSyntaxDiagnosticKind::UnexpectedToken,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+          {SourceSyntaxDiagnosticKind::ExpectedExpression,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+          {SourceSyntaxDiagnosticKind::ExpectedIdentifier,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+          {SourceSyntaxDiagnosticKind::ExpectedTypeReference,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+          {SourceSyntaxDiagnosticKind::MissingEnd,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+          {SourceSyntaxDiagnosticKind::UnmatchedElse,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+      };
+  for (const auto &[kind, disposition] : syntaxCases) {
+    ok &= expect(classifySourceProgramDiagnostic(kind) == disposition);
+    ++classificationCertificates;
+  }
+
+  const std::vector<std::pair<SourceLexicalDiagnosticKind,
+                              SourceProgramDiagnosticDisposition>>
+      lexicalCases{
+          {SourceLexicalDiagnosticKind::DuplicateBindingInScope,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+          {SourceLexicalDiagnosticKind::AssignmentTargetResolutionError,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+          {SourceLexicalDiagnosticKind::CaptureSemanticsUnavailable,
+           SourceProgramDiagnosticDisposition::SemanticAnalysisUnavailable},
+          {SourceLexicalDiagnosticKind::UnknownQuantityBaseBinding,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+      };
+  for (const auto &[kind, disposition] : lexicalCases) {
+    ok &= expect(classifySourceProgramDiagnostic(kind) == disposition);
+    ++classificationCertificates;
+  }
+
+  const auto invalid = SourceProgramDiagnosticDisposition::SourceInvalid;
+  const auto unavailable =
+      SourceProgramDiagnosticDisposition::SemanticAnalysisUnavailable;
+  const std::vector<std::pair<SourceDiagnosticKind,
+                              SourceProgramDiagnosticDisposition>>
+      sourceCases{
+          {SourceDiagnosticKind::ReturnOutsideCallable, invalid},
+          {SourceDiagnosticKind::BreakOutsideLoop, invalid},
+          {SourceDiagnosticKind::ContinueOutsideLoop, invalid},
+          {SourceDiagnosticKind::MissingParameterType, invalid},
+          {SourceDiagnosticKind::UnresolvedSourceType, invalid},
+          {SourceDiagnosticKind::UnsupportedSourceType, invalid},
+          {SourceDiagnosticKind::UnknownIdentifier, invalid},
+          {SourceDiagnosticKind::UnknownCallable, invalid},
+          {SourceDiagnosticKind::CallArgumentMismatch, invalid},
+          {SourceDiagnosticKind::InvalidOperandType, invalid},
+          {SourceDiagnosticKind::UseOfUninitializedBinding, invalid},
+          {SourceDiagnosticKind::UseAfterMove, invalid},
+          {SourceDiagnosticKind::PossiblyUninitializedUse, invalid},
+          {SourceDiagnosticKind::PossiblyMovedUse, invalid},
+          {SourceDiagnosticKind::LoopCarriedMovedValue, invalid},
+          {SourceDiagnosticKind::AssignmentTypeMismatch, invalid},
+          {SourceDiagnosticKind::AssignmentTransferUnavailable, unavailable},
+          {SourceDiagnosticKind::AssignmentControlFlowUnsupported, unavailable},
+          {SourceDiagnosticKind::ExpressionEffectUnavailable, unavailable},
+          {SourceDiagnosticKind::IterableEffectUnavailable, unavailable},
+          {SourceDiagnosticKind::DuplicateBindingInScope, invalid},
+          {SourceDiagnosticKind::AssignmentTargetResolutionError, invalid},
+          {SourceDiagnosticKind::CaptureSemanticsUnavailable, unavailable},
+          {SourceDiagnosticKind::UnknownQuantityBaseBinding, invalid},
+          {SourceDiagnosticKind::NotCallable, invalid},
+          {SourceDiagnosticKind::ElementReferenceSemanticsUnavailable,
+           unavailable},
+          {SourceDiagnosticKind::ElementAssignmentSemanticsUnavailable,
+           unavailable},
+          {SourceDiagnosticKind::IterationReferenceSemanticsUnavailable,
+           unavailable},
+          {SourceDiagnosticKind::IterationAssignmentSemanticsUnavailable,
+           unavailable},
+          {SourceDiagnosticKind::IterationSemanticsUnavailable, unavailable},
+          {SourceDiagnosticKind::IterationSemanticsUnsupported, unavailable},
+          {SourceDiagnosticKind::InvalidIterationSemantics, invalid},
+          {SourceDiagnosticKind::MixedExplicitReturnDiscard, invalid},
+          {SourceDiagnosticKind::MissingValueInDemandedIfBranch, invalid},
+          {SourceDiagnosticKind::DiscardForbidden, invalid},
+          {SourceDiagnosticKind::DiscardabilityUnknown, unavailable},
+          {SourceDiagnosticKind::ResultTypeConflict, invalid},
+          {SourceDiagnosticKind::ExplicitResultTypeMismatch, invalid},
+          {SourceDiagnosticKind::InferenceUnavailableAllDiverging, unavailable},
+          {SourceDiagnosticKind::InvalidBorrowedResultEscape, invalid},
+          {SourceDiagnosticKind::ConsumedParameterBorrowedResult, invalid},
+          {SourceDiagnosticKind::BorrowedResultLifetimeUnknown, unavailable},
+          {SourceDiagnosticKind::ResultTransferUnavailable, unavailable},
+          {SourceDiagnosticKind::OwnershipTransferUnavailable, unavailable},
+          {SourceDiagnosticKind::LifetimeViolation, invalid},
+          {SourceDiagnosticKind::AliasConsumeConflict, invalid},
+          {SourceDiagnosticKind::UseAfterConsume, invalid},
+          {SourceDiagnosticKind::ResultRelationUnavailable, unavailable},
+          {SourceDiagnosticKind::AnalysisIncomplete, unavailable},
+      };
+  for (const auto &[kind, disposition] : sourceCases) {
+    ok &= expect(classifySourceProgramDiagnostic(kind) == disposition);
+    ++classificationCertificates;
+  }
+
+  const std::vector<std::pair<SourceContractFormationDiagnosticKind,
+                              SourceProgramDiagnosticDisposition>>
+      formationCases{
+          {SourceContractFormationDiagnosticKind::MissingDeclarationEvidence,
+           invalid},
+          {SourceContractFormationDiagnosticKind::IncompleteBodyEvidence,
+           unavailable},
+          {SourceContractFormationDiagnosticKind::ContractNotRepresentable,
+           unavailable},
+          {SourceContractFormationDiagnosticKind::ProjectedContractInvalid,
+           invalid},
+          {SourceContractFormationDiagnosticKind::ContractViolation, invalid},
+          {SourceContractFormationDiagnosticKind::OwnershipRequirementViolation,
+           invalid},
+          {SourceContractFormationDiagnosticKind::RecursiveContractRequired,
+           unavailable},
+          {SourceContractFormationDiagnosticKind::RecursiveContractMismatch,
+           invalid},
+          {SourceContractFormationDiagnosticKind::CallableStructureUnavailable,
+           unavailable},
+      };
+  for (const auto &[kind, disposition] : formationCases) {
+    ok &= expect(classifySourceProgramDiagnostic(kind) == disposition);
+    ++classificationCertificates;
+  }
+  return ok;
+}
+
+} // namespace
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// Real source fixtures through the full frontend.
+// ---------------------------------------------------------------------------
+
+[[nodiscard]] bool fixtureTestsHold() {
+  bool ok = true;
+  SyntheticExecutionCapabilityAuthority supportAll{true};
+  SyntheticExecutionCapabilityAuthority supportNone{false};
+  AbsentExecutionCapabilityAuthority absent;
+
+  {
+    // A fully valid library unit: Valid, but no entry anywhere.
+    const auto program = analyze(fixture("program_valid_library.duj"));
+    ++realSourceFixtures;
+    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    ok &= expect(program.callEdges.size() == 1);
+    const auto resolution =
+        resolveProgramEntry(program, SourceEntrySelectionRequest::none());
+    ok &= expect(resolution.kind == SourceEntryResolutionKind::NoSelection);
+    // Even an everything-supported engine cannot create readiness without a
+    // selection: Valid library units are simply NotExecutable.
+    const auto readiness = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::none(), supportAll);
+    ok &= expect(!readiness.ready());
+    ok &= expect(readinessDiagnosticKinds(readiness) ==
+                 std::vector{SourceProgramReadinessDiagnosticKind::
+                                 NoEntrySelection});
+    // DefaultRootMain does not fall back to the first function.
+    const auto defaultResolution = resolveProgramEntry(
+        program, SourceEntrySelectionRequest::defaultRootMain());
+    ok &= expect(defaultResolution.kind ==
+                 SourceEntryResolutionKind::SelectionNotFound);
+    const auto defaultReadiness = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
+    ok &= expect(hasReadinessDiagnostic(
+        defaultReadiness,
+        SourceProgramReadinessDiagnosticKind::EntrySelectionNotFound));
+    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+  }
+
+  {
+    // Minimal Unit entry: Valid + Selected + Eligible + Closed, readiness
+    // decided purely by the capability authority.
+    const auto program = analyze(fixture("program_main_unit.duj"));
+    ++realSourceFixtures;
+    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    const auto main = findFunctionSymbol(program, "main", true);
+    ok &= expect(main.has_value());
+    // A function named main is NOT an entry without a selection request.
+    const auto noSelection = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::none(), supportAll);
+    ok &= expect(!noSelection.ready());
+    ok &= expect(hasReadinessDiagnostic(
+        noSelection, SourceProgramReadinessDiagnosticKind::NoEntrySelection));
+
+    const auto resolution = resolveProgramEntry(
+        program, SourceEntrySelectionRequest::defaultRootMain());
+    ok &= expect(resolution.kind == SourceEntryResolutionKind::Selected &&
+                 resolution.symbol == main);
+    const auto eligibility = evaluateSourceEntryEligibility(program, *main);
+    ok &= expect(eligibility.eligible());
+    const auto closure = evaluateSourceSemanticClosure(program, *main);
+    ok &= expect(closure.closed());
+    ok &= expect(identityValues(closure.reachability.reachableInternal) ==
+                 identityValues({*main}));
+    ok &= expect(closure.reachability.reachableExternal.empty());
+
+    // No real engine: never Ready.
+    const auto noEngine = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::defaultRootMain(), absent);
+    ok &= expect(!noEngine.ready());
+    ok &= expect(hasReadinessDiagnostic(
+        noEngine, SourceProgramReadinessDiagnosticKind::
+                      ReachableExecutionBindingMissing));
+    // Synthetic supporting test engine: certificate may exist (this is not
+    // program execution).
+    const auto ready = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
+    ok &= expect(ready.ready());
+    ok &= expect(ready.diagnostics.empty());
+    if (ready.certificate.has_value()) {
+      ok &= expect(ready.certificate->entry == *main);
+      ok &= expect(identityValues(ready.certificate->reachableInternal) ==
+                   identityValues({*main}));
+      ok &= expect(ready.certificate->reachableExternal.empty());
+    }
+  }
+
+  {
+    // Inferred Unit: a legal ordinary function, never an eligible entry.
+    const auto program = analyze(fixture("program_main_inferred.duj"));
+    ++realSourceFixtures;
+    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    const auto main = findFunctionSymbol(program, "main", true);
+    ok &= expect(main.has_value());
+    const auto *function = program.findFunctionAnalysis(*main);
+    ok &= expect(function != nullptr &&
+                 function->expectation.kind ==
+                     FunctionResultExpectationKind::Infer);
+    const auto eligibility = evaluateSourceEntryEligibility(program, *main);
+    ok &= expect(eligibility.failures ==
+                 std::vector{SourceEntryEligibilityFailure::
+                                 ExplicitReturnRequired});
+    const auto readiness = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
+    ok &= expect(!readiness.ready());
+    ok &= expect(hasReadinessDiagnostic(
+        readiness, SourceProgramReadinessDiagnosticKind::
+                       ExplicitReturnContractRequired));
+  }
+
+  {
+    // Explicit selection of a non-main callable: entry is solve, not main.
+    const auto program = analyze(fixture("program_explicit_solve.duj"));
+    ++realSourceFixtures;
+    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    const auto solve = findFunctionSymbol(program, "solve", true);
+    const auto main = findFunctionSymbol(program, "main", true);
+    ok &= expect(solve.has_value() && main.has_value());
+    const auto resolution = resolveProgramEntry(
+        program, SourceEntrySelectionRequest::explicitSymbol(*solve));
+    ok &= expect(resolution.kind == SourceEntryResolutionKind::Selected &&
+                 resolution.symbol == solve && resolution.symbol != main);
+    const auto readiness = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::explicitSymbol(*solve),
+        supportAll);
+    ok &= expect(readiness.ready());
+    if (readiness.ready())
+      ok &= expect(readiness.certificate->entry == *solve);
+    // An explicit symbol that names nothing of this unit: SelectionNotFound,
+    // never a source UnknownCallable.
+    const auto missing = analyzeProgramExecutionReadiness(
+        program,
+        SourceEntrySelectionRequest::explicitSymbol(CallableSymbolId{424242}),
+        supportAll);
+    ok &= expect(!missing.ready());
+    ok &= expect(hasReadinessDiagnostic(
+        missing,
+        SourceProgramReadinessDiagnosticKind::EntrySelectionNotFound));
+  }
+
+  {
+    // Unknown callable in an unreachable function: unit-wide Invalid.
+    const auto program = analyze(fixture("program_broken_unreachable.duj"));
+    ++realSourceFixtures;
+    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Invalid);
+    const auto readiness = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
+    ok &= expect(!readiness.ready());
+    ok &= expect(readinessDiagnosticKinds(readiness) ==
+                 std::vector{
+                     SourceProgramReadinessDiagnosticKind::UnitInvalid});
+  }
+
+  {
+    // Call-before-declaration: no retroactive repair, Invalid even though
+    // the callee exists later and the caller is unreachable from main.
+    const auto program = analyze(fixture("program_forward_ref.duj"));
+    ++realSourceFixtures;
+    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Invalid);
+    const auto readiness = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
+    ok &= expect(!readiness.ready() &&
+                 hasReadinessDiagnostic(
+                     readiness,
+                     SourceProgramReadinessDiagnosticKind::UnitInvalid));
+  }
+
+  {
+    // Parameterized main: selected by tool default, ineligible.
+    const auto program = analyze(fixture("program_main_parameterized.duj"));
+    ++realSourceFixtures;
+    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    const auto resolution = resolveProgramEntry(
+        program, SourceEntrySelectionRequest::defaultRootMain());
+    ok &= expect(resolution.kind == SourceEntryResolutionKind::Selected);
+    const auto eligibility =
+        evaluateSourceEntryEligibility(program, *resolution.symbol);
+    ok &= expect(eligibility.failures ==
+                 std::vector{
+                     SourceEntryEligibilityFailure::HasSourceParameters});
+    const auto readiness = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
+    ok &= expect(hasReadinessDiagnostic(
+        readiness,
+        SourceProgramReadinessDiagnosticKind::EntryHasSourceParameters));
+  }
+
+  {
+    // Scalar termination results are rejected; the function stays legal.
+    const auto program = analyze(fixture("program_main_scalar.duj"));
+    ++realSourceFixtures;
+    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    const auto resolution = resolveProgramEntry(
+        program, SourceEntrySelectionRequest::defaultRootMain());
+    ok &= expect(resolution.kind == SourceEntryResolutionKind::Selected);
+    const auto readiness = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
+    ok &= expect(!readiness.ready());
+    ok &= expect(hasReadinessDiagnostic(
+        readiness, SourceProgramReadinessDiagnosticKind::
+                       UnsupportedTerminationResult));
+  }
+
+  {
+    // Reachable vs unreachable engine gaps.
+    const auto program = analyze(fixture("program_main_helpers.duj"));
+    ++realSourceFixtures;
+    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    const auto main = findFunctionSymbol(program, "main", true);
+    const auto used = findFunctionSymbol(program, "used", true);
+    const auto unused = findFunctionSymbol(program, "unused", true);
+    ok &= expect(main.has_value() && used.has_value() && unused.has_value());
+    const auto closure = evaluateSourceSemanticClosure(program, *main);
+    ok &= expect(closure.closed());
+    auto reachable = identityValues(closure.reachability.reachableInternal);
+    ok &= expect(std::is_sorted(reachable.begin(), reachable.end()));
+    ok &= expect(reachable.size() == 2);
+    ok &= expect(std::find(reachable.begin(), reachable.end(), main->value()) !=
+                     reachable.end() &&
+                 std::find(reachable.begin(), reachable.end(), used->value()) !=
+                     reachable.end() &&
+                 std::find(reachable.begin(), reachable.end(),
+                           unused->value()) == reachable.end());
+    // Reachable engine gap blocks readiness.
+    SyntheticExecutionCapabilityAuthority mainOnly{false};
+    mainOnly.support(ResolvedCallableIdentity::internal(*main));
+    const auto blocked = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::defaultRootMain(), mainOnly);
+    ok &= expect(!blocked.ready());
+    ok &= expect(hasReadinessDiagnostic(
+        blocked, SourceProgramReadinessDiagnosticKind::
+                     ReachableExecutionBindingMissing));
+    // The unreachable helper's engine gap does NOT block readiness.
+    SyntheticExecutionCapabilityAuthority reachableOnly{false};
+    reachableOnly.support(ResolvedCallableIdentity::internal(*main));
+    reachableOnly.support(ResolvedCallableIdentity::internal(*used));
+    const auto ready = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::defaultRootMain(), reachableOnly);
+    ok &= expect(ready.ready());
+    if (ready.ready())
+      ok &= expect(ready.certificate->reachableInternal.size() == 2);
+  }
+
+  {
+    // Recognized-but-unimplemented capture semantics: no Valid certificate,
+    // and no engine can repair it.
+    const auto program = analyze(fixture("program_capture_unavailable.duj"));
+    ++realSourceFixtures;
+    ok &= expect(program.unitStatus ==
+                 CompilationUnitCheckStatus::AnalysisUnavailable);
+    const auto readiness = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
+    ok &= expect(!readiness.ready());
+    ok &= expect(readinessDiagnosticKinds(readiness) ==
+                 std::vector{SourceProgramReadinessDiagnosticKind::
+                                 UnitAnalysisUnavailable});
+  }
+
+  {
+    // Discardability gap: the conservative authority cannot prove the
+    // discard, so the unit is AnalysisUnavailable; an allowing authority
+    // keeps the same source Valid.
+    const auto unavailable =
+        analyze(fixture("program_discard_unknown.duj"), conservativeDiscard);
+    ++realSourceFixtures;
+    ok &= expect(unavailable.unitStatus ==
+                 CompilationUnitCheckStatus::AnalysisUnavailable);
+    const auto blocked = analyzeProgramExecutionReadiness(
+        unavailable, SourceEntrySelectionRequest::defaultRootMain(),
+        supportAll);
+    ok &= expect(!blocked.ready() &&
+                 hasReadinessDiagnostic(
+                     blocked, SourceProgramReadinessDiagnosticKind::
+                                  UnitAnalysisUnavailable));
+    const auto valid =
+        analyze(fixture("program_discard_unknown.duj"), allowDiscard);
+    ok &= expect(valid.unitStatus == CompilationUnitCheckStatus::Valid);
+  }
+
+  {
+    // A nested main is invisible to DefaultRootMain.
+    const auto program = analyze(fixture("program_nested_main.duj"));
+    ++realSourceFixtures;
+    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    const auto resolution = resolveProgramEntry(
+        program, SourceEntrySelectionRequest::defaultRootMain());
+    ok &= expect(resolution.kind ==
+                 SourceEntryResolutionKind::SelectionNotFound);
+    // Explicitly selecting the nested symbol resolves but is ineligible.
+    const auto nested = findFunctionSymbol(program, "main", false);
+    ok &= expect(nested.has_value());
+    const auto eligibility =
+        evaluateSourceEntryEligibility(program, *nested);
+    ok &= expect(std::find(eligibility.failures.begin(),
+                           eligibility.failures.end(),
+                           SourceEntryEligibilityFailure::NotRootLevel) !=
+                 eligibility.failures.end());
+    const auto readiness = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::explicitSymbol(*nested),
+        supportAll);
+    ok &= expect(hasReadinessDiagnostic(
+        readiness, SourceProgramReadinessDiagnosticKind::EntryNotRootLevel));
+  }
+
+  {
+    // Quantity identifiers are ordinary bindings for program purposes.
+    const std::string_view source =
+        "function main() -> Unit\n"
+        "    \\\\psi : Int64\n"
+        "    \\\\psi = 1\n"
+        "    ()\n"
+        "end\n";
+    const auto program = analyze(source);
+    ++realSourceFixtures;
+    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    const auto readiness = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
+    ok &= expect(readiness.ready());
+  }
+  return ok;
+}
+
+} // namespace
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// Generated unit-status matrix: diagnostics x placement x engine.
+// ---------------------------------------------------------------------------
+
+[[nodiscard]] bool unitStatusMatrixHold() {
+  bool ok = true;
+  SyntheticExecutionCapabilityAuthority supportAll{true};
+  AbsentExecutionCapabilityAuthority absent;
+  for (const bool invalid : {false, true})
+    for (const bool unavailable : {false, true})
+      for (const bool reachable : {false, true})
+        for (const bool engineAll : {false, true}) {
+          std::string source;
+          std::string calls;
+          if (invalid) {
+            source +=
+                "function bad_invalid() -> Unit\n    missing()\nend\n\n";
+            if (reachable)
+              calls += "    bad_invalid()\n";
+          }
+          if (unavailable) {
+            source += "function bad_unavailable() -> Unit\n"
+                      "    x : Int64\n"
+                      "    x = 1\n"
+                      "    discard x\n"
+                      "    ()\n"
+                      "end\n\n";
+            if (reachable)
+              calls += "    bad_unavailable()\n";
+          }
+          source += "function main() -> Unit\n" + calls + "    ()\nend\n";
+          const auto program = analyze(source, conservativeDiscard);
+          const auto expectedStatus =
+              invalid ? CompilationUnitCheckStatus::Invalid
+              : unavailable
+                  ? CompilationUnitCheckStatus::AnalysisUnavailable
+                  : CompilationUnitCheckStatus::Valid;
+          ok &= expect(program.unitStatus == expectedStatus);
+          const auto readiness = analyzeProgramExecutionReadiness(
+              program, SourceEntrySelectionRequest::defaultRootMain(),
+              engineAll ? static_cast<const SourceExecutionCapabilityAuthority
+                                      &>(supportAll)
+                        : static_cast<const SourceExecutionCapabilityAuthority
+                                      &>(absent));
+          const bool expectReady =
+              expectedStatus == CompilationUnitCheckStatus::Valid && engineAll;
+          ok &= expect(readiness.ready() == expectReady);
+          if (!expectReady) {
+            ok &= expect(!readiness.certificate.has_value());
+            const auto kinds = readinessDiagnosticKinds(readiness);
+            const auto expectedFirst =
+                invalid ? SourceProgramReadinessDiagnosticKind::UnitInvalid
+                : unavailable
+                    ? SourceProgramReadinessDiagnosticKind::
+                          UnitAnalysisUnavailable
+                    : SourceProgramReadinessDiagnosticKind::
+                          ReachableExecutionBindingMissing;
+            ok &= expect(!kinds.empty() && kinds.front() == expectedFirst);
+          }
+          ++unitStatusMatrixCases;
+        }
+  return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Generated entry-eligibility matrix.
+// ---------------------------------------------------------------------------
+
+[[nodiscard]] bool eligibilityMatrixHold() {
+  bool ok = true;
+  enum class ResultForm { Infer, Unit, Float64, Int64, Bool };
+  const std::vector<std::pair<ResultForm, std::string>> results{
+      {ResultForm::Infer, ""},
+      {ResultForm::Unit, " -> Unit"},
+      {ResultForm::Float64, " -> Float64"},
+      {ResultForm::Int64, " -> Int64"},
+      {ResultForm::Bool, " -> Bool"},
+  };
+  for (const bool nested : {false, true})
+    for (const bool parameterized : {false, true})
+      for (const auto &[form, annotation] : results)
+        for (const bool broken : {false, true}) {
+          std::string body;
+          if (broken) {
+            body = "missing()";
+          } else {
+            switch (form) {
+            case ResultForm::Infer:
+            case ResultForm::Unit:
+              body = "()";
+              break;
+            case ResultForm::Float64:
+              body = "1.0";
+              break;
+            case ResultForm::Int64:
+              body = "1";
+              break;
+            case ResultForm::Bool:
+              body = "true";
+              break;
+            }
+          }
+          const std::string entry =
+              std::string{"function entry"} +
+              (parameterized ? "(x : Int64)" : "()") + annotation + "\n    " +
+              body + "\nend\n";
+          const std::string source =
+              nested ? "function outer() -> Unit\n    " + entry + "    ()\nend\n"
+                     : entry;
+          const auto program = analyze(source);
+          const auto symbol = findFunctionSymbol(program, "entry", false);
+          ok &= expect(symbol.has_value());
+          if (!symbol.has_value())
+            continue;
+          std::vector<SourceEntryEligibilityFailure> expected;
+          if (nested)
+            expected.push_back(SourceEntryEligibilityFailure::NotRootLevel);
+          if (parameterized)
+            expected.push_back(
+                SourceEntryEligibilityFailure::HasSourceParameters);
+          if (form == ResultForm::Infer)
+            expected.push_back(
+                SourceEntryEligibilityFailure::ExplicitReturnRequired);
+          if (form == ResultForm::Float64 || form == ResultForm::Int64 ||
+              form == ResultForm::Bool)
+            expected.push_back(
+                SourceEntryEligibilityFailure::UnsupportedTerminationResult);
+          if (broken)
+            expected.push_back(
+                SourceEntryEligibilityFailure::ContractIncomplete);
+          const auto eligibility =
+              evaluateSourceEntryEligibility(program, *symbol);
+          ok &= expect(eligibility.failures == expected);
+          ok &= expect(eligibility.eligible() == expected.empty());
+          ++eligibilityMatrixCases;
+        }
+
+  {
+    // Capture evidence: the nested inner of the capture fixture carries a
+    // capture candidate, so it is never entry-eligible.
+    const auto program = analyze(fixture("program_capture_unavailable.duj"));
+    const auto inner = findFunctionSymbol(program, "inner", false);
+    ok &= expect(inner.has_value());
+    if (inner.has_value()) {
+      const auto eligibility = evaluateSourceEntryEligibility(program, *inner);
+      ok &= expect(std::find(eligibility.failures.begin(),
+                             eligibility.failures.end(),
+                             SourceEntryEligibilityFailure::CapturedEntry) !=
+                   eligibility.failures.end());
+      ok &= expect(std::find(eligibility.failures.begin(),
+                             eligibility.failures.end(),
+                             SourceEntryEligibilityFailure::NotRootLevel) !=
+                   eligibility.failures.end());
+      ++eligibilityMatrixCases;
+    }
+  }
+  return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Generated readiness matrix: unit status x selection x engine. The only
+// certificate-issuing combination is Valid + Selected + Eligible + Closed +
+// fully supported reachable set.
+// ---------------------------------------------------------------------------
+
+[[nodiscard]] bool readinessMatrixHold() {
+  bool ok = true;
+  const std::string validSource =
+      "function used() -> Unit\n    ()\nend\n\n"
+      "function unused(x : Float64) -> Float64\n    x * x\nend\n\n"
+      "function main() -> Unit\n    used()\nend\n";
+  const std::string invalidSource =
+      "function broken() -> Unit\n    missing()\nend\n\n" + validSource;
+  const std::string unavailableSource =
+      "function shaky() -> Unit\n"
+      "    x : Int64\n"
+      "    x = 1\n"
+      "    discard x\n"
+      "    ()\n"
+      "end\n\n" +
+      validSource;
+  const std::string inferredSource = "function main()\n    ()\nend\n";
+
+  const std::vector<std::pair<std::string, CompilationUnitCheckStatus>>
+      sources{
+          {validSource, CompilationUnitCheckStatus::Valid},
+          {invalidSource, CompilationUnitCheckStatus::Invalid},
+          {unavailableSource, CompilationUnitCheckStatus::AnalysisUnavailable},
+      };
+  enum class SelectionForm { None, Unknown, DefaultMain };
+  enum class EngineForm { None, Partial, All };
+  for (const auto &[source, status] : sources)
+    for (const auto selection :
+         {SelectionForm::None, SelectionForm::Unknown,
+          SelectionForm::DefaultMain})
+      for (const auto engine :
+           {EngineForm::None, EngineForm::Partial, EngineForm::All}) {
+        const auto program = analyze(source, conservativeDiscard);
+        ok &= expect(program.unitStatus == status);
+        const auto main = findFunctionSymbol(program, "main", true);
+        const auto used = findFunctionSymbol(program, "used", true);
+        const auto unused = findFunctionSymbol(program, "unused", true);
+        SyntheticExecutionCapabilityAuthority synthetic{engine ==
+                                                        EngineForm::All};
+        if (engine == EngineForm::Partial && main.has_value())
+          synthetic.support(ResolvedCallableIdentity::internal(*main));
+        const auto request =
+            selection == SelectionForm::None
+                ? SourceEntrySelectionRequest::none()
+            : selection == SelectionForm::Unknown
+                ? SourceEntrySelectionRequest::explicitSymbol(
+                      CallableSymbolId{424242})
+                : SourceEntrySelectionRequest::defaultRootMain();
+        const auto readiness =
+            analyzeProgramExecutionReadiness(program, request, synthetic);
+        const bool expectReady =
+            status == CompilationUnitCheckStatus::Valid &&
+            selection == SelectionForm::DefaultMain &&
+            engine == EngineForm::All;
+        ok &= expect(readiness.ready() == expectReady);
+        if (expectReady) {
+          ok &= expect(readiness.certificate.has_value() &&
+                       readiness.certificate->entry == *main &&
+                       readiness.certificate->reachableInternal.size() == 2);
+        } else {
+          ok &= expect(!readiness.certificate.has_value());
+          const auto kinds = readinessDiagnosticKinds(readiness);
+          SourceProgramReadinessDiagnosticKind expectedFirst;
+          if (status == CompilationUnitCheckStatus::Invalid)
+            expectedFirst = SourceProgramReadinessDiagnosticKind::UnitInvalid;
+          else if (status == CompilationUnitCheckStatus::AnalysisUnavailable)
+            expectedFirst = SourceProgramReadinessDiagnosticKind::
+                UnitAnalysisUnavailable;
+          else if (selection == SelectionForm::None)
+            expectedFirst =
+                SourceProgramReadinessDiagnosticKind::NoEntrySelection;
+          else if (selection == SelectionForm::Unknown)
+            expectedFirst =
+                SourceProgramReadinessDiagnosticKind::EntrySelectionNotFound;
+          else
+            expectedFirst = SourceProgramReadinessDiagnosticKind::
+                ReachableExecutionBindingMissing;
+          ok &= expect(!kinds.empty() && kinds.front() == expectedFirst);
+          if (status == CompilationUnitCheckStatus::Valid &&
+              selection == SelectionForm::DefaultMain &&
+              engine == EngineForm::Partial && used.has_value()) {
+            // The reachable helper's missing binding is reported; the
+            // unreachable helper's is not.
+            bool reportedUsed = false;
+            bool reportedUnused = false;
+            for (const auto &diagnostic : readiness.diagnostics) {
+              if (!diagnostic.related.has_value())
+                continue;
+              reportedUsed =
+                  reportedUsed ||
+                  (used.has_value() &&
+                   diagnostic.related->value() == used->value());
+              reportedUnused =
+                  reportedUnused ||
+                  (unused.has_value() &&
+                   diagnostic.related->value() == unused->value());
+            }
+            ok &= expect(reportedUsed && !reportedUnused);
+          }
+        }
+        ++readinessMatrixCases;
+      }
+
+  {
+    // Ineligible selection axis: an inferred-result main under every engine.
+    const auto program = analyze(inferredSource);
+    SyntheticExecutionCapabilityAuthority supportAll{true};
+    const auto readiness = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
+    ok &= expect(!readiness.ready() &&
+                 hasReadinessDiagnostic(
+                     readiness, SourceProgramReadinessDiagnosticKind::
+                                    ExplicitReturnContractRequired));
+    ++readinessMatrixCases;
+  }
+  return ok;
+}
+
+} // namespace
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// External runtime bindings: contract completeness is not implementation.
+// ---------------------------------------------------------------------------
+
+[[nodiscard]] bool externalBindingHold() {
+  bool ok = true;
+  std::vector<SourceCanonicalCallableDeclaration> externals{
+      {ExternalCallableId{100}, "host_log", unitActionContract()},
+  };
+  const SourceSemanticAuthorities authorities{{}, allowDiscard,
+                                              unknownIteration, externals};
+  const auto externalIdentity =
+      ResolvedCallableIdentity::external(ExternalCallableId{100});
+
+  {
+    // Reachable external: complete contract, missing runtime binding.
+    const auto program = analyzeDualJSourceProgramSemantics(
+        fixture("program_external_call.duj"), authorities);
+    ++realSourceFixtures;
+    ++externalBindingCases;
+    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    const auto main = findFunctionSymbol(program, "main", true);
+    ok &= expect(main.has_value());
+    ok &= expect(program.callEdges.size() == 1 &&
+                 program.callEdges.front().callee == externalIdentity);
+    const auto closure = evaluateSourceSemanticClosure(program, *main);
+    // Semantic closure is complete; readiness is not.
+    ok &= expect(closure.closed());
+    ok &= expect(closure.reachability.reachableExternal ==
+                 std::vector{ExternalCallableId{100}});
+    SyntheticExecutionCapabilityAuthority internalOnly{false};
+    internalOnly.support(ResolvedCallableIdentity::internal(*main));
+    const auto blocked = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::defaultRootMain(), internalOnly);
+    ok &= expect(!blocked.ready());
+    bool externalReported = false;
+    for (const auto &diagnostic : blocked.diagnostics)
+      externalReported =
+          externalReported ||
+          (diagnostic.kind == SourceProgramReadinessDiagnosticKind::
+                                  ReachableExecutionBindingMissing &&
+           diagnostic.related.has_value() &&
+           *diagnostic.related == externalIdentity);
+    ok &= expect(externalReported);
+    // With the runtime binding present, readiness holds.
+    SyntheticExecutionCapabilityAuthority bound{false};
+    bound.support(ResolvedCallableIdentity::internal(*main));
+    bound.support(externalIdentity);
+    const auto ready = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::defaultRootMain(), bound);
+    ok &= expect(ready.ready());
+    if (ready.ready())
+      ok &= expect(ready.certificate->reachableExternal ==
+                   std::vector{ExternalCallableId{100}});
+    ++externalBindingCases;
+  }
+
+  {
+    // Unreachable external with no binding: readiness unaffected.
+    const auto program = analyzeDualJSourceProgramSemantics(
+        fixture("program_external_unreachable.duj"), authorities);
+    ++realSourceFixtures;
+    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    const auto main = findFunctionSymbol(program, "main", true);
+    ok &= expect(main.has_value());
+    SyntheticExecutionCapabilityAuthority mainOnly{false};
+    mainOnly.support(ResolvedCallableIdentity::internal(*main));
+    const auto ready = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::defaultRootMain(), mainOnly);
+    ok &= expect(ready.ready());
+    ++externalBindingCases;
+  }
+
+  {
+    // Always-diverging explicit Unit entry: legal entry declaration, no
+    // ResultMismatch, no fake Never. Readiness still needs the engine.
+    std::vector<SourceCanonicalCallableDeclaration> diverging{
+        {ExternalCallableId{4},
+         "panic",
+         CanonicalCallableContract{
+             {},
+             std::nullopt,
+             {},
+             ResultContract{ResultOwnership::Owned,
+                            ResultRelation::semanticallyIndependent()},
+             {},
+             {},
+             {},
+             ObservableSemantics{IoPermission::NoIO,
+                                 PanicPermission::MayPanic,
+                                 NumericContract::Strict},
+             CallableCompletion::AlwaysDiverges,
+             std::nullopt}},
+    };
+    const SourceSemanticAuthorities panicAuthorities{
+        {}, allowDiscard, unknownIteration, diverging};
+    const std::string_view source =
+        "function main() -> Unit\n    panic()\nend\n";
+    const auto program =
+        analyzeDualJSourceProgramSemantics(source, panicAuthorities);
+    ++realSourceFixtures;
+    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    const auto main = findFunctionSymbol(program, "main", true);
+    ok &= expect(main.has_value());
+    const auto *record = program.findFormationRecord(*main);
+    ok &= expect(record != nullptr && record->contract.has_value() &&
+                 record->contract->completion() ==
+                     CallableCompletion::AlwaysDiverges &&
+                 !record->contract->resultType().has_value());
+    const auto eligibility = evaluateSourceEntryEligibility(program, *main);
+    ok &= expect(eligibility.eligible());
+    SyntheticExecutionCapabilityAuthority supportAll{true};
+    const auto ready = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
+    ok &= expect(ready.ready());
+    ++externalBindingCases;
+  }
+  return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Graph behavior: cycles, self-edges, deterministic traversal.
+// ---------------------------------------------------------------------------
+
+[[nodiscard]] bool graphHold() {
+  bool ok = true;
+  const auto edge = [](std::uint64_t caller, std::uint64_t callee) {
+    return SourceProgramCallEdge{CallableSymbolId{caller},
+                                 ResolvedCallableIdentity::internal(
+                                     CallableSymbolId{callee}),
+                                 SourceSpan{}};
+  };
+  {
+    // Self-edge terminates immediately.
+    const std::vector edges{edge(1, 1)};
+    const auto reach =
+        computeProgramReachability(CallableSymbolId{1}, edges);
+    ok &= expect(identityValues(reach.reachableInternal) ==
+                 std::vector<std::uint64_t>{1});
+    ++graphCases;
+  }
+  {
+    // Two-cycle.
+    const std::vector edges{edge(1, 2), edge(2, 1)};
+    const auto reach =
+        computeProgramReachability(CallableSymbolId{1}, edges);
+    ok &= expect(identityValues(reach.reachableInternal) ==
+                 std::vector<std::uint64_t>{1, 2});
+    ++graphCases;
+  }
+  {
+    // Cycle with entry tail; traversal terminates, output sorted.
+    const std::vector edges{edge(1, 2), edge(2, 3), edge(3, 2), edge(3, 4)};
+    const auto reach =
+        computeProgramReachability(CallableSymbolId{1}, edges);
+    ok &= expect(identityValues(reach.reachableInternal) ==
+                 std::vector<std::uint64_t>{1, 2, 3, 4});
+    ++graphCases;
+  }
+  {
+    // Edge order does not change the result.
+    const std::vector forward{edge(1, 2), edge(1, 3), edge(2, 4), edge(3, 4)};
+    std::vector reversed(forward.rbegin(), forward.rend());
+    const auto a = computeProgramReachability(CallableSymbolId{1}, forward);
+    const auto b = computeProgramReachability(CallableSymbolId{1}, reversed);
+    ok &= expect(identityValues(a.reachableInternal) ==
+                     identityValues(b.reachableInternal) &&
+                 identityValues(a.reachableInternal) ==
+                     std::vector<std::uint64_t>{1, 2, 3, 4});
+    ++graphCases;
+  }
+  {
+    // External edges are collected, not traversed.
+    const std::vector edges{
+        edge(1, 2),
+        SourceProgramCallEdge{CallableSymbolId{2},
+                              ResolvedCallableIdentity::external(
+                                  ExternalCallableId{9}),
+                              SourceSpan{}}};
+    const auto reach =
+        computeProgramReachability(CallableSymbolId{1}, edges);
+    ok &= expect(identityValues(reach.reachableInternal) ==
+                     std::vector<std::uint64_t>{1, 2} &&
+                 reach.reachableExternal ==
+                     std::vector{ExternalCallableId{9}});
+    ++graphCases;
+  }
+  {
+    // Real-source self-edge: a direct recursion completed through a
+    // provisional declared contract records f -> f. The graph layer never
+    // feeds back into contract solving.
+    const std::string_view source =
+        "function f(n : Int64) -> Int64\n    f(n)\nend\n\n"
+        "function main() -> Unit\n    ()\nend\n";
+    auto parsed = parseDualJSource(source);
+    auto lexical = resolveSourceSyntaxLexically(parsed);
+    std::optional<CallableSymbolId> recursive;
+    for (const auto &declaration : lexical.declarations)
+      if (declaration.kind == SourceLexicalDeclarationKind::FunctionSymbol &&
+          declaration.name == "f" && declaration.symbol.has_value())
+        recursive = declaration.symbol;
+    ok &= expect(recursive.has_value());
+    if (!recursive.has_value())
+      return false;
+    std::vector<std::pair<CallableSymbolId, CanonicalCallableContract>>
+        declared;
+    declared.emplace_back(
+        *recursive,
+        CanonicalCallableContract{
+            {FunctionResultValueType::mvm(MvmTypeKind::Int64)},
+            FunctionResultValueType::mvm(MvmTypeKind::Int64),
+            {ParameterContract{ContractParameterIndex{0},
+                               BoundaryOwnership::CallerRetains,
+                               AccessPermission::Read,
+                               ShapePermission::ShapeStable,
+                               StoragePermission::StorageStable}},
+            ResultContract{ResultOwnership::Owned,
+                           ResultRelation::semanticallyIndependent()},
+            {},
+            {},
+            {},
+            strictObservable(),
+            CallableCompletion::NormalOnly,
+            FunctionResultTransferMode::Copy});
+    const SourceSemanticAuthorities authorities{{}, allowDiscard,
+                                                unknownIteration, {}};
+    const auto program =
+        analyzeDualJSourceProgramSemantics(source, authorities, declared);
+    ++realSourceFixtures;
+    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    bool selfEdge = false;
+    for (const auto &edgeRecord : program.callEdges)
+      selfEdge = selfEdge || (edgeRecord.caller == *recursive &&
+                              edgeRecord.callee ==
+                                  ResolvedCallableIdentity::internal(
+                                      *recursive));
+    ok &= expect(selfEdge);
+    const auto fromSelf =
+        evaluateSourceSemanticClosure(program, *recursive);
+    ok &= expect(fromSelf.closed());
+    ok &= expect(identityValues(fromSelf.reachability.reachableInternal) ==
+                 std::vector{recursive->value()});
+    const auto main = findFunctionSymbol(program, "main", true);
+    ok &= expect(main.has_value());
+    const auto fromMain = evaluateSourceSemanticClosure(program, *main);
+    ok &= expect(identityValues(fromMain.reachability.reachableInternal) ==
+                 std::vector{main->value()});
+    ++graphCases;
+  }
+  return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Determinism: repeated analyses are bit-identical at the program layer.
+// ---------------------------------------------------------------------------
+
+[[nodiscard]] bool determinismHold() {
+  bool ok = true;
+  SyntheticExecutionCapabilityAuthority supportAll{true};
+  const std::vector<std::string> sources{
+      fixture("program_main_helpers.duj"),
+      fixture("program_capture_unavailable.duj"),
+      fixture("program_broken_unreachable.duj"),
+  };
+  for (const auto &source : sources) {
+    const auto first = analyze(source);
+    const auto second = analyze(source);
+    ok &= expect(first.unitStatus == second.unitStatus);
+    ok &= expect(sameEdges(first, second));
+    const auto resolutionFirst = resolveProgramEntry(
+        first, SourceEntrySelectionRequest::defaultRootMain());
+    const auto resolutionSecond = resolveProgramEntry(
+        second, SourceEntrySelectionRequest::defaultRootMain());
+    ok &= expect(resolutionFirst.kind == resolutionSecond.kind &&
+                 resolutionFirst.symbol == resolutionSecond.symbol);
+    const auto readinessFirst = analyzeProgramExecutionReadiness(
+        first, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
+    const auto readinessSecond = analyzeProgramExecutionReadiness(
+        second, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
+    ok &= expect(readinessFirst.ready() == readinessSecond.ready());
+    ok &= expect(readinessDiagnosticKinds(readinessFirst) ==
+                 readinessDiagnosticKinds(readinessSecond));
+    ++determinismCases;
+    ++realSourceFixtures;
+  }
+  return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Large graph stress: chain + fan-out + unreachable cluster.
+// ---------------------------------------------------------------------------
+
+[[nodiscard]] std::string buildStressSource(std::size_t chain,
+                                            std::size_t fanoutBase,
+                                            std::size_t unreachable) {
+  std::string source = "function f0() -> Unit\n    ()\nend\n\n";
+  for (std::size_t i = 1; i < chain; ++i) {
+    source += "function f" + std::to_string(i) + "() -> Unit\n";
+    if (i >= fanoutBase)
+      source += "    f" + std::to_string(i - fanoutBase) + "()\n";
+    source += "    f" + std::to_string(i - 1) + "()\nend\n\n";
+  }
+  source += "function u0() -> Unit\n    ()\nend\n\n";
+  for (std::size_t i = 1; i < unreachable; ++i)
+    source += "function u" + std::to_string(i) + "() -> Unit\n    u" +
+              std::to_string(i - 1) + "()\nend\n\n";
+  source += "function main() -> Unit\n    f" + std::to_string(chain - 1) +
+            "()\nend\n";
+  return source;
+}
+
+[[nodiscard]] bool stressHold() {
+  bool ok = true;
+  constexpr std::size_t chain = 400;
+  constexpr std::size_t unreachable = 50;
+  const auto source = buildStressSource(chain, 200, unreachable);
+  stressFunctions = chain + unreachable + 1;
+  SyntheticExecutionCapabilityAuthority supportAll{true};
+
+  const auto first = analyze(source);
+  const auto second = analyze(source);
+  ok &= expect(first.unitStatus == CompilationUnitCheckStatus::Valid);
+  // 399 chain edges + 200 fan-out edges + 49 unreachable-chain edges + 1
+  // entry edge.
+  ok &= expect(first.callEdges.size() == 399 + 200 + 49 + 1);
+  ok &= expect(sameEdges(first, second));
+
+  const auto main = findFunctionSymbol(first, "main", true);
+  ok &= expect(main.has_value());
+  const auto closure = evaluateSourceSemanticClosure(first, *main);
+  ok &= expect(closure.closed());
+  ok &= expect(closure.reachability.reachableInternal.size() == chain + 1);
+  ok &= expect(std::is_sorted(
+      closure.reachability.reachableInternal.begin(),
+      closure.reachability.reachableInternal.end(),
+      [](CallableSymbolId a, CallableSymbolId b) { return a.value() < b.value(); }));
+  const auto closureSecond = evaluateSourceSemanticClosure(second, *main);
+  ok &= expect(identityValues(closure.reachability.reachableInternal) ==
+               identityValues(closureSecond.reachability.reachableInternal));
+
+  const auto ready = analyzeProgramExecutionReadiness(
+      first, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
+  ok &= expect(ready.ready());
+  if (ready.ready())
+    ok &= expect(ready.certificate->reachableInternal.size() == chain + 1);
+  AbsentExecutionCapabilityAuthority absent;
+  const auto blocked = analyzeProgramExecutionReadiness(
+      first, SourceEntrySelectionRequest::defaultRootMain(), absent);
+  ok &= expect(!blocked.ready());
+  ok &= expect(blocked.diagnostics.size() == chain + 1);
+  return ok;
+}
+
+} // namespace
+
+int main() {
+  if (!classificationCertificatesHold() || !fixtureTestsHold() ||
+      !unitStatusMatrixHold() || !eligibilityMatrixHold() ||
+      !readinessMatrixHold() || !externalBindingHold() || !graphHold() ||
+      !determinismHold() || !stressHold())
+    return 1;
+  std::cout << "SOURCE_PROGRAM_READINESS_TESTS_PASS assertions="
+            << assertionCount << " fixtures=" << realSourceFixtures
+            << " classification_certificates=" << classificationCertificates
+            << " unit_status_matrix_cases=" << unitStatusMatrixCases
+            << " eligibility_matrix_cases=" << eligibilityMatrixCases
+            << " readiness_matrix_cases=" << readinessMatrixCases
+            << " external_binding_cases=" << externalBindingCases
+            << " graph_cases=" << graphCases
+            << " determinism_cases=" << determinismCases
+            << " stress_functions=" << stressFunctions << "\n";
+  return 0;
+}

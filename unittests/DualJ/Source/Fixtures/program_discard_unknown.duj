@@ -1,0 +1,10 @@
+function main() -> Unit
+    ()
+end
+
+function helper() -> Unit
+    x : Int64
+    x = 1
+    discard x
+    ()
+end

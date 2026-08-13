@@ -1,0 +1,11 @@
+function early() -> Unit
+    late()
+end
+
+function late() -> Unit
+    ()
+end
+
+function main() -> Unit
+    ()
+end

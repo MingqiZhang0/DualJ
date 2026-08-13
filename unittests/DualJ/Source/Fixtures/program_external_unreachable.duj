@@ -1,0 +1,7 @@
+function helper() -> Unit
+    host_log()
+end
+
+function main() -> Unit
+    ()
+end

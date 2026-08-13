@@ -1,0 +1,7 @@
+function broken() -> Unit
+    missing()
+end
+
+function main() -> Unit
+    ()
+end

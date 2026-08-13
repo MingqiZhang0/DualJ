@@ -1,0 +1,11 @@
+function used() -> Unit
+    ()
+end
+
+function unused(x : Float64) -> Float64
+    x * x
+end
+
+function main() -> Unit
+    used()
+end

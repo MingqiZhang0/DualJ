@@ -1,0 +1,7 @@
+function solve() -> Unit
+    ()
+end
+
+function main() -> Unit
+    ()
+end

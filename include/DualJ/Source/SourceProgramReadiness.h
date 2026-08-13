@@ -1,0 +1,376 @@
+#ifndef DUALJ_SOURCE_SOURCEPROGRAMREADINESS_H
+#define DUALJ_SOURCE_SOURCEPROGRAMREADINESS_H
+
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "DualJ/Source/CallableInvocation.h"
+#include "DualJ/Source/SourceCallableContractFormation.h"
+
+namespace dualj::source {
+
+// Step 238 + Step 238-A program layer. This header implements the whole-source
+// program semantic gate:
+//
+//   compilation-unit check status (reason-aggregated, reachability-blind)
+//   entry selection / resolution / eligibility (selection is a tool/product
+//     fact; downstream identity is CallableSymbolId only)
+//   resolved-identity call graph + reachability + semantic closure
+//   execution readiness against an execution-capability authority
+//
+// The program layer consumes existing artifacts only: parse/lexical/result
+// diagnostics, formation records, and the applied-call evidence recorded by
+// the Step 236 call path. It never re-parses, never re-resolves names, and
+// never treats a contract as an executable implementation.
+
+// ---------------------------------------------------------------------------
+// Compilation-unit check status (Step 238-A section 8)
+// ---------------------------------------------------------------------------
+
+enum class CompilationUnitCheckStatus : std::uint8_t {
+  // Every declaration in the unit was fully verified: no source contradiction
+  // and no recognized-but-unimplemented semantic capability anywhere.
+  Valid,
+  // The source contradicts frozen semantics somewhere in the unit. Unit-wide
+  // and reachability-blind: an unreachable broken function still invalidates.
+  Invalid,
+  // No source contradiction was found, but the compiler recognizes a semantic
+  // structure it cannot currently certify. This is NOT a Valid certificate.
+  AnalysisUnavailable,
+};
+
+// Typed program-level disposition of one existing diagnostic. Program
+// aggregation classifies diagnostic reasons; it never re-states them.
+enum class SourceProgramDiagnosticDisposition : std::uint8_t {
+  // The source contradicts frozen language semantics (a real defect).
+  SourceInvalid,
+  // The semantics are recognized but the compiler cannot currently certify
+  // them (a capability boundary, never a Valid certificate).
+  SemanticAnalysisUnavailable,
+};
+
+// Exhaustive classification of every existing diagnostic family. The switches
+// deliberately have no default case: a future diagnostic kind that is not
+// explicitly classified fails to compile cleanly (-Wswitch), which is the
+// no-default-to-valid certificate required by the Step 238 mission.
+[[nodiscard]] SourceProgramDiagnosticDisposition
+classifySourceProgramDiagnostic(SourceSyntaxDiagnosticKind kind);
+[[nodiscard]] SourceProgramDiagnosticDisposition
+classifySourceProgramDiagnostic(SourceLexicalDiagnosticKind kind);
+[[nodiscard]] SourceProgramDiagnosticDisposition
+classifySourceProgramDiagnostic(SourceDiagnosticKind kind);
+[[nodiscard]] SourceProgramDiagnosticDisposition
+classifySourceProgramDiagnostic(SourceContractFormationDiagnosticKind kind);
+
+// ---------------------------------------------------------------------------
+// Program call graph evidence
+// ---------------------------------------------------------------------------
+
+// One resolved call dependency. The caller is a source-defined callable
+// identity; the callee is the resolved identity recorded by the Step 236
+// applied-call evidence (internal CallableSymbolId or external
+// ExternalCallableId). Edges are recorded only for calls that were actually
+// resolved and applied during whole-program result analysis; nothing here is
+// recovered from spelling or AST scans.
+struct SourceProgramCallEdge {
+  CallableSymbolId caller;
+  ResolvedCallableIdentity callee;
+  SourceSpan span;
+};
+
+// Whole-program semantic analysis: the existing per-function authorities plus
+// the derived program-layer facts (unit check status and the resolved call
+// graph). Engine and entry selection are deliberately NOT inputs here: the
+// same source yields the same semantic analysis under every tool mode.
+struct SourceProgramSemanticAnalysis {
+  SourceProgramContractAnalysis analysis;
+  CompilationUnitCheckStatus unitStatus = CompilationUnitCheckStatus::Valid;
+  // Deterministic order: callable declaration preorder, then applied-call
+  // recording order within each function.
+  std::vector<SourceProgramCallEdge> callEdges;
+
+  [[nodiscard]] const SourceCallableContractFormationRecord *
+  findFormationRecord(CallableSymbolId symbol) const;
+  // The result analysis of the function whose declaration produced the given
+  // symbol, or nullptr when no such function exists (for example a selection
+  // symbol that does not belong to this unit).
+  [[nodiscard]] const SourceFunctionResultAnalysis *
+  findFunctionAnalysis(CallableSymbolId symbol) const;
+  // True when the symbol's function-symbol declaration lives in the program
+  // root scope (Step 233 lexical evidence; never a spelling test).
+  [[nodiscard]] bool isRootLevelCallable(CallableSymbolId symbol) const;
+};
+
+// Runs the existing program pipeline (parse, lexical resolution, contract
+// formation, whole-program result analysis) and derives the compilation-unit
+// check status plus the resolved-identity call graph. No entry selection and
+// no execution engine participate.
+[[nodiscard]] SourceProgramSemanticAnalysis analyzeDualJSourceProgramSemantics(
+    std::string_view source, const SourceSemanticAuthorities &authorities,
+    std::span<const std::pair<CallableSymbolId,
+                              semantics::CanonicalCallableContract>>
+        declaredContracts = {});
+
+// Derives the unit check status from the typed diagnostic reasons of every
+// existing analysis stream. Invalid dominates AnalysisUnavailable.
+[[nodiscard]] CompilationUnitCheckStatus deriveCompilationUnitCheckStatus(
+    const SourceProgramContractAnalysis &analysis);
+
+// ---------------------------------------------------------------------------
+// Reachability
+// ---------------------------------------------------------------------------
+
+// The least reachable set of a selected entry under the resolved call edges.
+// Output vectors are sorted by identity value: deterministic regardless of
+// edge order. Traversal is iterative over a visited set, so self-edges and
+// cycles terminate; no call paths are stored.
+struct SourceProgramReachability {
+  std::vector<CallableSymbolId> reachableInternal;
+  std::vector<ExternalCallableId> reachableExternal;
+};
+
+[[nodiscard]] SourceProgramReachability computeProgramReachability(
+    CallableSymbolId entry, std::span<const SourceProgramCallEdge> edges);
+
+// ---------------------------------------------------------------------------
+// Entry selection (Step 238-A section 5)
+// ---------------------------------------------------------------------------
+
+// Entry-ness is a tool/product selection fact, never a callable-intrinsic
+// property. The request is typed: a raw CLI string never reaches this layer.
+enum class SourceEntrySelectionRequestKind : std::uint8_t {
+  // No entry selected: the unit may still be Valid (a library unit).
+  None,
+  // An already-resolved explicit selection (future CLI --entry resolution
+  // happens in the tool layer and hands over a CallableSymbolId).
+  ExplicitSymbol,
+  // TOOL DEFAULT POLICY: select the root-level function whose ordinary
+  // lexical name is "main" and resolve it through ordinary Step 233
+  // declaration evidence. The spelling is confined to this policy; once
+  // resolved, all downstream logic uses CallableSymbolId only.
+  DefaultRootMain,
+};
+
+struct SourceEntrySelectionRequest {
+  SourceEntrySelectionRequestKind kind = SourceEntrySelectionRequestKind::None;
+  std::optional<CallableSymbolId> symbol;
+
+  [[nodiscard]] static SourceEntrySelectionRequest none() { return {}; }
+  [[nodiscard]] static SourceEntrySelectionRequest
+  explicitSymbol(CallableSymbolId symbol) {
+    return {SourceEntrySelectionRequestKind::ExplicitSymbol, symbol};
+  }
+  [[nodiscard]] static SourceEntrySelectionRequest defaultRootMain() {
+    return {SourceEntrySelectionRequestKind::DefaultRootMain, std::nullopt};
+  }
+};
+
+enum class SourceEntryResolutionKind : std::uint8_t {
+  NoSelection,
+  // The selection request resolved to no callable of this unit. This is a
+  // NotExecutable fact, never a source UnknownCallable diagnostic.
+  SelectionNotFound,
+  Selected,
+};
+
+struct SourceEntryResolution {
+  SourceEntryResolutionKind kind = SourceEntryResolutionKind::NoSelection;
+  std::optional<CallableSymbolId> symbol;
+};
+
+// Resolves a selection request against the program. DefaultRootMain inspects
+// root-level Step 233 declarations only; a nested or shadowed spelling is a
+// different declaration and never a candidate. NoSelection never falls back
+// to the first function.
+[[nodiscard]] SourceEntryResolution resolveProgramEntry(
+    const SourceProgramSemanticAnalysis &program,
+    const SourceEntrySelectionRequest &request);
+
+// ---------------------------------------------------------------------------
+// Entry eligibility (Step 238-A section 6)
+// ---------------------------------------------------------------------------
+
+// Typed eligibility failure reasons, reported in the fixed check order below.
+enum class SourceEntryEligibilityFailure : std::uint8_t {
+  // The selected callable is not a program-root-level declaration.
+  NotRootLevel,
+  // A capture-candidate use is owned by the selected callable. Current
+  // root-level structure cannot produce this; the check never defaults to
+  // capture-free on missing evidence.
+  CapturedEntry,
+  // The selected callable has source parameters. No argc/argv/environment
+  // injection authority exists.
+  HasSourceParameters,
+  // The result expectation provenance is not Explicit (Step 223 6D: a real
+  // boundary requires an explicit return declaration).
+  ExplicitReturnRequired,
+  // The declared result is not accepted by the sealed termination contract
+  // (v0 implemented minimum: Unit; Never is reserved but not represented).
+  UnsupportedTerminationResult,
+  // The canonical contract is not Complete, so entry facts cannot be
+  // certified from it.
+  ContractIncomplete,
+  // A normal result would be Borrowed; the program boundary has no
+  // caller-retained root to borrow from.
+  BorrowedEntryResult,
+};
+
+struct SourceEntryEligibility {
+  // Fixed deterministic check order; empty means eligible.
+  std::vector<SourceEntryEligibilityFailure> failures;
+
+  [[nodiscard]] bool eligible() const { return failures.empty(); }
+};
+
+// Evaluates the entry predicate for a selected symbol from selection +
+// source declaration evidence (Step 233 scope structure, parameter
+// declarations, FunctionResultExpectation provenance) + the canonical
+// contract. v0 functions are monomorphic by construction: the source grammar
+// has no generic parameterization, so no monomorphicity evidence beyond the
+// resolved declaration exists or is required.
+[[nodiscard]] SourceEntryEligibility evaluateSourceEntryEligibility(
+    const SourceProgramSemanticAnalysis &program, CallableSymbolId entry);
+
+// ---------------------------------------------------------------------------
+// Semantic closure (Step 238 section 7, Step 238-A section 9)
+// ---------------------------------------------------------------------------
+
+enum class SourceSemanticClosureStatus : std::uint8_t {
+  // Every reachable internal callable has a Complete canonical contract and
+  // every reachable external dependency resolved against a complete canonical
+  // declaration during analysis.
+  Closed,
+  // At least one reachable internal callable lacks a Complete contract.
+  Incomplete,
+};
+
+struct SourceSemanticClosure {
+  SourceSemanticClosureStatus status = SourceSemanticClosureStatus::Closed;
+  SourceProgramReachability reachability;
+  // Reachable internal callables whose formation state is not Complete,
+  // sorted by symbol value.
+  std::vector<CallableSymbolId> blockingCallables;
+
+  [[nodiscard]] bool closed() const {
+    return status == SourceSemanticClosureStatus::Closed;
+  }
+};
+
+[[nodiscard]] SourceSemanticClosure evaluateSourceSemanticClosure(
+    const SourceProgramSemanticAnalysis &program, CallableSymbolId entry);
+
+// ---------------------------------------------------------------------------
+// Execution capability authority (Step 238 section 12)
+// ---------------------------------------------------------------------------
+
+enum class SourceExecutionAvailability : std::uint8_t {
+  Supported,
+  Unavailable,
+};
+
+struct SourceExecutionAvailabilityAnswer {
+  SourceExecutionAvailability availability =
+      SourceExecutionAvailability::Unavailable;
+  std::string reason;
+
+  [[nodiscard]] bool supported() const {
+    return availability == SourceExecutionAvailability::Supported;
+  }
+};
+
+// Bounded seam between certified semantics and executable implementations.
+// It answers exactly one question: does the selected execution engine have an
+// executable implementation for this already-resolved callable. It never
+// supplies types, ownership, effects, result semantics, or entry semantics,
+// and a complete canonical contract never implies availability.
+class SourceExecutionCapabilityAuthority {
+public:
+  virtual ~SourceExecutionCapabilityAuthority() = default;
+
+  [[nodiscard]] virtual SourceExecutionAvailabilityAnswer
+  queryExecutionAvailability(ResolvedCallableIdentity callable) const = 0;
+};
+
+// The honest production default: no execution engine exists yet, so every
+// callable is unavailable. This is not an optimistic fallback; it is the
+// explicit no-engine answer.
+class AbsentExecutionCapabilityAuthority final
+    : public SourceExecutionCapabilityAuthority {
+public:
+  [[nodiscard]] SourceExecutionAvailabilityAnswer
+  queryExecutionAvailability(ResolvedCallableIdentity callable) const override;
+};
+
+// ---------------------------------------------------------------------------
+// Execution readiness (Step 238-A section 9)
+// ---------------------------------------------------------------------------
+
+enum class SourceProgramReadinessDiagnosticKind : std::uint8_t {
+  // A source contradiction exists somewhere in the unit (reachability-blind).
+  UnitInvalid,
+  // A recognized-but-unimplemented semantic capability exists somewhere in
+  // the unit; no Valid certificate was issued, so no readiness certificate
+  // can exist either.
+  UnitAnalysisUnavailable,
+  NoEntrySelection,
+  EntrySelectionNotFound,
+  EntryNotRootLevel,
+  EntryCaptured,
+  EntryHasSourceParameters,
+  ExplicitReturnContractRequired,
+  UnsupportedTerminationResult,
+  EntryContractIncomplete,
+  BorrowedEntryResult,
+  // A reachable callable has no Complete canonical contract.
+  SemanticClosureIncomplete,
+  // A reachable callable has no executable implementation under the selected
+  // engine (source-defined feature gap or missing external runtime binding).
+  ReachableExecutionBindingMissing,
+};
+
+struct SourceProgramReadinessDiagnostic {
+  SourceProgramReadinessDiagnosticKind kind;
+  // The callable the diagnostic is about, when applicable.
+  std::optional<ResolvedCallableIdentity> related;
+  std::string message;
+};
+
+// Proof that every program/entry/closure/engine condition held. Created only
+// on full success; there is no certificate-with-ready=false representation.
+// It certifies eligibility for handoff to an execution engine; it does not
+// run anything and it copies no source semantics into itself.
+struct SourceExecutionReadinessCertificate {
+  CallableSymbolId entry;
+  std::vector<CallableSymbolId> reachableInternal;
+  std::vector<ExternalCallableId> reachableExternal;
+};
+
+struct SourceProgramExecutionReadiness {
+  SourceEntryResolution entryResolution;
+  // Present iff Ready(entry, engine) was proven in full.
+  std::optional<SourceExecutionReadinessCertificate> certificate;
+  // Deterministic order: unit status, entry selection, entry eligibility,
+  // closure, engine bindings.
+  std::vector<SourceProgramReadinessDiagnostic> diagnostics;
+
+  [[nodiscard]] bool ready() const { return certificate.has_value(); }
+};
+
+// Evaluates execution readiness for one selection request against one
+// execution-capability authority. The unit must be Valid (Invalid and
+// AnalysisUnavailable both block, reachability-blind); the entry must
+// resolve and be eligible; the reachable semantic closure must be complete;
+// and every reachable callable must be supported by the authority.
+[[nodiscard]] SourceProgramExecutionReadiness analyzeProgramExecutionReadiness(
+    const SourceProgramSemanticAnalysis &program,
+    const SourceEntrySelectionRequest &selection,
+    const SourceExecutionCapabilityAuthority &capability);
+
+} // namespace dualj::source
+
+#endif // DUALJ_SOURCE_SOURCEPROGRAMREADINESS_H

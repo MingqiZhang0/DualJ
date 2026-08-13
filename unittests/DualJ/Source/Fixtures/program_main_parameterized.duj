@@ -1,0 +1,3 @@
+function main(x : Int64) -> Unit
+    ()
+end

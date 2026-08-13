@@ -302,3 +302,25 @@ add_custom_target(check-dualj-callable-contract-formation
   DEPENDS DualJCallableContractFormationTests
   USES_TERMINAL
 )
+
+add_executable(DualJSourceProgramReadinessTests EXCLUDE_FROM_ALL
+  DualJ/Source/SourceProgramReadinessTest.cpp
+)
+
+target_link_libraries(DualJSourceProgramReadinessTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJSourceProgramReadinessTests PRIVATE cxx_std_20)
+
+target_compile_definitions(DualJSourceProgramReadinessTests
+  PRIVATE
+    DUALJ_SOURCE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/DualJ/Source/Fixtures"
+)
+
+add_custom_target(check-dualj-source-program-readiness
+  COMMAND $<TARGET_FILE:DualJSourceProgramReadinessTests>
+  DEPENDS DualJSourceProgramReadinessTests
+  USES_TERMINAL
+)

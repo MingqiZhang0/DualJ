@@ -1,0 +1,12 @@
+function outer() -> Unit
+    x : Int64
+    x = 1
+    function inner() -> Int64
+        x
+    end
+    ()
+end
+
+function main() -> Unit
+    ()
+end
