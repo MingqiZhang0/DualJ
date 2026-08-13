@@ -1,13 +1,16 @@
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <set>
 #include <source_location>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -37,6 +40,9 @@ std::size_t provenanceCases = 0;
 std::size_t crossProgramCases = 0;
 std::size_t sameSourceReanalysisCases = 0;
 std::size_t copyMoveLineageCases = 0;
+std::size_t provenanceIssuanceCases = 0;
+std::size_t provenanceExhaustionCases = 0;
+std::size_t provenanceConcurrencyCases = 0;
 
 [[nodiscard]] bool
 expect(bool condition,
@@ -1575,13 +1581,147 @@ static_assert(!std::is_integral_v<ProgramAnalysisInstanceId>);
   return ok;
 }
 
+// ---------------------------------------------------------------------------
+// Step 238-B1: atomic issuance exhaustion/wraparound hardening. Every case
+// exercises the exact production transition primitive on local counters;
+// the global production counter is never reset or seeded.
+// ---------------------------------------------------------------------------
+
+[[nodiscard]] bool issuanceHardeningHold() {
+  bool ok = true;
+  constexpr std::uint64_t max = std::numeric_limits<std::uint64_t>::max();
+
+  {
+    // Sequential near-wrap: last issuable value is UINT64_MAX - 1; the
+    // sentinel is detected before any mutation and sticks.
+    std::atomic<std::uint64_t> counter{max - 2};
+    const auto first = detail::tryClaimProgramAnalysisIssuanceValue(counter);
+    ok &= expect(first.has_value() && *first == max - 2 &&
+                 counter == max - 1);
+    const auto second = detail::tryClaimProgramAnalysisIssuanceValue(counter);
+    ok &= expect(second.has_value() && *second == max - 1 && counter == max);
+    const auto third = detail::tryClaimProgramAnalysisIssuanceValue(counter);
+    ok &= expect(!third.has_value() && counter == max);
+    const auto fourth = detail::tryClaimProgramAnalysisIssuanceValue(counter);
+    ok &= expect(!fourth.has_value() && counter == max);
+    ok &= expect(counter != 0 && counter != 1);
+    ++provenanceExhaustionCases;
+  }
+
+  {
+    // Sticky exhaustion: 100 further attempts all fail; state never
+    // mutates, never wraps to 0 or any low reused value.
+    std::atomic<std::uint64_t> counter{max};
+    bool anySuccess = false;
+    for (int attempt = 0; attempt < 100; ++attempt)
+      anySuccess |=
+          detail::tryClaimProgramAnalysisIssuanceValue(counter).has_value();
+    ok &= expect(!anySuccess && counter == max);
+    ++provenanceExhaustionCases;
+  }
+
+  {
+    // A zero state fails closed and is never claimed from.
+    std::atomic<std::uint64_t> counter{0};
+    const auto claimed = detail::tryClaimProgramAnalysisIssuanceValue(counter);
+    ok &= expect(!claimed.has_value() && counter == 0);
+    ++provenanceExhaustionCases;
+  }
+
+  // Concurrent near-wrap: the final slot has exactly one winner, the state
+  // settles on the sentinel, and zero is never published. Repeated for
+  // flakiness evidence.
+  for (int round = 0; round < 50; ++round) {
+    std::atomic<std::uint64_t> counter{max - 1};
+    constexpr int kThreads = 8;
+    std::atomic<int> ready{0};
+    std::atomic<bool> start{false};
+    std::vector<std::optional<std::uint64_t>> results(kThreads);
+    std::vector<std::thread> threads;
+    threads.reserve(kThreads);
+    for (int t = 0; t < kThreads; ++t)
+      threads.emplace_back([&, t] {
+        ready.fetch_add(1, std::memory_order_relaxed);
+        while (!start.load(std::memory_order_relaxed)) {
+        }
+        results[t] = detail::tryClaimProgramAnalysisIssuanceValue(counter);
+      });
+    while (ready.load(std::memory_order_relaxed) != kThreads) {
+    }
+    start.store(true, std::memory_order_relaxed);
+    for (auto &thread : threads)
+      thread.join();
+    int successes = 0;
+    for (const auto &result : results) {
+      if (result.has_value()) {
+        ++successes;
+        ok &= expect(*result == max - 1);
+      }
+    }
+    ok &= expect(successes == 1 && counter == max && counter != 0);
+    ++provenanceConcurrencyCases;
+  }
+
+  {
+    // Normal concurrent uniqueness: 8 threads x 1000 claims, all nonzero,
+    // all distinct, counter ends exactly past the last claim.
+    constexpr int kThreads = 8;
+    constexpr int kClaims = 1000;
+    std::atomic<std::uint64_t> counter{1};
+    std::atomic<int> ready{0};
+    std::atomic<bool> start{false};
+    std::vector<std::vector<std::uint64_t>> claimed(kThreads);
+    std::vector<std::thread> threads;
+    threads.reserve(kThreads);
+    for (int t = 0; t < kThreads; ++t)
+      threads.emplace_back([&, t] {
+        ready.fetch_add(1, std::memory_order_relaxed);
+        while (!start.load(std::memory_order_relaxed)) {
+        }
+        for (int i = 0; i < kClaims; ++i) {
+          const auto value =
+              detail::tryClaimProgramAnalysisIssuanceValue(counter);
+          if (value.has_value())
+            claimed[t].push_back(*value);
+        }
+      });
+    while (ready.load(std::memory_order_relaxed) != kThreads) {
+    }
+    start.store(true, std::memory_order_relaxed);
+    for (auto &thread : threads)
+      thread.join();
+    std::set<std::uint64_t> all;
+    std::size_t total = 0;
+    for (const auto &perThread : claimed) {
+      total += perThread.size();
+      all.insert(perThread.begin(), perThread.end());
+    }
+    ok &= expect(total == static_cast<std::size_t>(kThreads * kClaims));
+    ok &= expect(all.size() == total);
+    ok &= expect(!all.contains(0));
+    ok &= expect(counter ==
+                 static_cast<std::uint64_t>(kThreads * kClaims) + 1);
+    ++provenanceConcurrencyCases;
+  }
+
+  {
+    // The canonical production issuer still issues distinct valid tokens.
+    const auto first = issueProgramAnalysisInstanceId();
+    const auto second = issueProgramAnalysisInstanceId();
+    ok &= expect(first.issued() && second.issued() && !(first == second));
+    ++provenanceIssuanceCases;
+  }
+  return ok;
+}
+
 } // namespace
 
 int main() {
   if (!classificationCertificatesHold() || !fixtureTestsHold() ||
       !unitStatusMatrixHold() || !eligibilityMatrixHold() ||
       !readinessMatrixHold() || !externalBindingHold() || !graphHold() ||
-      !determinismHold() || !stressHold() || !provenanceHold())
+      !determinismHold() || !stressHold() || !provenanceHold() ||
+      !issuanceHardeningHold())
     return 1;
   std::cout << "SOURCE_PROGRAM_READINESS_TESTS_PASS assertions="
             << assertionCount << " fixtures=" << realSourceFixtures
@@ -1596,6 +1736,10 @@ int main() {
             << " provenance_cases=" << provenanceCases
             << " cross_program_cases=" << crossProgramCases
             << " same_source_reanalysis_cases=" << sameSourceReanalysisCases
-            << " copy_move_lineage_cases=" << copyMoveLineageCases << "\n";
+            << " copy_move_lineage_cases=" << copyMoveLineageCases
+            << " provenance_issuance_cases=" << provenanceIssuanceCases
+            << " provenance_exhaustion_cases=" << provenanceExhaustionCases
+            << " provenance_concurrency_cases="
+            << provenanceConcurrencyCases << "\n";
   return 0;
 }

@@ -1,6 +1,7 @@
 #ifndef DUALJ_SOURCE_SOURCEPROGRAMREADINESS_H
 #define DUALJ_SOURCE_SOURCEPROGRAMREADINESS_H
 
+#include <atomic>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -79,6 +80,35 @@ isProgramAnalysisProvenanceMatch(ProgramAnalysisInstanceId lhs,
                                  ProgramAnalysisInstanceId rhs) {
   return lhs.issued() && lhs == rhs;
 }
+
+namespace detail {
+
+// INTERNAL issuance transition primitive (Step 238-B1). Claims one value
+// from a monotone issuance counter without ever publishing 0 or wrapping
+// into the previously issued range: the exhausted sentinel UINT64_MAX is
+// detected BEFORE any state mutation, so the counter's final state is the
+// sentinel itself and 0 is unreachable from every transition. Returns the
+// claimed raw value, or std::nullopt once the counter is exhausted (a
+// sticky state: every later call also returns std::nullopt).
+//
+// This operates on raw counters only — it cannot forge
+// ProgramAnalysisInstanceId tokens. It exists as a separate primitive so
+// boundary tests exercise the exact production transition. The
+// linearization point of one claim is its successful compare_exchange.
+[[nodiscard]] inline std::optional<std::uint64_t>
+tryClaimProgramAnalysisIssuanceValue(std::atomic<std::uint64_t> &next) {
+  auto current = next.load(std::memory_order_relaxed);
+  for (;;) {
+    if (current == 0 || current == UINT64_MAX)
+      return std::nullopt;
+    if (next.compare_exchange_weak(current, current + 1,
+                                   std::memory_order_relaxed,
+                                   std::memory_order_relaxed))
+      return current;
+  }
+}
+
+} // namespace detail
 
 // ---------------------------------------------------------------------------
 // Compilation-unit check status (Step 238-A section 8)

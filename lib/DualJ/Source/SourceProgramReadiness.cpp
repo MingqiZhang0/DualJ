@@ -11,16 +11,19 @@ namespace dualj::source {
 // ---------------------------------------------------------------------------
 
 ProgramAnalysisInstanceId issueProgramAnalysisInstanceId() {
-  // Process-local monotone issuance. Thread-safe by std::atomic; each fetch
-  // yields a token never issued before in this process, so no two analyses
-  // — including byte-identical reanalyses — share provenance. The 64-bit
-  // space cannot wrap in any reachable uptime; if it ever did, issuance
-  // fails closed by aborting rather than silently reissuing a live token.
+  // Process-local monotone issuance. Each successful claim yields a token
+  // never issued before in this process, so no two analyses — including
+  // byte-identical reanalyses — share provenance. The transition primitive
+  // checks exhaustion BEFORE mutating: the counter can never publish 0 or
+  // wrap into the previously issued range, even under concurrent
+  // exhaustion. On exhaustion (UINT64_MAX reserved as the sticky sentinel)
+  // issuance fails closed by aborting: an internal infrastructure failure,
+  // never a user diagnostic.
   static std::atomic<std::uint64_t> next{1};
-  const std::uint64_t value = next.fetch_add(1, std::memory_order_relaxed);
-  if (value == 0)
+  const auto claimed = detail::tryClaimProgramAnalysisIssuanceValue(next);
+  if (!claimed.has_value())
     std::abort();
-  return ProgramAnalysisInstanceId{value};
+  return ProgramAnalysisInstanceId{*claimed};
 }
 
 // ---------------------------------------------------------------------------
