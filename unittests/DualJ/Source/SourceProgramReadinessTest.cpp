@@ -8,6 +8,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -32,6 +33,10 @@ std::size_t determinismCases = 0;
 std::size_t graphCases = 0;
 std::size_t externalBindingCases = 0;
 std::size_t stressFunctions = 0;
+std::size_t provenanceCases = 0;
+std::size_t crossProgramCases = 0;
+std::size_t sameSourceReanalysisCases = 0;
+std::size_t copyMoveLineageCases = 0;
 
 [[nodiscard]] bool
 expect(bool condition,
@@ -1325,11 +1330,258 @@ namespace {
 
 } // namespace
 
+namespace {
+
+// ---------------------------------------------------------------------------
+// Step 238-B: program-analysis-instance provenance.
+// ---------------------------------------------------------------------------
+
+// Compile-time strong-type isolation: the provenance token cannot mix with
+// any semantic identity domain or with raw integers.
+static_assert(!std::is_convertible_v<ProgramAnalysisInstanceId,
+                                     CallableSymbolId>);
+static_assert(!std::is_convertible_v<CallableSymbolId,
+                                     ProgramAnalysisInstanceId>);
+static_assert(
+    !std::is_convertible_v<ProgramAnalysisInstanceId, BindingId>);
+static_assert(
+    !std::is_convertible_v<ProgramAnalysisInstanceId, ValueInstanceId>);
+static_assert(
+    !std::is_convertible_v<ProgramAnalysisInstanceId, StorageObjectId>);
+static_assert(
+    !std::is_convertible_v<ProgramAnalysisInstanceId, CleanupScopeId>);
+static_assert(
+    !std::is_convertible_v<ProgramAnalysisInstanceId, StagingId>);
+static_assert(
+    !std::is_convertible_v<ProgramAnalysisInstanceId, LexicalScopeId>);
+static_assert(
+    !std::is_convertible_v<std::uint64_t, ProgramAnalysisInstanceId>);
+static_assert(
+    !std::is_convertible_v<ProgramAnalysisInstanceId, std::uint64_t>);
+static_assert(!std::is_integral_v<ProgramAnalysisInstanceId>);
+
+[[nodiscard]] bool provenanceHold() {
+  bool ok = true;
+  SyntheticExecutionCapabilityAuthority supportAll{true};
+  const std::string mainUnit =
+      "function main() -> Unit\n    ()\nend\n";
+
+  {
+    // Fresh analysis carries issued provenance.
+    const auto program = analyze(mainUnit);
+    ok &= expect(program.instanceId.issued());
+    ++provenanceCases;
+  }
+
+  for (const std::string &source :
+       {mainUnit, std::string{fixture("program_main_helpers.duj")}}) {
+    // Same source analyzed twice: semantically identical, provenance
+    // distinct. The instance id is not a source fingerprint.
+    const auto a = analyze(source);
+    const auto b = analyze(source);
+    ok &= expect(a.instanceId.issued() && b.instanceId.issued());
+    ok &= expect(a.instanceId != b.instanceId);
+    ok &= expect(
+        !isProgramAnalysisProvenanceMatch(a.instanceId, b.instanceId));
+    // Semantic projection equality: status, edges, readiness outcome.
+    ok &= expect(a.unitStatus == b.unitStatus && sameEdges(a, b));
+    const auto ra = analyzeProgramExecutionReadiness(
+        a, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
+    const auto rb = analyzeProgramExecutionReadiness(
+        b, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
+    ok &= expect(ra.ready() == rb.ready());
+    ok &= expect(readinessDiagnosticKinds(ra) ==
+                 readinessDiagnosticKinds(rb));
+    if (ra.ready() && rb.ready()) {
+      // Same numeric entry and reachable ids across both analyses...
+      ok &= expect(ra.certificate->entry == rb.certificate->entry);
+      ok &= expect(identityValues(ra.certificate->reachableInternal) ==
+                   identityValues(rb.certificate->reachableInternal));
+      // ...but each certificate belongs only to its own analysis lineage.
+      ok &= expect(isProgramAnalysisProvenanceMatch(
+          a.instanceId, ra.certificate->instanceId));
+      ok &= expect(isProgramAnalysisProvenanceMatch(
+          b.instanceId, rb.certificate->instanceId));
+      ok &= expect(!isProgramAnalysisProvenanceMatch(
+          a.instanceId, rb.certificate->instanceId));
+      ok &= expect(!isProgramAnalysisProvenanceMatch(
+          b.instanceId, ra.certificate->instanceId));
+      crossProgramCases += 2;
+    }
+    ++sameSourceReanalysisCases;
+    ++provenanceCases;
+  }
+
+  {
+    // Copy/move of one analysis preserves its lineage.
+    auto original = analyze(mainUnit);
+    const auto copied = original;
+    ok &= expect(copied.instanceId == original.instanceId);
+    ok &= expect(isProgramAnalysisProvenanceMatch(copied.instanceId,
+                                                  original.instanceId));
+    ++copyMoveLineageCases;
+    const auto moved = std::move(original);
+    ok &= expect(moved.instanceId == copied.instanceId);
+    ++copyMoveLineageCases;
+    // Transitivity: a certificate issued from the moved artifact matches
+    // the copy's provenance too.
+    const auto readiness = analyzeProgramExecutionReadiness(
+        moved, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
+    ok &= expect(readiness.ready() &&
+                 isProgramAnalysisProvenanceMatch(
+                     copied.instanceId,
+                     readiness.certificate->instanceId));
+    ++provenanceCases;
+  }
+
+  {
+    // Repeated readiness from one analysis: identical provenance.
+    const auto program = analyze(mainUnit);
+    const auto first = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
+    const auto second = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
+    ok &= expect(first.ready() && second.ready());
+    ok &= expect(first.certificate->instanceId == program.instanceId);
+    ok &= expect(second.certificate->instanceId == program.instanceId);
+    ok &= expect(first.certificate->instanceId ==
+                 second.certificate->instanceId);
+    ++provenanceCases;
+  }
+
+  {
+    // Entry selection does not affect provenance: explicit solve, default
+    // main, and explicit main share the analysis lineage while selecting
+    // different entries.
+    const auto program = analyze(fixture("program_explicit_solve.duj"));
+    const auto solve = findFunctionSymbol(program, "solve", true);
+    const auto main = findFunctionSymbol(program, "main", true);
+    ok &= expect(solve.has_value() && main.has_value());
+    const auto bySolve = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::explicitSymbol(*solve),
+        supportAll);
+    const auto byDefault = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
+    const auto byExplicitMain = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::explicitSymbol(*main),
+        supportAll);
+    ok &= expect(bySolve.ready() && byDefault.ready() &&
+                 byExplicitMain.ready());
+    ok &= expect(bySolve.certificate->entry == *solve &&
+                 byDefault.certificate->entry == *main &&
+                 byExplicitMain.certificate->entry == *main);
+    ok &= expect(bySolve.certificate->instanceId == program.instanceId &&
+                 byDefault.certificate->instanceId == program.instanceId &&
+                 byExplicitMain.certificate->instanceId ==
+                     program.instanceId);
+    ++realSourceFixtures;
+    ++provenanceCases;
+  }
+
+  {
+    // Cross-program same-numeric-symbol adversary: both programs give main
+    // the same CallableSymbolId value, but provenance separates them.
+    const std::string programB =
+        mainUnit + "\nfunction extra(x : Int64) -> Int64\n    x + 1\nend\n";
+    const auto a = analyze(mainUnit);
+    const auto b = analyze(programB);
+    const auto certA = analyzeProgramExecutionReadiness(
+        a, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
+    const auto certB = analyzeProgramExecutionReadiness(
+        b, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
+    ok &= expect(certA.ready() && certB.ready());
+    ok &= expect(certA.certificate->entry == certB.certificate->entry);
+    ok &= expect(certA.certificate->instanceId !=
+                 certB.certificate->instanceId);
+    ok &= expect(isProgramAnalysisProvenanceMatch(
+        a.instanceId, certA.certificate->instanceId));
+    ok &= expect(isProgramAnalysisProvenanceMatch(
+        b.instanceId, certB.certificate->instanceId));
+    ok &= expect(!isProgramAnalysisProvenanceMatch(
+        a.instanceId, certB.certificate->instanceId));
+    ok &= expect(!isProgramAnalysisProvenanceMatch(
+        b.instanceId, certA.certificate->instanceId));
+    crossProgramCases += 2;
+    ++provenanceCases;
+  }
+
+  {
+    // Invalid analysis: provenance exists, no certificate is issued.
+    const auto broken = analyze(fixture("program_broken_unreachable.duj"));
+    ok &= expect(broken.instanceId.issued());
+    const auto readiness = analyzeProgramExecutionReadiness(
+        broken, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
+    ok &= expect(!readiness.ready() && !readiness.certificate.has_value());
+    ++realSourceFixtures;
+    ++provenanceCases;
+  }
+
+  {
+    // Ineligible entry: no certificate, hence no provenance artifact.
+    const auto inferred = analyze(fixture("program_main_inferred.duj"));
+    const auto readiness = analyzeProgramExecutionReadiness(
+        inferred, SourceEntrySelectionRequest::defaultRootMain(),
+        supportAll);
+    ok &= expect(!readiness.ready() && !readiness.certificate.has_value());
+    ++realSourceFixtures;
+    ++provenanceCases;
+  }
+
+  {
+    // Unissued/default provenance fails closed: it never matches anything,
+    // not even itself or another unissued token, and a fabricated
+    // certificate carrying it matches no real analysis.
+    const ProgramAnalysisInstanceId unissued;
+    const ProgramAnalysisInstanceId alsoUnissued;
+    ok &= expect(!unissued.issued());
+    ok &= expect(!isProgramAnalysisProvenanceMatch(unissued, unissued));
+    ok &= expect(
+        !isProgramAnalysisProvenanceMatch(unissued, alsoUnissued));
+    const auto program = analyze(mainUnit);
+    ok &= expect(
+        !isProgramAnalysisProvenanceMatch(unissued, program.instanceId));
+    const SourceExecutionReadinessCertificate fabricated{
+        unissued, CallableSymbolId{1}, {}, {}};
+    ok &= expect(!isProgramAnalysisProvenanceMatch(
+        program.instanceId, fabricated.instanceId));
+    ++provenanceCases;
+  }
+
+  {
+    // Reflexive lineage law: a certificate always matches its own issuing
+    // analysis.
+    const auto program = analyze(mainUnit);
+    const auto readiness = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
+    ok &= expect(readiness.ready() &&
+                 isProgramAnalysisProvenanceMatch(
+                     program.instanceId,
+                     readiness.certificate->instanceId));
+    ++provenanceCases;
+  }
+
+  {
+    // No selection: a valid library unit issues no certificate, hence no
+    // provenance artifact, while the analysis itself still carries one.
+    const auto program = analyze(fixture("program_valid_library.duj"));
+    ok &= expect(program.instanceId.issued());
+    const auto readiness = analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::none(), supportAll);
+    ok &= expect(!readiness.ready() && !readiness.certificate.has_value());
+    ++realSourceFixtures;
+    ++provenanceCases;
+  }
+
+  return ok;
+}
+
+} // namespace
+
 int main() {
   if (!classificationCertificatesHold() || !fixtureTestsHold() ||
       !unitStatusMatrixHold() || !eligibilityMatrixHold() ||
       !readinessMatrixHold() || !externalBindingHold() || !graphHold() ||
-      !determinismHold() || !stressHold())
+      !determinismHold() || !stressHold() || !provenanceHold())
     return 1;
   std::cout << "SOURCE_PROGRAM_READINESS_TESTS_PASS assertions="
             << assertionCount << " fixtures=" << realSourceFixtures
@@ -1340,6 +1592,10 @@ int main() {
             << " external_binding_cases=" << externalBindingCases
             << " graph_cases=" << graphCases
             << " determinism_cases=" << determinismCases
-            << " stress_functions=" << stressFunctions << "\n";
+            << " stress_functions=" << stressFunctions
+            << " provenance_cases=" << provenanceCases
+            << " cross_program_cases=" << crossProgramCases
+            << " same_source_reanalysis_cases=" << sameSourceReanalysisCases
+            << " copy_move_lineage_cases=" << copyMoveLineageCases << "\n";
   return 0;
 }

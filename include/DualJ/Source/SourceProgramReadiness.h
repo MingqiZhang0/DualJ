@@ -29,6 +29,58 @@ namespace dualj::source {
 // never treats a contract as an executable implementation.
 
 // ---------------------------------------------------------------------------
+// Program-analysis-instance provenance (Step 238-B)
+// ---------------------------------------------------------------------------
+
+// Opaque, process-local, non-semantic provenance token. It answers exactly
+// one question: do these program-layer artifacts come from the same
+// SourceProgramSemanticAnalysis lineage. It is NOT a CallableSymbolId, a
+// compilation-unit id, a source hash, a program fingerprint, a
+// serialization id, or a user-visible id, and it carries no ordering and no
+// persistent meaning. It never participates in source validity,
+// diagnostics, entry selection, call graphs, contracts, or any semantic
+// equality: two independent analyses of the same source are semantically
+// identical but provenance-distinct, and a copy/move of one analysis
+// preserves its lineage. It is an in-process artifact-pairing guard, not a
+// security token.
+class ProgramAnalysisInstanceId {
+public:
+  // The unissued/default token. An unissued token never establishes a
+  // provenance match, not even against another unissued token.
+  constexpr ProgramAnalysisInstanceId() = default;
+
+  [[nodiscard]] constexpr bool issued() const { return value_ != 0; }
+
+  friend constexpr bool operator==(ProgramAnalysisInstanceId,
+                                   ProgramAnalysisInstanceId) = default;
+
+private:
+  friend ProgramAnalysisInstanceId issueProgramAnalysisInstanceId();
+
+  constexpr explicit ProgramAnalysisInstanceId(std::uint64_t value)
+      : value_(value) {}
+
+  std::uint64_t value_ = 0;
+};
+
+// Issues a fresh provenance token. Called exactly once per fresh
+// SourceProgramSemanticAnalysis by the canonical analysis factory; never
+// called by readiness, entry selection, or any future preparation (those
+// copy the analysis token). Thread-safe issuance; never silently reuses a
+// live token.
+[[nodiscard]] ProgramAnalysisInstanceId issueProgramAnalysisInstanceId();
+
+// The canonical provenance comparison seam. Fails closed: an unissued token
+// never matches anything, including another unissued token. This compares
+// provenance only; it re-checks no readiness semantics, and a match is a
+// necessary pairing condition, never an authorization.
+[[nodiscard]] constexpr bool
+isProgramAnalysisProvenanceMatch(ProgramAnalysisInstanceId lhs,
+                                 ProgramAnalysisInstanceId rhs) {
+  return lhs.issued() && lhs == rhs;
+}
+
+// ---------------------------------------------------------------------------
 // Compilation-unit check status (Step 238-A section 8)
 // ---------------------------------------------------------------------------
 
@@ -90,6 +142,12 @@ struct SourceProgramCallEdge {
 struct SourceProgramSemanticAnalysis {
   SourceProgramContractAnalysis analysis;
   CompilationUnitCheckStatus unitStatus = CompilationUnitCheckStatus::Valid;
+  // Provenance of THIS analysis lineage, issued once by the canonical
+  // factory below. Copies/moves of this object preserve it; re-analyzing
+  // the same source issues a fresh one. Unissued when the object was
+  // aggregate-constructed outside the factory; such artifacts never
+  // establish a provenance match.
+  ProgramAnalysisInstanceId instanceId;
   // Deterministic order: callable declaration preorder, then applied-call
   // recording order within each function.
   std::vector<SourceProgramCallEdge> callEdges;
@@ -345,6 +403,9 @@ struct SourceProgramReadinessDiagnostic {
 // It certifies eligibility for handoff to an execution engine; it does not
 // run anything and it copies no source semantics into itself.
 struct SourceExecutionReadinessCertificate {
+  // Verbatim copy of the issuing analysis's provenance. Never regenerated
+  // at issuance; a future prepared program must bind the same token.
+  ProgramAnalysisInstanceId instanceId;
   CallableSymbolId entry;
   std::vector<CallableSymbolId> reachableInternal;
   std::vector<ExternalCallableId> reachableExternal;

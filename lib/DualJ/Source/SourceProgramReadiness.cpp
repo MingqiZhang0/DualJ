@@ -1,8 +1,27 @@
 #include "DualJ/Source/SourceProgramReadiness.h"
 
+#include <atomic>
+#include <cstdlib>
 #include <set>
 
 namespace dualj::source {
+
+// ---------------------------------------------------------------------------
+// Program-analysis-instance provenance issuance
+// ---------------------------------------------------------------------------
+
+ProgramAnalysisInstanceId issueProgramAnalysisInstanceId() {
+  // Process-local monotone issuance. Thread-safe by std::atomic; each fetch
+  // yields a token never issued before in this process, so no two analyses
+  // — including byte-identical reanalyses — share provenance. The 64-bit
+  // space cannot wrap in any reachable uptime; if it ever did, issuance
+  // fails closed by aborting rather than silently reissuing a live token.
+  static std::atomic<std::uint64_t> next{1};
+  const std::uint64_t value = next.fetch_add(1, std::memory_order_relaxed);
+  if (value == 0)
+    std::abort();
+  return ProgramAnalysisInstanceId{value};
+}
 
 // ---------------------------------------------------------------------------
 // Diagnostic classification
@@ -214,6 +233,7 @@ SourceProgramSemanticAnalysis analyzeDualJSourceProgramSemantics(
                               semantics::CanonicalCallableContract>>
         declaredContracts) {
   SourceProgramSemanticAnalysis program;
+  program.instanceId = issueProgramAnalysisInstanceId();
   program.analysis =
       analyzeDualJSourceProgram(source, authorities, declaredContracts);
   program.unitStatus = deriveCompilationUnitCheckStatus(program.analysis);
@@ -560,7 +580,7 @@ SourceProgramExecutionReadiness analyzeProgramExecutionReadiness(
     return readiness;
 
   readiness.certificate = SourceExecutionReadinessCertificate{
-      entry, closure.reachability.reachableInternal,
+      program.instanceId, entry, closure.reachability.reachableInternal,
       closure.reachability.reachableExternal};
   return readiness;
 }
