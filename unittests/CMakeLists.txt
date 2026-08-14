@@ -444,3 +444,23 @@ add_custom_target(check-dualj-phase4-aggregate-ownership
   DEPENDS DualJPhase4AggregateOwnershipTests
   USES_TERMINAL
 )
+
+add_executable(DualJPhase4AggregateEvidenceTests EXCLUDE_FROM_ALL
+  DualJ/Source/Phase4AggregateEvidenceTest.cpp
+)
+
+target_link_libraries(DualJPhase4AggregateEvidenceTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJPhase4AggregateEvidenceTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-phase4a-aggregate-evidence
+  COMMAND $<TARGET_FILE:DualJPhase4AggregateEvidenceTests>
+  DEPENDS DualJPhase4AggregateEvidenceTests
+  USES_TERMINAL
+)

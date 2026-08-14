@@ -133,6 +133,14 @@ struct Fixture {
   [[nodiscard]] std::vector<AggregateFieldSchema> schemaNM() const {
     return {{FieldId{declNM, FieldOrdinal{0}}, typeM, semM}};
   }
+
+  // The authoritative TypeSemantics resolver for L0 kernels: the
+  // universe's own unified query, never a detached value.
+  [[nodiscard]] auto semanticsOf() const {
+    return [this](SemanticType type) {
+      return universe.typeSemantics(type);
+    };
+  }
 };
 
 struct Mint {
@@ -147,18 +155,20 @@ bool emptyNominal() {
   bool ok = expect(f.semE == TypeSemantics{AssignmentMode::Copy, false});
 
   const std::array<AggregateFieldSchema, 0> schema{};
-  const auto first = formAggregateValue(schema, f.typeE,
+  const auto first = detail::formAggregateValue(schema, f.typeE,
                                         ValueInstanceId{1}, {});
-  ok &= expect(first.has_value());
+  if (!expect(first.has_value()))
+    return false;
   ok &= expect(first->record.value == ValueInstanceId{1});
   ok &= expect(first->record.type == f.typeE);
   ok &= expect(first->record.children.empty());
   ok &= expect(first->record.type.asNominal().has_value());
   ok &= expect(first->childObligations.empty());
 
-  const auto second = formAggregateValue(schema, f.typeE,
+  const auto second = detail::formAggregateValue(schema, f.typeE,
                                          ValueInstanceId{2}, {});
-  ok &= expect(second.has_value());
+  if (!expect(second.has_value()))
+    return false;
   ok &= expect(second->record.value != first->record.value);
   return ok;
 }
@@ -168,9 +178,11 @@ bool simpleCopyStructFormation() {
   Fixture f;
   const auto schema = f.schemaS();
   const std::array children{ValueInstanceId{11}, ValueInstanceId{12}};
-  const auto formed = formAggregateValue(schema, f.typeS,
+  const auto formed = detail::formAggregateValue(schema, f.typeS,
                                          ValueInstanceId{10}, children);
-  bool ok = expect(formed.has_value());
+  if (!expect(formed.has_value()))
+    return false;
+  bool ok = true;
   ok &= expect(formed->record.children.size() == 2);
   ok &= expect(formed->record.children[0].field ==
                FieldId{f.declS, FieldOrdinal{0}});
@@ -189,16 +201,27 @@ bool wholeCopyFreshIdentities() {
   Fixture f;
   const auto schema = f.schemaS();
   const std::array children{ValueInstanceId{11}, ValueInstanceId{12}};
-  const auto formed = formAggregateValue(schema, f.typeS,
+  const auto formed = detail::formAggregateValue(schema, f.typeS,
                                          ValueInstanceId{10}, children);
-  bool ok = expect(formed.has_value());
+  if (!expect(formed.has_value()))
+    return false;
+  bool ok = true;
 
   const std::array registry{formed->record};
+  const std::array values{
+      ValueRecord{ValueInstanceId{10}, f.typeS, std::nullopt},
+      ValueRecord{ValueInstanceId{11},
+                  SemanticType::builtin(BuiltinTypeKind::Float64),
+                  std::nullopt},
+      ValueRecord{ValueInstanceId{12},
+                  SemanticType::builtin(BuiltinTypeKind::Int64),
+                  std::nullopt}};
   Mint mint{21};
-  const auto copy = copyAggregateValue(registry, f.semS,
-                                       ValueInstanceId{10},
-                                       ValueInstanceId{20}, mint);
-  ok &= expect(copy.has_value());
+  const auto copy = detail::copyAggregateValue(
+      values, registry, f.semanticsOf(), ValueInstanceId{10},
+      ValueInstanceId{20}, mint);
+  if (!expect(copy.has_value()))
+    return false;
   ok &= expect(copy->records.size() == 1);
   const auto& copyRecord = copy->records.front();
   ok &= expect(copyRecord.value == ValueInstanceId{20});
@@ -211,6 +234,16 @@ bool wholeCopyFreshIdentities() {
   ok &= expect(copyRecord.children[0].field ==
                formed->record.children[0].field);
   ok &= expect(copy->childObligations.empty());
+
+  // D13 (L0): one ValueRecord delta per fresh identity, with the
+  // authoritative copied types and no storage.
+  ok &= expect(copy->createdValues.size() == 3);
+  ok &= expect(copy->createdValues[0] ==
+               ValueRecord{ValueInstanceId{20}, f.typeS, std::nullopt});
+  ok &= expect(copy->createdValues[1].type ==
+               SemanticType::builtin(BuiltinTypeKind::Float64));
+  ok &= expect(copy->createdValues[2].type ==
+               SemanticType::builtin(BuiltinTypeKind::Int64));
 
   // P4-04: the source graph is untouched and still resolves.
   ok &= expect(findAggregateChild(registry, ValueInstanceId{10},
@@ -229,16 +262,22 @@ bool moveFieldAggregateRejectsCopy() {
 
   const auto schema = f.schemaM();
   const std::array children{ValueInstanceId{31}};
-  const auto formed = formAggregateValue(schema, f.typeM,
+  const auto formed = detail::formAggregateValue(schema, f.typeM,
                                          ValueInstanceId{30}, children);
-  ok &= expect(formed.has_value());
+  if (!expect(formed.has_value()))
+    return false;
   ok &= expect(formed->childObligations.size() == 1);
 
   const std::array registry{formed->record};
+  const std::array values{
+      ValueRecord{ValueInstanceId{30}, f.typeM, std::nullopt},
+      ValueRecord{ValueInstanceId{31},
+                  SemanticType::builtin(BuiltinTypeKind::VectorFloat64),
+                  std::nullopt}};
   Mint mint{40};
-  ok &= expect(!copyAggregateValue(registry, f.semM,
-                                   ValueInstanceId{30},
-                                   ValueInstanceId{40}, mint)
+  ok &= expect(!detail::copyAggregateValue(
+                    values, registry, f.semanticsOf(),
+                    ValueInstanceId{30}, ValueInstanceId{40}, mint)
                     .has_value());
   return ok;
 }
@@ -250,12 +289,17 @@ bool wholeMovePreservesGraph() {
   Fixture f;
   const auto schema = f.schemaM();
   const std::array children{ValueInstanceId{31}};
-  const auto formed = formAggregateValue(schema, f.typeM,
+  const auto formed = detail::formAggregateValue(schema, f.typeM,
                                          ValueInstanceId{30}, children);
-  bool ok = expect(formed.has_value());
+  if (!expect(formed.has_value()))
+    return false;
+  bool ok = true;
 
   const std::array values{
-      ValueRecord{ValueInstanceId{30}, f.typeM, std::nullopt}};
+      ValueRecord{ValueInstanceId{30}, f.typeM, std::nullopt},
+      ValueRecord{ValueInstanceId{31},
+                  SemanticType::builtin(BuiltinTypeKind::VectorFloat64),
+                  std::nullopt}};
   const std::array cleanup{
       CleanupObligation{ValueInstanceId{30}, CleanupScopeId{1},
                         BindingId{1}, true}};
@@ -267,15 +311,17 @@ bool wholeMovePreservesGraph() {
                                 InitState::Uninitialized,
                                 IdentityState::none()};
 
-  const auto moved = moveAggregateValue(values, cleanup, registry,
-                                        source, destination, f.semM);
-  ok &= expect(moved.has_value());
+  const auto moved = detail::moveAggregateValue(values, cleanup, registry,
+                                        source, destination, f.semanticsOf());
+  if (!expect(moved.has_value()))
+    return false;
   // SAME parent value.
   ok &= expect(moved->movedValue == ValueInstanceId{30});
   ok &= expect(moved->destination.identity.exactValue() ==
                ValueInstanceId{30});
   // New external carrier, same value, same scope, still active.
-  ok &= expect(moved->transferredExternalCleanup.has_value());
+  if (!expect(moved->transferredExternalCleanup.has_value()))
+    return false;
   ok &= expect(moved->transferredExternalCleanup->value ==
                ValueInstanceId{30});
   ok &= expect(std::get<BindingId>(
@@ -306,9 +352,11 @@ bool noChildMoveOut() {
   Fixture f;
   const auto schema = f.schemaM();
   const std::array children{ValueInstanceId{31}};
-  const auto formed = formAggregateValue(schema, f.typeM,
+  const auto formed = detail::formAggregateValue(schema, f.typeM,
                                          ValueInstanceId{30}, children);
-  bool ok = expect(formed.has_value());
+  if (!expect(formed.has_value()))
+    return false;
+  bool ok = true;
 
   // The child value has a ValueRecord but no aggregate record: it is
   // not an independently movable aggregate unit.
@@ -330,9 +378,9 @@ bool noChildMoveOut() {
       SemanticType::builtin(BuiltinTypeKind::VectorFloat64),
       InitState::Uninitialized, IdentityState::none()};
 
-  ok &= expect(!moveAggregateValue(
+  ok &= expect(!detail::moveAggregateValue(
                     values, cleanup, registry, source, destination,
-                    builtinTypeSemantics(BuiltinTypeKind::VectorFloat64))
+                    f.semanticsOf())
                     .has_value());
   return ok;
 }
@@ -346,17 +394,20 @@ bool nestedAggregateGraph() {
 
   const std::array innerChildren{ValueInstanceId{43},
                                  ValueInstanceId{44}};
-  const auto inner = formAggregateValue(schemaS, f.typeS,
+  const auto inner = detail::formAggregateValue(schemaS, f.typeS,
                                         ValueInstanceId{41},
                                         innerChildren);
-  bool ok = expect(inner.has_value());
+  if (!expect(inner.has_value()))
+    return false;
 
   const std::array outerChildren{ValueInstanceId{41},
                                  ValueInstanceId{42}};
-  const auto outer = formAggregateValue(schemaN, f.typeN,
+  const auto outer = detail::formAggregateValue(schemaN, f.typeN,
                                         ValueInstanceId{40},
                                         outerChildren);
-  ok &= expect(outer.has_value());
+  if (!expect(outer.has_value()))
+    return false;
+  bool ok = true;
 
   const std::array registry{outer->record, inner->record};
   ok &= expect(isAggregateRegistryWellFormed(registry));
@@ -375,22 +426,37 @@ bool nestedAggregateCopy() {
   Fixture f;
   const std::array innerChildren{ValueInstanceId{43},
                                  ValueInstanceId{44}};
-  const auto inner = formAggregateValue(f.schemaS(), f.typeS,
+  const auto inner = detail::formAggregateValue(f.schemaS(), f.typeS,
                                         ValueInstanceId{41},
                                         innerChildren);
   const std::array outerChildren{ValueInstanceId{41},
                                  ValueInstanceId{42}};
-  const auto outer = formAggregateValue(f.schemaN(), f.typeN,
+  const auto outer = detail::formAggregateValue(f.schemaN(), f.typeN,
                                         ValueInstanceId{40},
                                         outerChildren);
-  bool ok = expect(inner.has_value() && outer.has_value());
+  if (!expect(inner.has_value() && outer.has_value()))
+    return false;
 
   const std::array registry{outer->record, inner->record};
+  const std::array values{
+      ValueRecord{ValueInstanceId{40}, f.typeN, std::nullopt},
+      ValueRecord{ValueInstanceId{41}, f.typeS, std::nullopt},
+      ValueRecord{ValueInstanceId{42},
+                  SemanticType::builtin(BuiltinTypeKind::Float64),
+                  std::nullopt},
+      ValueRecord{ValueInstanceId{43},
+                  SemanticType::builtin(BuiltinTypeKind::Float64),
+                  std::nullopt},
+      ValueRecord{ValueInstanceId{44},
+                  SemanticType::builtin(BuiltinTypeKind::Int64),
+                  std::nullopt}};
   Mint mint{51};
-  const auto copy = copyAggregateValue(registry, f.semN,
-                                       ValueInstanceId{40},
-                                       ValueInstanceId{50}, mint);
-  ok &= expect(copy.has_value());
+  const auto copy = detail::copyAggregateValue(
+      values, registry, f.semanticsOf(), ValueInstanceId{40},
+      ValueInstanceId{50}, mint);
+  if (!expect(copy.has_value()))
+    return false;
+  bool ok = true;
   ok &= expect(copy->records.size() == 2);
   // Fresh parent first.
   ok &= expect(copy->records[0].value == ValueInstanceId{50});
@@ -415,17 +481,23 @@ bool nestedAggregateCopy() {
 bool nestedAggregateMove() {
   Fixture f;
   const std::array innerChildren{ValueInstanceId{62}};
-  const auto inner = formAggregateValue(f.schemaM(), f.typeM,
+  const auto inner = detail::formAggregateValue(f.schemaM(), f.typeM,
                                         ValueInstanceId{61},
                                         innerChildren);
   const std::array outerChildren{ValueInstanceId{61}};
-  const auto outer = formAggregateValue(f.schemaNM(), f.typeNM,
+  const auto outer = detail::formAggregateValue(f.schemaNM(), f.typeNM,
                                         ValueInstanceId{60},
                                         outerChildren);
-  bool ok = expect(inner.has_value() && outer.has_value());
+  if (!expect(inner.has_value() && outer.has_value()))
+    return false;
+  bool ok = true;
 
   const std::array values{
-      ValueRecord{ValueInstanceId{60}, f.typeNM, std::nullopt}};
+      ValueRecord{ValueInstanceId{60}, f.typeNM, std::nullopt},
+      ValueRecord{ValueInstanceId{61}, f.typeM, std::nullopt},
+      ValueRecord{ValueInstanceId{62},
+                  SemanticType::builtin(BuiltinTypeKind::VectorFloat64),
+                  std::nullopt}};
   const std::array cleanup{
       CleanupObligation{ValueInstanceId{60}, CleanupScopeId{2},
                         BindingId{1}, true}};
@@ -438,9 +510,10 @@ bool nestedAggregateMove() {
                                 InitState::Uninitialized,
                                 IdentityState::none()};
 
-  const auto moved = moveAggregateValue(values, cleanup, registry,
-                                        source, destination, f.semNM);
-  ok &= expect(moved.has_value());
+  const auto moved = detail::moveAggregateValue(values, cleanup, registry,
+                                        source, destination, f.semanticsOf());
+  if (!expect(moved.has_value()))
+    return false;
   ok &= expect(moved->movedValue == ValueInstanceId{60});
   // Recursive identity preservation: child and grandchild unchanged.
   ok &= expect(findAggregateChild(registry, ValueInstanceId{60},
@@ -457,9 +530,11 @@ bool nestedAggregateMove() {
 bool cleanupDischargedExactlyOnce() {
   Fixture f;
   const std::array children{ValueInstanceId{31}};
-  const auto formed = formAggregateValue(f.schemaM(), f.typeM,
+  const auto formed = detail::formAggregateValue(f.schemaM(), f.typeM,
                                          ValueInstanceId{30}, children);
-  bool ok = expect(formed.has_value());
+  if (!expect(formed.has_value()))
+    return false;
+  bool ok = true;
   ok &= expect(formed->childObligations.size() == 1);
   ok &= expect(formed->childObligations[0].active);
   ok &= expect(formed->childObligations[0].parent ==
@@ -469,12 +544,19 @@ bool cleanupDischargedExactlyOnce() {
       CleanupObligation{ValueInstanceId{30}, CleanupScopeId{1},
                         BindingId{1}, true}};
   const std::array registry{formed->record};
+  const std::array values{
+      ValueRecord{ValueInstanceId{30}, f.typeM, std::nullopt},
+      ValueRecord{ValueInstanceId{31},
+                  SemanticType::builtin(BuiltinTypeKind::VectorFloat64),
+                  std::nullopt}};
 
-  const auto retired = retireAggregateCleanup(
-      cleanup, formed->childObligations, registry, ValueInstanceId{30},
-      BindingId{1}, f.semM);
-  ok &= expect(retired.has_value());
-  ok &= expect(retired->retiredExternalCleanup.has_value());
+  const auto retired = detail::retireAggregateCleanup(
+      values, cleanup, formed->childObligations, registry,
+      ValueInstanceId{30}, BindingId{1}, f.semanticsOf());
+  if (!expect(retired.has_value()))
+    return false;
+  if (!expect(retired->retiredExternalCleanup.has_value()))
+    return false;
   ok &= expect(!retired->retiredExternalCleanup->active);
   ok &= expect(retired->retiredChildObligations.size() == 1);
   ok &= expect(!retired->retiredChildObligations[0].active);
@@ -484,9 +566,10 @@ bool cleanupDischargedExactlyOnce() {
   // Double cleanup witness: discharging the already-retired state
   // fails closed (external inactive; child inactive).
   const std::array retiredCleanup{*retired->retiredExternalCleanup};
-  ok &= expect(!retireAggregateCleanup(
-                    retiredCleanup, retired->retiredChildObligations,
-                    registry, ValueInstanceId{30}, BindingId{1}, f.semM)
+  ok &= expect(!detail::retireAggregateCleanup(
+                    values, retiredCleanup,
+                    retired->retiredChildObligations, registry,
+                    ValueInstanceId{30}, BindingId{1}, f.semanticsOf())
                     .has_value());
   return ok;
 }
@@ -496,19 +579,30 @@ bool cleanupDischargedExactlyOnce() {
 bool noCleanupAggregate() {
   Fixture f;
   const std::array children{ValueInstanceId{11}, ValueInstanceId{12}};
-  const auto formed = formAggregateValue(f.schemaS(), f.typeS,
+  const auto formed = detail::formAggregateValue(f.schemaS(), f.typeS,
                                          ValueInstanceId{10}, children);
-  bool ok = expect(formed.has_value());
+  if (!expect(formed.has_value()))
+    return false;
+  bool ok = true;
   ok &= expect(formed->childObligations.empty());
 
   const std::array<CleanupObligation, 0> cleanup{};
   const std::array<AggregateChildCleanupObligation, 0> noChildren{};
   const std::array registry{formed->record};
+  const std::array values{
+      ValueRecord{ValueInstanceId{10}, f.typeS, std::nullopt},
+      ValueRecord{ValueInstanceId{11},
+                  SemanticType::builtin(BuiltinTypeKind::Float64),
+                  std::nullopt},
+      ValueRecord{ValueInstanceId{12},
+                  SemanticType::builtin(BuiltinTypeKind::Int64),
+                  std::nullopt}};
 
-  const auto retired = retireAggregateCleanup(
-      cleanup, noChildren, registry, ValueInstanceId{10}, BindingId{1},
-      f.semS);
-  ok &= expect(retired.has_value());
+  const auto retired = detail::retireAggregateCleanup(
+      values, cleanup, noChildren, registry, ValueInstanceId{10},
+      BindingId{1}, f.semanticsOf());
+  if (!expect(retired.has_value()))
+    return false;
   ok &= expect(!retired->retiredExternalCleanup.has_value());
   ok &= expect(retired->retiredChildObligations.empty());
 
@@ -516,9 +610,9 @@ bool noCleanupAggregate() {
   const std::array fakeCleanup{
       CleanupObligation{ValueInstanceId{10}, CleanupScopeId{1},
                         BindingId{1}, true}};
-  ok &= expect(!retireAggregateCleanup(fakeCleanup, noChildren, registry,
-                                       ValueInstanceId{10}, BindingId{1},
-                                       f.semS)
+  ok &= expect(!detail::retireAggregateCleanup(
+                    values, fakeCleanup, noChildren, registry,
+                    ValueInstanceId{10}, BindingId{1}, f.semanticsOf())
                     .has_value());
   return ok;
 }
@@ -527,9 +621,11 @@ bool noCleanupAggregate() {
 bool foreignFieldIdsReject() {
   Fixture f;
   const std::array children{ValueInstanceId{11}, ValueInstanceId{12}};
-  const auto formed = formAggregateValue(f.schemaS(), f.typeS,
+  const auto formed = detail::formAggregateValue(f.schemaS(), f.typeS,
                                          ValueInstanceId{10}, children);
-  bool ok = expect(formed.has_value());
+  if (!expect(formed.has_value()))
+    return false;
+  bool ok = true;
   const std::array registry{formed->record};
 
   // Bogus ordinal.
@@ -553,7 +649,7 @@ bool foreignFieldIdsReject() {
       AggregateFieldSchema{FieldId{f.declM, FieldOrdinal{0}},
                            SemanticType::builtin(BuiltinTypeKind::Int64),
                            builtinTypeSemantics(BuiltinTypeKind::Int64)}};
-  ok &= expect(!formAggregateValue(mixedSchema, f.typeS,
+  ok &= expect(!detail::formAggregateValue(mixedSchema, f.typeS,
                                    ValueInstanceId{70}, children)
                     .has_value());
 
@@ -564,7 +660,7 @@ bool foreignFieldIdsReject() {
                            builtinTypeSemantics(
                                BuiltinTypeKind::VectorFloat64)}};
   const std::array oneChild{ValueInstanceId{71}};
-  ok &= expect(!formAggregateValue(sparseSchema, f.typeM,
+  ok &= expect(!detail::formAggregateValue(sparseSchema, f.typeM,
                                    ValueInstanceId{70}, oneChild)
                     .has_value());
   return ok;
@@ -576,41 +672,47 @@ bool registryAdversarial() {
   Fixture f;
   const auto schemaS = f.schemaS();
   const std::array childrenA{ValueInstanceId{11}, ValueInstanceId{12}};
-  const auto a = formAggregateValue(schemaS, f.typeS,
+  const auto a = detail::formAggregateValue(schemaS, f.typeS,
                                     ValueInstanceId{10}, childrenA);
-  bool ok = expect(a.has_value());
+  if (!expect(a.has_value()))
+    return false;
+  bool ok = true;
 
   // A second record claiming the same child value: two owners.
   const auto schemaN = f.schemaN();
   const std::array childrenB{ValueInstanceId{11}, ValueInstanceId{13}};
-  const auto b = formAggregateValue(schemaN, f.typeN,
+  const auto b = detail::formAggregateValue(schemaN, f.typeN,
                                     ValueInstanceId{14}, childrenB);
-  ok &= expect(b.has_value());
+  if (!expect(b.has_value()))
+    return false;
   const std::array twoOwners{a->record, b->record};
   ok &= expect(!isAggregateRegistryWellFormed(twoOwners));
 
   // A cycle: R1 parent v20 child v21; R2 parent v21 child v20.
   const std::array childrenC{ValueInstanceId{21}};
-  const auto c = formAggregateValue(f.schemaM(), f.typeM,
+  const auto c = detail::formAggregateValue(f.schemaM(), f.typeM,
                                     ValueInstanceId{20}, childrenC);
   const std::array childrenD{ValueInstanceId{20}};
-  const auto d = formAggregateValue(f.schemaM(), f.typeM,
+  const auto d = detail::formAggregateValue(f.schemaM(), f.typeM,
                                     ValueInstanceId{21}, childrenD);
-  ok &= expect(c.has_value() && d.has_value());
+  if (!expect(c.has_value() && d.has_value()))
+    return false;
   const std::array cyclic{c->record, d->record};
   ok &= expect(!isAggregateRegistryWellFormed(cyclic));
 
   // Well-formed nested registry passes (two records, single owners).
   const std::array innerChildren{ValueInstanceId{43},
                                  ValueInstanceId{44}};
-  const auto inner = formAggregateValue(schemaS, f.typeS,
+  const auto inner = detail::formAggregateValue(schemaS, f.typeS,
                                         ValueInstanceId{41},
                                         innerChildren);
   const std::array outerChildren{ValueInstanceId{41},
                                  ValueInstanceId{42}};
-  const auto outer = formAggregateValue(schemaN, f.typeN,
+  const auto outer = detail::formAggregateValue(schemaN, f.typeN,
                                         ValueInstanceId{40},
                                         outerChildren);
+  if (!expect(inner.has_value() && outer.has_value()))
+    return false;
   const std::array nested{outer->record, inner->record};
   ok &= expect(isAggregateRegistryWellFormed(nested));
   return ok;
@@ -622,9 +724,11 @@ bool registryAdversarial() {
 bool representationFirewall() {
   Fixture f;
   const std::array children{ValueInstanceId{11}, ValueInstanceId{12}};
-  const auto formed = formAggregateValue(f.schemaS(), f.typeS,
+  const auto formed = detail::formAggregateValue(f.schemaS(), f.typeS,
                                          ValueInstanceId{10}, children);
-  bool ok = expect(formed.has_value());
+  if (!expect(formed.has_value()))
+    return false;
+  bool ok = true;
   const std::array registry{formed->record};
 
   // The graph kernels never see a ValueRecord at all; the Move kernel
@@ -650,9 +754,11 @@ bool representationFirewall() {
 bool replacementCompatibilityShape() {
   Fixture f;
   const std::array children{ValueInstanceId{11}, ValueInstanceId{12}};
-  const auto formed = formAggregateValue(f.schemaS(), f.typeS,
+  const auto formed = detail::formAggregateValue(f.schemaS(), f.typeS,
                                          ValueInstanceId{10}, children);
-  bool ok = expect(formed.has_value());
+  if (!expect(formed.has_value()))
+    return false;
+  bool ok = true;
   // Children are addressable by FieldId and replaceable as whole
   // entries: same FieldId, new child value is representable.
   AggregateValueRecord future = formed->record;
@@ -664,6 +770,396 @@ bool replacementCompatibilityShape() {
   const std::array futureRegistry{future};
   okShape &= expect(isAggregateRegistryWellFormed(futureRegistry));
   ok &= okShape;
+  return ok;
+}
+
+// P4-C rules at L0: semantic type coherence is a separately named
+// validator; identity/topology well-formedness alone must NOT imply
+// coherence.
+bool typeCoherenceRules() {
+  Fixture f;
+  const std::array innerChildren{ValueInstanceId{43},
+                                 ValueInstanceId{44}};
+  const auto inner = detail::formAggregateValue(f.schemaS(), f.typeS,
+                                                ValueInstanceId{41},
+                                                innerChildren);
+  const std::array outerChildren{ValueInstanceId{41},
+                                 ValueInstanceId{42}};
+  const auto outer = detail::formAggregateValue(f.schemaN(), f.typeN,
+                                                ValueInstanceId{40},
+                                                outerChildren);
+  if (!expect(inner.has_value() && outer.has_value()))
+    return false;
+  bool ok = true;
+
+  // Baseline: coherent nested registry passes BOTH validators.
+  const std::array coherent{outer->record, inner->record};
+  ok &= expect(isAggregateRegistryWellFormed(coherent));
+  ok &= expect(isAggregateRegistryTypeCoherent(coherent));
+
+  // C01: the outer carrier declares the child as S, but the nested
+  // record for the same value claims type M. Topology is fine;
+  // coherence fails.
+  const std::array wrongInnerChildren{ValueInstanceId{45}};
+  const auto wrongInner = detail::formAggregateValue(
+      f.schemaM(), f.typeM, ValueInstanceId{41}, wrongInnerChildren);
+  if (!expect(wrongInner.has_value()))
+    return false;
+  const std::array mismatch{outer->record, wrongInner->record};
+  ok &= expect(isAggregateRegistryWellFormed(mismatch));
+  ok &= expect(!isAggregateRegistryTypeCoherent(mismatch));
+
+  // C02: a nominal-typed child with NO record in the registry.
+  const std::array missing{outer->record};
+  ok &= expect(isAggregateRegistryWellFormed(missing));
+  ok &= expect(!isAggregateRegistryTypeCoherent(missing));
+
+  // C03: a builtin-typed child value that elsewhere appears as an
+  // aggregate record parent.
+  const std::array masqueradeChildren{ValueInstanceId{46},
+                                      ValueInstanceId{47}};
+  const auto masquerade = detail::formAggregateValue(
+      f.schemaS(), f.typeS, ValueInstanceId{42}, masqueradeChildren);
+  if (!expect(masquerade.has_value()))
+    return false;
+  const std::array masquerading{outer->record, inner->record,
+                                masquerade->record};
+  ok &= expect(isAggregateRegistryWellFormed(masquerading));
+  ok &= expect(!isAggregateRegistryTypeCoherent(masquerading));
+
+  // C04: an aggregate record whose root type is not nominal.
+  const std::array nonNominal{
+      AggregateValueRecord{ValueInstanceId{50},
+                           SemanticType::builtin(BuiltinTypeKind::Float64),
+                           {}}};
+  ok &= expect(isAggregateRegistryWellFormed(nonNominal));
+  ok &= expect(!isAggregateRegistryTypeCoherent(nonNominal));
+  return ok;
+}
+
+// C05/C06/C07: a semantic-incoherent graph passes NEITHER Copy, NOR
+// Move, NOR cleanup retirement -- no operation path accidentally
+// accepts it.
+bool incoherentGraphFailsAllKernels() {
+  Fixture f;
+  const std::array outerChildren{ValueInstanceId{41},
+                                 ValueInstanceId{42}};
+  const auto outer = detail::formAggregateValue(f.schemaN(), f.typeN,
+                                                ValueInstanceId{40},
+                                                outerChildren);
+  if (!expect(outer.has_value()))
+    return false;
+  bool ok = true;
+
+  // The nominal child V41 (type S) has no record: incoherent.
+  const std::array registry{outer->record};
+  ok &= expect(isAggregateRegistryWellFormed(registry));
+  ok &= expect(!isAggregateRegistryTypeCoherent(registry));
+
+  const std::array values{
+      ValueRecord{ValueInstanceId{40}, f.typeN, std::nullopt},
+      ValueRecord{ValueInstanceId{41}, f.typeS, std::nullopt},
+      ValueRecord{ValueInstanceId{42},
+                  SemanticType::builtin(BuiltinTypeKind::Float64),
+                  std::nullopt}};
+
+  // C05: Copy rejects.
+  Mint mint{61};
+  ok &= expect(!detail::copyAggregateValue(values, registry,
+                                           f.semanticsOf(),
+                                           ValueInstanceId{40},
+                                           ValueInstanceId{60}, mint)
+                    .has_value());
+
+  // C06: Move rejects.
+  const std::array cleanup{
+      CleanupObligation{ValueInstanceId{40}, CleanupScopeId{1},
+                        BindingId{1}, true}};
+  const BindingFact source{BindingId{1}, f.typeN,
+                           InitState::Initialized,
+                           IdentityState::exact(ValueInstanceId{40})};
+  const BindingFact destination{BindingId{2}, f.typeN,
+                                InitState::Uninitialized,
+                                IdentityState::none()};
+  ok &= expect(!detail::moveAggregateValue(values, cleanup, registry,
+                                           source, destination,
+                                           f.semanticsOf())
+                    .has_value());
+
+  // C07: cleanup retirement rejects.
+  ok &= expect(!detail::retireAggregateCleanup(
+                    values, cleanup, outer->childObligations, registry,
+                    ValueInstanceId{40}, BindingId{1}, f.semanticsOf())
+                    .has_value());
+  return ok;
+}
+
+// ---------------------------------------------------------------------
+// P4-E adversarial cases: global fresh ValueInstance identity.
+// Freshness is judged against the full published ValueRegistry, the
+// aggregate graph, AND the this-Copy minted set. The mint callback is
+// an untrusted proposal source.
+// ---------------------------------------------------------------------
+
+// A scripted mint: proposes caller-chosen identities, including
+// hostile ones.
+struct ScriptedMint {
+  std::span<const std::uint64_t> ids;
+  std::size_t next = 0;
+  ValueInstanceId operator()() { return ValueInstanceId{ids[next++]}; }
+};
+
+// Shared S-graph state: parent V10 (S), children V11 (Float64),
+// V12 (Int64), plus the unrelated published V99 (Int64).
+struct CopyCollisionState {
+  AggregateValueRecord record;
+  std::vector<ValueRecord> values;
+};
+
+// Fail-safe factory: checks formation BEFORE touching the record.
+[[nodiscard]] std::optional<CopyCollisionState>
+makeCopyCollisionState(const Fixture& f) {
+  const auto formed = detail::formAggregateValue(
+      f.schemaS(), f.typeS, ValueInstanceId{10},
+      std::array{ValueInstanceId{11}, ValueInstanceId{12}});
+  if (!formed.has_value())
+    return std::nullopt;
+  return CopyCollisionState{
+      formed->record,
+      {ValueRecord{ValueInstanceId{10}, f.typeS, std::nullopt},
+       ValueRecord{ValueInstanceId{11},
+                   SemanticType::builtin(BuiltinTypeKind::Float64),
+                   std::nullopt},
+       ValueRecord{ValueInstanceId{12},
+                   SemanticType::builtin(BuiltinTypeKind::Int64),
+                   std::nullopt},
+       ValueRecord{ValueInstanceId{99},
+                   SemanticType::builtin(BuiltinTypeKind::Int64),
+                   std::nullopt}}};
+}
+
+// E01: freshParent collides with an unrelated published ValueRecord
+// (V99 is absent from the aggregate graph).
+bool freshParentCollisionRejected() {
+  Fixture f;
+  const auto state = makeCopyCollisionState(f);
+  if (!expect(state.has_value()))
+    return false;
+  const std::array registry{state->record};
+  bool ok = expect(isAggregateValueRegistryCoherent(state->values,
+                                                    registry));
+  Mint mint{21};
+  ok &= expect(!detail::copyAggregateValue(
+                    state->values, registry, f.semanticsOf(),
+                    ValueInstanceId{10}, ValueInstanceId{99}, mint)
+                    .has_value());
+  return ok;
+}
+
+// E02: the mint callback proposes an unrelated published ValueInstance
+// for a copied child.
+bool mintedChildCollisionRejected() {
+  Fixture f;
+  const auto state = makeCopyCollisionState(f);
+  if (!expect(state.has_value()))
+    return false;
+  const std::array registry{state->record};
+  const std::array<std::uint64_t, 2> script{99, 22};
+  ScriptedMint mint{script};
+  bool ok = expect(!detail::copyAggregateValue(
+                        state->values, registry, f.semanticsOf(),
+                        ValueInstanceId{10}, ValueInstanceId{20}, mint)
+                        .has_value());
+  return ok;
+}
+
+// E03: a nested descendant mint collides; the whole Copy rejects
+// atomically.
+bool nestedDescendantCollisionRejected() {
+  Fixture f;
+  const auto inner = detail::formAggregateValue(
+      f.schemaS(), f.typeS, ValueInstanceId{41},
+      std::array{ValueInstanceId{43}, ValueInstanceId{44}});
+  const auto outer = detail::formAggregateValue(
+      f.schemaN(), f.typeN, ValueInstanceId{40},
+      std::array{ValueInstanceId{41}, ValueInstanceId{42}});
+  if (!expect(inner.has_value() && outer.has_value()))
+    return false;
+  const std::array registry{outer->record, inner->record};
+  const std::array values{
+      ValueRecord{ValueInstanceId{40}, f.typeN, std::nullopt},
+      ValueRecord{ValueInstanceId{41}, f.typeS, std::nullopt},
+      ValueRecord{ValueInstanceId{42},
+                  SemanticType::builtin(BuiltinTypeKind::Float64),
+                  std::nullopt},
+      ValueRecord{ValueInstanceId{43},
+                  SemanticType::builtin(BuiltinTypeKind::Float64),
+                  std::nullopt},
+      ValueRecord{ValueInstanceId{44},
+                  SemanticType::builtin(BuiltinTypeKind::Int64),
+                  std::nullopt},
+      ValueRecord{ValueInstanceId{99},
+                  SemanticType::builtin(BuiltinTypeKind::Int64),
+                  std::nullopt}};
+
+  // Root child mint is fine (51); the first NESTED mint proposes the
+  // unrelated published V99.
+  const std::array<std::uint64_t, 4> script{51, 99, 53, 54};
+  ScriptedMint mint{script};
+  bool ok = expect(!detail::copyAggregateValue(
+                        values, registry, f.semanticsOf(),
+                        ValueInstanceId{40}, ValueInstanceId{50}, mint)
+                        .has_value());
+  return ok;
+}
+
+// E04: the mint callback proposes the same new ID twice.
+bool duplicateMintRejected() {
+  Fixture f;
+  const auto state = makeCopyCollisionState(f);
+  if (!expect(state.has_value()))
+    return false;
+  const std::array registry{state->record};
+  const std::array<std::uint64_t, 2> script{21, 21};
+  ScriptedMint mint{script};
+  bool ok = expect(!detail::copyAggregateValue(
+                        state->values, registry, f.semanticsOf(),
+                        ValueInstanceId{10}, ValueInstanceId{20}, mint)
+                        .has_value());
+  return ok;
+}
+
+// E05: the mint callback proposes the fresh parent itself.
+bool mintEqualsFreshParentRejected() {
+  Fixture f;
+  const auto state = makeCopyCollisionState(f);
+  if (!expect(state.has_value()))
+    return false;
+  const std::array registry{state->record};
+  const std::array<std::uint64_t, 2> script{20, 22};
+  ScriptedMint mint{script};
+  bool ok = expect(!detail::copyAggregateValue(
+                        state->values, registry, f.semanticsOf(),
+                        ValueInstanceId{10}, ValueInstanceId{20}, mint)
+                        .has_value());
+  return ok;
+}
+
+// E06: freshParent equals the source parent.
+bool freshParentEqualsSourceRejected() {
+  Fixture f;
+  const auto state = makeCopyCollisionState(f);
+  if (!expect(state.has_value()))
+    return false;
+  const std::array registry{state->record};
+  Mint mint{21};
+  bool ok = expect(!detail::copyAggregateValue(
+                        state->values, registry, f.semanticsOf(),
+                        ValueInstanceId{10}, ValueInstanceId{10}, mint)
+                        .has_value());
+  return ok;
+}
+
+// E07: the mint callback proposes an existing aggregate child.
+bool mintEqualsExistingChildRejected() {
+  Fixture f;
+  const auto state = makeCopyCollisionState(f);
+  if (!expect(state.has_value()))
+    return false;
+  const std::array registry{state->record};
+  const std::array<std::uint64_t, 2> script{11, 22};
+  ScriptedMint mint{script};
+  bool ok = expect(!detail::copyAggregateValue(
+                        state->values, registry, f.semanticsOf(),
+                        ValueInstanceId{10}, ValueInstanceId{20}, mint)
+                        .has_value());
+  return ok;
+}
+
+// E08 + E09 + E10: globally fresh IDs succeed even with an unrelated
+// published V99 present; the composed state stays well formed and
+// coherent.
+bool globallyFreshCopySucceeds() {
+  Fixture f;
+  const auto state = makeCopyCollisionState(f);
+  if (!expect(state.has_value()))
+    return false;
+  const std::array registry{state->record};
+  Mint mint{21};
+  const auto copy = detail::copyAggregateValue(
+      state->values, registry, f.semanticsOf(), ValueInstanceId{10},
+      ValueInstanceId{20}, mint);
+  if (!expect(copy.has_value()))
+    return false;
+  bool ok = expect(copy->createdValues.size() == 3);
+
+  // E09: old ValueRegistry + createdValues is well formed.
+  std::vector<ValueRecord> combinedValues = state->values;
+  combinedValues.insert(combinedValues.end(),
+                        copy->createdValues.begin(),
+                        copy->createdValues.end());
+  ok &= expect(isValueRegistryWellFormed(combinedValues));
+
+  // E10: combined aggregate/value state stays coherent.
+  const std::array combinedRegistry{state->record, copy->records[0]};
+  ok &= expect(isAggregateValueRegistryCoherent(combinedValues,
+                                                combinedRegistry));
+  return ok;
+}
+
+// E11: freshness is logical identity — an unrelated V99 blocks reuse
+// whether its ValueRecord has storage or not.
+bool storageIrrelevantToFreshness() {
+  Fixture f;
+  auto state = makeCopyCollisionState(f);
+  if (!expect(state.has_value()))
+    return false;
+  const std::array registry{state->record};
+
+  state->values[3].storage = StorageObjectId{7}; // V99 now has storage
+  Mint mint{21};
+  bool ok = expect(!detail::copyAggregateValue(
+                        state->values, registry, f.semanticsOf(),
+                        ValueInstanceId{10}, ValueInstanceId{99}, mint)
+                        .has_value());
+  return ok;
+}
+
+// E12: whole Move mints nothing and is unaffected by unrelated
+// published values.
+bool moveUnaffectedByUnrelatedValues() {
+  Fixture f;
+  const auto formed = detail::formAggregateValue(
+      f.schemaM(), f.typeM, ValueInstanceId{30},
+      std::array{ValueInstanceId{31}});
+  if (!expect(formed.has_value()))
+    return false;
+  const std::array registry{formed->record};
+  const std::array values{
+      ValueRecord{ValueInstanceId{30}, f.typeM, std::nullopt},
+      ValueRecord{ValueInstanceId{31},
+                  SemanticType::builtin(BuiltinTypeKind::VectorFloat64),
+                  std::nullopt},
+      ValueRecord{ValueInstanceId{99},
+                  SemanticType::builtin(BuiltinTypeKind::Int64),
+                  std::nullopt}};
+  const std::array cleanup{
+      CleanupObligation{ValueInstanceId{30}, CleanupScopeId{1},
+                        BindingId{1}, true}};
+  const BindingFact source{BindingId{1}, f.typeM,
+                           InitState::Initialized,
+                           IdentityState::exact(ValueInstanceId{30})};
+  const BindingFact destination{BindingId{2}, f.typeM,
+                                InitState::Uninitialized,
+                                IdentityState::none()};
+  const auto moved = detail::moveAggregateValue(
+      values, cleanup, registry, source, destination, f.semanticsOf());
+  if (!expect(moved.has_value()))
+    return false;
+  bool ok = expect(moved->movedValue == ValueInstanceId{30});
+  ok &= expect(findAggregateChild(registry, ValueInstanceId{30},
+                                  FieldId{f.declM, FieldOrdinal{0}}) ==
+               ValueInstanceId{31});
   return ok;
 }
 
@@ -686,6 +1182,18 @@ int main() {
   ok &= registryAdversarial();
   ok &= representationFirewall();
   ok &= replacementCompatibilityShape();
+  ok &= typeCoherenceRules();
+  ok &= incoherentGraphFailsAllKernels();
+  ok &= freshParentCollisionRejected();
+  ok &= mintedChildCollisionRejected();
+  ok &= nestedDescendantCollisionRejected();
+  ok &= duplicateMintRejected();
+  ok &= mintEqualsFreshParentRejected();
+  ok &= freshParentEqualsSourceRejected();
+  ok &= mintEqualsExistingChildRejected();
+  ok &= globallyFreshCopySucceeds();
+  ok &= storageIrrelevantToFreshness();
+  ok &= moveUnaffectedByUnrelatedValues();
 
   if (!ok || failureCount != 0) {
     std::cerr << "PHASE4_AGGREGATE_OWNERSHIP_FAIL assertions="

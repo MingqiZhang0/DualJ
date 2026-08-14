@@ -35,9 +35,30 @@ namespace dualj::semantics {
 //     single external CleanupObligation carrier is the only externally
 //     transferable unit.
 //
-// Construction is the NEXT phase: formAggregateValue is only the
+// TRUST BOUNDARY (Phase 4A):
+//   This header is the L0 pure theorem layer. Its kernels live in
+//   namespace detail and operate on ALREADY-VERIFIED evidence: the
+//   registries, the field schema, and the semantics resolver are
+//   trusted inputs. They are NOT a production authority boundary:
+//   nothing here can prove that a schema belongs to a type or that a
+//   TypeSemantics value is authoritative for a type. The production
+//   path is the Source-layer boundary
+//   (dualj::source::SourceAggregateSemantics.h), which derives schema
+//   and TypeSemantics from the authoritative SourceProgramTypeContext
+//   and exposes neither as caller inputs.
+//
+//   TypeSemantics authority is the type system. This layer consumes it
+//   through the resolver; it never re-derives Copy/Move/cleanup from
+//   children, layout, size, or storage count.
+//
+// Construction is the NEXT phase: detail::formAggregateValue is only the
 // data-structure population primitive construction will later call.
-// No constructor, no staged initialization, no field replacement
+// Its output is a PRE-PUBLICATION structural graph fragment; the
+// runtime operations (detail::copyAggregateValue,
+// detail::moveAggregateValue, detail::retireAggregateCleanup) require a
+// runtime-valid state -- isAggregateValueRegistryCoherent on top of
+// identity/topology well-formedness and graph type coherence. No
+// constructor, no staged initialization, no field replacement
 // execution, no escaping field view exists here.
 // ---------------------------------------------------------------------
 
@@ -62,10 +83,10 @@ struct AggregateValueRecord {
                          const AggregateValueRecord&) = default;
 };
 
-// A field-schema entry consumed by formation. The Source adapter (or a
-// test) builds it from the frozen Phase 3A field identity plus the
+// A field-schema entry consumed by formation. The Source authority
+// boundary builds it from the authoritative nominal descriptor plus the
 // unified type-semantics query; the semantics layer never re-derives
-// field types from layout.
+// field types from layout and never invents schema authority.
 struct AggregateFieldSchema {
   FieldId field;
   SemanticType type;
@@ -89,7 +110,9 @@ struct AggregateChildCleanupObligation {
       const AggregateChildCleanupObligation&) = default;
 };
 
-// Registry well-formedness:
+// Identity/topology well-formedness (this predicate deliberately does
+// NOT judge semantic type coherence -- see
+// isAggregateRegistryTypeCoherent):
 //   - parent values unique;
 //   - per record: FieldIds unique, child values unique, child != parent;
 //   - single owner: no value appears as a child in two records;
@@ -141,16 +164,6 @@ isAggregateRegistryWellFormed(
   return true;
 }
 
-[[nodiscard]] constexpr bool
-isAggregateChildCleanupRegistryWellFormed(
-    std::span<const AggregateChildCleanupObligation> obligations) {
-  for (std::size_t i = 0; i < obligations.size(); ++i)
-    for (std::size_t j = i + 1; j < obligations.size(); ++j)
-      if (obligations[i].child == obligations[j].child)
-        return false;
-  return true;
-}
-
 // Semantic child lookup: resolve the Field(parentV, FieldId) carrier.
 // Unknown parent, wrong-owner FieldId, and bogus ordinal all fail
 // closed. This is the identity seam consumed by field Read (Phase 3C):
@@ -165,6 +178,95 @@ findAggregateRecord(
   return nullptr;
 }
 
+// Semantic type coherence of the graph (distinct from identity/
+// topology well-formedness above). This validator judges only what the
+// graph itself can prove; source declaration authority stays at the
+// Source boundary:
+//   - every aggregate record root type is nominal;
+//   - every nominal-typed child IS an aggregate value: a record for
+//     child.value must exist, and its type must equal the carrier's
+//     declared type;
+//   - no builtin-typed child may masquerade as an aggregate record
+//     parent.
+[[nodiscard]] constexpr bool
+isAggregateRegistryTypeCoherent(
+    std::span<const AggregateValueRecord> aggregateRegistry) {
+  for (const auto& record : aggregateRegistry) {
+    if (!record.type.asNominal().has_value())
+      return false; // aggregate record root type must be nominal
+    for (const auto& child : record.children) {
+      const auto* childRecord =
+          findAggregateRecord(aggregateRegistry, child.value);
+      if (child.type.asNominal().has_value()) {
+        if (childRecord == nullptr)
+          return false; // nominal child missing its aggregate record
+        if (childRecord->type != child.type)
+          return false; // nested declared type != nested record type
+      } else if (childRecord != nullptr) {
+        return false; // builtin child masquerading as aggregate parent
+      }
+    }
+  }
+  return true;
+}
+
+[[nodiscard]] constexpr bool
+isAggregateChildCleanupRegistryWellFormed(
+    std::span<const AggregateChildCleanupObligation> obligations) {
+  for (std::size_t i = 0; i < obligations.size(); ++i)
+    for (std::size_t j = i + 1; j < obligations.size(); ++j)
+      if (obligations[i].child == obligations[j].child)
+        return false;
+  return true;
+}
+
+// ValueInstance <-> ValueRecord coherence (P4-D). This is
+// semantic-STATE coherence -- distinct from source authority (the
+// Source boundary separately proves the graph's types are the
+// authoritative ones; two wrong statements agreeing is not authority).
+//
+// A RUNTIME-VALID aggregate state requires, for every aggregate record:
+//   - exactly one ValueRecord for the parent value (existence, via the
+//     reused uniqueness of isValueRegistryWellFormed), with
+//     valueRecord.type == record.type;
+//   - exactly one ValueRecord for every child value, with
+//     valueRecord.type == child.type.
+//
+// Nested three-way agreement (carrier type / nested record type /
+// ValueRecord type) follows transitively: carrier <-> nested record is
+// isAggregateRegistryTypeCoherent; carrier <-> ValueRecord is this
+// predicate. Storage is never consulted: type never derives from
+// StorageObject, layout, or policy.
+//
+// Formation output is a PRE-PUBLICATION structural graph fragment and
+// is NOT required to satisfy this predicate; the runtime operations
+// (Copy / Move / cleanup retirement) require it.
+[[nodiscard]] constexpr bool
+isAggregateValueRegistryCoherent(
+    std::span<const ValueRecord> valueRegistry,
+    std::span<const AggregateValueRecord> aggregateRegistry) {
+  if (!isValueRegistryWellFormed(valueRegistry))
+    return false;
+  const auto typeOf = [&valueRegistry](ValueInstanceId value)
+      -> std::optional<SemanticType> {
+    for (const auto& record : valueRegistry)
+      if (record.value == value)
+        return record.type;
+    return std::nullopt;
+  };
+  for (const auto& record : aggregateRegistry) {
+    const auto parentType = typeOf(record.value);
+    if (!parentType.has_value() || *parentType != record.type)
+      return false;
+    for (const auto& child : record.children) {
+      const auto childType = typeOf(child.value);
+      if (!childType.has_value() || *childType != child.type)
+        return false;
+    }
+  }
+  return true;
+}
+
 [[nodiscard]] constexpr std::optional<ValueInstanceId>
 findAggregateChild(
     std::span<const AggregateValueRecord> aggregateRegistry,
@@ -177,6 +279,15 @@ findAggregateChild(
       return child.value;
   return std::nullopt;
 }
+
+// ---------------------------------------------------------------------
+// L0 pure kernels over prevalidated evidence. NOT a production
+// authority boundary: schema and TypeSemantics enter as trusted
+// evidence (schema span; semanticsOf resolver applied to the type
+// stored in the graph). The Source production boundary derives both
+// from the authoritative type context before calling these.
+// ---------------------------------------------------------------------
+namespace detail {
 
 // Formation primitive (the data-structure population construction will
 // later call). Gates: nominal type; single-owner dense field schema
@@ -230,18 +341,23 @@ formAggregateValue(std::span<const AggregateFieldSchema> schema,
 }
 
 // Whole aggregate Copy: fresh parent, fresh children, recursively.
-// The caller resolves the aggregate's TypeSemantics through the unified
-// type-semantics query; a Move aggregate fails closed (a struct is Copy
-// iff all fields are Copy -- the frozen TypeUniverse derivation, never
-// size/layout/device/policy). Every minted identity is checked fresh
-// against the existing graph and the already-minted set. The source
+// This is a RUNTIME operation: the source state must be
+// ValueRecord-coherent (isAggregateValueRegistryCoherent), and the
+// result emits one ValueRecord delta per fresh identity
+// (createdValues), exactly matching the existing Copy kernel law
+// (copyAssignIntoUninitialized's createdValue) -- ValueRecord
+// publication accompanies value creation. The aggregate's TypeSemantics
+// are obtained by applying the trusted semanticsOf resolver to the type
+// stored in the source record -- semantics is a function OF the type
+// authority, never a detached second assertion. Move aggregate ->
+// nullopt. Every minted identity is checked fresh against the existing
+// graph, the value registry, and the already-minted set. The source
 // graph is untouched; no identity is shared between source and copy.
 struct AggregateCopyResult {
   std::vector<AggregateValueRecord> records; // fresh parent first
+  std::vector<ValueRecord> createdValues;    // one per fresh identity
   std::vector<AggregateChildCleanupObligation> childObligations;
 };
-
-namespace detail {
 
 [[nodiscard]] constexpr bool
 isFreshInAggregateGraph(
@@ -259,7 +375,8 @@ isFreshInAggregateGraph(
 
 template <typename MintFreshValue>
 [[nodiscard]] inline bool
-copyAggregateSubtree(std::span<const AggregateValueRecord> registry,
+copyAggregateSubtree(std::span<const ValueRecord> valueRegistry,
+                     std::span<const AggregateValueRecord> registry,
                      ValueInstanceId sourceValue,
                      ValueInstanceId freshValue,
                      MintFreshValue&& mintFreshValue,
@@ -272,12 +389,13 @@ copyAggregateSubtree(std::span<const AggregateValueRecord> registry,
   AggregateValueRecord copy{freshValue, source->type, {}};
   for (const auto& child : source->children) {
     // A Copy aggregate cannot contain a Move field; a contradiction
-    // between the claimed aggregate mode and a child fails closed.
+    // between the derived aggregate mode and a child fails closed.
     if (child.semantics.assignmentMode != AssignmentMode::Copy)
       return false;
 
     const ValueInstanceId freshChild = mintFreshValue();
-    if (!isFreshInAggregateGraph(registry, freshChild))
+    if (!isFreshInAggregateGraph(registry, freshChild) ||
+        !isFreshValueInstanceId(valueRegistry, freshChild))
       return false;
     bool alreadyMinted = false;
     for (const auto& value : minted)
@@ -288,10 +406,12 @@ copyAggregateSubtree(std::span<const AggregateValueRecord> registry,
     minted.push_back(freshChild);
 
     if (child.type.asNominal().has_value()) {
-      // A nominal child is itself an aggregate value: its record must
-      // exist, and the copy recurses.
-      if (!copyAggregateSubtree(registry, child.value, freshChild,
-                                mintFreshValue, minted, result))
+      // A nominal child is itself an aggregate value: type coherence
+      // (required by the caller of this helper) guarantees its record
+      // exists with a matching type; the copy recurses.
+      if (!copyAggregateSubtree(valueRegistry, registry, child.value,
+                                freshChild, mintFreshValue, minted,
+                                result))
         return false;
     }
 
@@ -305,27 +425,39 @@ copyAggregateSubtree(std::span<const AggregateValueRecord> registry,
   return true;
 }
 
-} // namespace detail
-
-template <typename MintFreshValue>
+template <typename SemanticsOf, typename MintFreshValue>
 [[nodiscard]] inline std::optional<AggregateCopyResult>
-copyAggregateValue(std::span<const AggregateValueRecord> aggregateRegistry,
-                   TypeSemantics aggregateSemantics,
+copyAggregateValue(std::span<const ValueRecord> valueRegistry,
+                   std::span<const AggregateValueRecord> aggregateRegistry,
+                   SemanticsOf&& semanticsOf,
                    ValueInstanceId sourceParent,
                    ValueInstanceId freshParent,
                    MintFreshValue&& mintFreshValue) {
-  if (!isAggregateRegistryWellFormed(aggregateRegistry))
+  if (!isAggregateRegistryWellFormed(aggregateRegistry) ||
+      !isAggregateRegistryTypeCoherent(aggregateRegistry) ||
+      !isAggregateValueRegistryCoherent(valueRegistry,
+                                        aggregateRegistry))
     return std::nullopt;
-  if (aggregateSemantics.assignmentMode != AssignmentMode::Copy)
+
+  const auto* sourceRecord =
+      findAggregateRecord(aggregateRegistry, sourceParent);
+  if (sourceRecord == nullptr)
     return std::nullopt;
-  if (!detail::isFreshInAggregateGraph(aggregateRegistry, freshParent))
+
+  const auto aggregateSemantics = semanticsOf(sourceRecord->type);
+  if (!aggregateSemantics.has_value() ||
+      aggregateSemantics->assignmentMode != AssignmentMode::Copy)
+    return std::nullopt;
+
+  if (!isFreshInAggregateGraph(aggregateRegistry, freshParent) ||
+      !isFreshValueInstanceId(valueRegistry, freshParent))
     return std::nullopt;
 
   AggregateCopyResult result{};
   std::vector<ValueInstanceId> minted{freshParent};
-  if (!detail::copyAggregateSubtree(aggregateRegistry, sourceParent,
-                                    freshParent, mintFreshValue, minted,
-                                    result))
+  if (!copyAggregateSubtree(valueRegistry, aggregateRegistry,
+                            sourceParent, freshParent, mintFreshValue,
+                            minted, result))
     return std::nullopt;
 
   // Fresh parent first (it is pushed last by the post-order recursion;
@@ -335,16 +467,30 @@ copyAggregateValue(std::span<const AggregateValueRecord> aggregateRegistry,
     result.records.pop_back();
     result.records.insert(result.records.begin(), std::move(parent));
   }
+
+  // Publish one ValueRecord delta per fresh identity, types taken from
+  // the (already authority-verified) graph carriers. No payload, no
+  // storage allocation -- exactly the existing Copy kernel's
+  // createdValue convention.
+  for (const auto& record : result.records) {
+    result.createdValues.push_back(
+        ValueRecord{record.value, record.type, std::nullopt});
+    for (const auto& child : record.children)
+      result.createdValues.push_back(
+          ValueRecord{child.value, child.type, std::nullopt});
+  }
   return result;
 }
 
 // Whole aggregate Move: SAME parent value, SAME children, SAME graph;
 // only the external owner carrier of the parent changes. The binding
 // transition mirrors moveBindingIdentityIntoUninitialized exactly, but
-// is gated on the caller-resolved aggregate TypeSemantics (the existing
-// kernel is builtin-only via intrinsicTypeSemantics). The graph is
-// untouched and child obligations -- anchored to the unchanged parent
-// value identity -- require no action at all.
+// is gated on the TypeSemantics derived by applying the trusted
+// resolver to the aggregate record's type (the existing kernel is
+// builtin-only via intrinsicTypeSemantics). The binding's declared type
+// must equal the aggregate record's type. The graph is untouched and
+// child obligations -- anchored to the unchanged parent value identity
+// -- require no action at all.
 struct AggregateMoveResult {
   BindingFact source;
   BindingFact destination;
@@ -356,16 +502,20 @@ struct AggregateMoveResult {
                          const AggregateMoveResult&) = default;
 };
 
+template <typename SemanticsOf>
 [[nodiscard]] inline std::optional<AggregateMoveResult>
 moveAggregateValue(
     std::span<const ValueRecord> valueRegistry,
     std::span<const CleanupObligation> cleanupRegistry,
     std::span<const AggregateValueRecord> aggregateRegistry,
     const BindingFact& source, const BindingFact& destination,
-    TypeSemantics aggregateSemantics) {
+    SemanticsOf&& semanticsOf) {
   if (!isValueRegistryWellFormed(valueRegistry) ||
       !isCleanupRegistryWellFormed(cleanupRegistry) ||
-      !isAggregateRegistryWellFormed(aggregateRegistry))
+      !isAggregateRegistryWellFormed(aggregateRegistry) ||
+      !isAggregateRegistryTypeCoherent(aggregateRegistry) ||
+      !isAggregateValueRegistryCoherent(valueRegistry,
+                                        aggregateRegistry))
     return std::nullopt;
 
   if (!isStraightLineBindingFactWellFormed(source) ||
@@ -380,9 +530,6 @@ moveAggregateValue(
     return std::nullopt;
 
   if (source.type != destination.type)
-    return std::nullopt;
-
-  if (aggregateSemantics.assignmentMode != AssignmentMode::Move)
     return std::nullopt;
 
   const auto sourceValue = source.identity.exactValue();
@@ -401,14 +548,24 @@ moveAggregateValue(
   if (!sourceRecordFound)
     return std::nullopt;
 
-  // The moved value must be a formed aggregate value.
-  if (findAggregateRecord(aggregateRegistry, *sourceValue) == nullptr)
+  // The moved value must be a formed aggregate value whose record type
+  // equals the binding's declared type.
+  const auto* aggregateRecord =
+      findAggregateRecord(aggregateRegistry, *sourceValue);
+  if (aggregateRecord == nullptr)
+    return std::nullopt;
+  if (aggregateRecord->type != source.type)
+    return std::nullopt;
+
+  const auto aggregateSemantics = semanticsOf(aggregateRecord->type);
+  if (!aggregateSemantics.has_value() ||
+      aggregateSemantics->assignmentMode != AssignmentMode::Move)
     return std::nullopt;
 
   // External carrier transfer iff the aggregate requires cleanup; a
   // no-cleanup aggregate must have no external obligation.
   std::optional<CleanupObligation> transferred;
-  if (aggregateSemantics.requiresCleanup) {
+  if (aggregateSemantics->requiresCleanup) {
     transferred = transferActiveCleanupCarrierForMove(
         cleanupRegistry, *sourceValue, source.binding,
         destination.binding);
@@ -434,16 +591,15 @@ moveAggregateValue(
 }
 
 // Whole aggregate cleanup retirement: the parent's external obligation
-// (iff requiresCleanup) and every descendant child obligation are
-// discharged exactly once. An already-inactive child obligation is a
-// double-cleanup witness and fails closed; a missing expected
-// obligation or an unexpected (fake) obligation also fails closed.
+// (iff the authoritatively derived TypeSemantics requires cleanup) and
+// every descendant child obligation are discharged exactly once. An
+// already-inactive child obligation is a double-cleanup witness and
+// fails closed; a missing expected obligation or an unexpected (fake)
+// obligation also fails closed.
 struct AggregateCleanupRetirement {
   std::optional<CleanupObligation> retiredExternalCleanup;
   std::vector<AggregateChildCleanupObligation> retiredChildObligations;
 };
-
-namespace detail {
 
 [[nodiscard]] inline bool
 retireAggregateSubtree(
@@ -482,25 +638,33 @@ retireAggregateSubtree(
   return true;
 }
 
-} // namespace detail
-
+template <typename SemanticsOf>
 [[nodiscard]] inline std::optional<AggregateCleanupRetirement>
 retireAggregateCleanup(
+    std::span<const ValueRecord> valueRegistry,
     std::span<const CleanupObligation> cleanupRegistry,
     std::span<const AggregateChildCleanupObligation> childObligations,
     std::span<const AggregateValueRecord> aggregateRegistry,
     ValueInstanceId parent, BindingId carrier,
-    TypeSemantics aggregateSemantics) {
+    SemanticsOf&& semanticsOf) {
   if (!isCleanupRegistryWellFormed(cleanupRegistry) ||
       !isAggregateChildCleanupRegistryWellFormed(childObligations) ||
-      !isAggregateRegistryWellFormed(aggregateRegistry))
+      !isAggregateRegistryWellFormed(aggregateRegistry) ||
+      !isAggregateRegistryTypeCoherent(aggregateRegistry) ||
+      !isAggregateValueRegistryCoherent(valueRegistry,
+                                        aggregateRegistry))
     return std::nullopt;
 
-  if (findAggregateRecord(aggregateRegistry, parent) == nullptr)
+  const auto* record = findAggregateRecord(aggregateRegistry, parent);
+  if (record == nullptr)
+    return std::nullopt;
+
+  const auto aggregateSemantics = semanticsOf(record->type);
+  if (!aggregateSemantics.has_value())
     return std::nullopt;
 
   AggregateCleanupRetirement result{};
-  if (aggregateSemantics.requiresCleanup) {
+  if (aggregateSemantics->requiresCleanup) {
     result.retiredExternalCleanup = retireActiveCleanupForOverwrite(
         cleanupRegistry, parent, carrier);
     if (!result.retiredExternalCleanup.has_value())
@@ -511,11 +675,13 @@ retireAggregateCleanup(
         return std::nullopt; // fake external obligation
   }
 
-  if (!detail::retireAggregateSubtree(aggregateRegistry,
-                                      childObligations, parent, result))
+  if (!retireAggregateSubtree(aggregateRegistry, childObligations,
+                              parent, result))
     return std::nullopt;
   return result;
 }
+
+} // namespace detail
 
 } // namespace dualj::semantics
 
