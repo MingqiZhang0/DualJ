@@ -424,3 +424,23 @@ add_custom_target(check-dualj-phase3c-field-read
   DEPENDS DualJPhase3CFieldReadTests
   USES_TERMINAL
 )
+
+add_executable(DualJPhase4AggregateOwnershipTests EXCLUDE_FROM_ALL
+  DualJ/Semantics/Phase4AggregateOwnershipTest.cpp
+)
+
+target_link_libraries(DualJPhase4AggregateOwnershipTests
+  PRIVATE
+    DualJSemantics
+)
+
+target_compile_features(DualJPhase4AggregateOwnershipTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-phase4-aggregate-ownership
+  COMMAND $<TARGET_FILE:DualJPhase4AggregateOwnershipTests>
+  DEPENDS DualJPhase4AggregateOwnershipTests
+  USES_TERMINAL
+)
