@@ -14,7 +14,7 @@ namespace dualj::semantics {
 //
 // In particular, ordinary borrowed parameter passing versus Consume-like
 // ownership transfer must come from function-boundary/signature semantics,
-// never from assignmentModeForType().
+// never from type-semantics assignment mode (builtinTypeSemantics()).
 struct ParameterBoundarySummary {
   ContractParameterIndex parameter;
   AnalysisFact<BoundaryOwnership> ownership;

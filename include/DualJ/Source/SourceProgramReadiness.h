@@ -148,6 +148,8 @@ classifySourceProgramDiagnostic(SourceLexicalDiagnosticKind kind);
 classifySourceProgramDiagnostic(SourceDiagnosticKind kind);
 [[nodiscard]] SourceProgramDiagnosticDisposition
 classifySourceProgramDiagnostic(SourceContractFormationDiagnosticKind kind);
+[[nodiscard]] SourceProgramDiagnosticDisposition
+classifySourceProgramDiagnostic(SourceNominalFormationDiagnosticKind kind);
 
 // ---------------------------------------------------------------------------
 // Program call graph evidence
@@ -194,10 +196,12 @@ struct SourceProgramSemanticAnalysis {
   [[nodiscard]] bool isRootLevelCallable(CallableSymbolId symbol) const;
 };
 
-// Runs the existing program pipeline (parse, lexical resolution, contract
-// formation, whole-program result analysis) and derives the compilation-unit
-// check status plus the resolved-identity call graph. No entry selection and
-// no execution engine participate.
+// Runs the existing program pipeline (parse, nominal type formation,
+// lexical resolution, contract formation, whole-program result analysis)
+// and derives the compilation-unit check status plus the resolved-
+// identity call graph. No entry selection and no execution engine
+// participate. Every analysis owns a fresh process-unique semantic
+// identity domain (see analyzeDualJSourceProgram).
 [[nodiscard]] SourceProgramSemanticAnalysis analyzeDualJSourceProgramSemantics(
     std::string_view source, const SourceSemanticAuthorities &authorities,
     std::span<const std::pair<CallableSymbolId,

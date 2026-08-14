@@ -87,7 +87,7 @@ enum class CallArgumentOwnership : std::uint8_t { Owned, Borrowed, Unknown };
 
 struct CallCallerBindingState {
   semantics::BindingId binding;
-  semantics::MvmTypeKind type;
+  semantics::SemanticType type;
   semantics::InitState init;
   semantics::IdentityState value;
   // A derived view's lifetime root may differ from its observed value.

@@ -59,7 +59,7 @@ enum class FunctionParameterEntryDisposition
 
 struct FunctionParameterSemantic {
   FunctionParameterIndex parameter;
-  MvmTypeKind type;
+  SemanticType type;
   FunctionParameterEntryDisposition entryDisposition;
 
   friend constexpr bool operator==(
@@ -69,9 +69,10 @@ struct FunctionParameterSemantic {
 
 // Function-result value types are a distinct language-semantic layer.
 //
-// Unit is a real produced source/function result value, but it is deliberately
-// not an MvmTypeKind. MvmTypeKind continues to describe the current MVM value
-// universe only.
+// Unit is a real produced source/function result value, but it is
+// deliberately not a SemanticType. SemanticType describes the produced
+// value universe (builtin today, nominal-ready); Unit is the absence of
+// such a value.
 //
 // Divergence / future Never is not represented here: it is control-flow
 // bottom, not a produced value type.
@@ -83,7 +84,7 @@ enum class FunctionResultValueTypeKind
 
 struct FunctionResultValueType {
   FunctionResultValueTypeKind kind;
-  std::optional<MvmTypeKind> mvmType;
+  std::optional<SemanticType> mvmType;
 
   [[nodiscard]] static constexpr
   FunctionResultValueType unit() {
@@ -95,7 +96,7 @@ struct FunctionResultValueType {
 
   [[nodiscard]] static constexpr
   FunctionResultValueType mvm(
-      MvmTypeKind type) {
+      SemanticType type) {
     return FunctionResultValueType{
         FunctionResultValueTypeKind::Mvm,
         type,
@@ -205,16 +206,26 @@ private:
 namespace function_semantics_validation_detail {
 
 [[nodiscard]] constexpr bool
-isKnown(MvmTypeKind type) {
-  switch (type) {
-  case MvmTypeKind::Float64:
-  case MvmTypeKind::Int64:
-  case MvmTypeKind::Bool:
-  case MvmTypeKind::VectorFloat64:
-    return true;
+isWellFormed(SemanticType type) {
+  // This is a STRUCTURAL well-formedness check only. It deliberately does
+  // not claim TypeUniverse membership: a nominal identity is structurally
+  // well-formed by construction, and membership in a semantic identity
+  // domain is validated by the analyses that resolve nominal types
+  // against their owning TypeUniverse, never by this check.
+  if (const auto builtin = type.asBuiltin();
+      builtin.has_value()) {
+    switch (*builtin) {
+    case BuiltinTypeKind::Float64:
+    case BuiltinTypeKind::Int64:
+    case BuiltinTypeKind::Bool:
+    case BuiltinTypeKind::VectorFloat64:
+      return true;
+    }
+
+    return false;
   }
 
-  return false;
+  return true;
 }
 
 [[nodiscard]] constexpr bool
@@ -270,7 +281,7 @@ isFunctionResultValueTypeWellFormed(
 
   case FunctionResultValueTypeKind::Mvm:
     return type.mvmType.has_value() &&
-           isKnown(*type.mvmType);
+           isWellFormed(*type.mvmType);
   }
 
   return false;
@@ -305,7 +316,7 @@ isFunctionParameterSemanticWellFormed(
   return parameter.parameter.value() ==
              expectedIndex &&
          function_semantics_validation_detail::
-             isKnown(parameter.type) &&
+             isWellFormed(parameter.type) &&
          function_semantics_validation_detail::
              isKnown(
                  parameter.entryDisposition);

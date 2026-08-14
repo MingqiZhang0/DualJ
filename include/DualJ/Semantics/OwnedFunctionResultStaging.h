@@ -11,7 +11,7 @@
 namespace dualj::semantics {
 
 // Function-result transfer is explicit semantic authority and is not derived
-// from ordinary assignmentModeForType().
+// from ordinary type-semantics assignment mode (builtinTypeSemantics()).
 enum class FunctionResultTransferMode : std::uint8_t {
   Move,
   Copy,
@@ -126,8 +126,13 @@ isOwnedResultStagingStateWellFormed(
       return false;
   }
 
+  const auto resultSemantics =
+      intrinsicTypeSemantics(state.resultRecord.type);
+  if (!resultSemantics.has_value())
+    return false;
+
   const bool cleanupRequired =
-      requiresCleanupForType(state.resultRecord.type);
+      resultSemantics->requiresCleanup;
 
   if (!cleanupRequired) {
     if (state.cleanupResponsibility !=
@@ -278,7 +283,12 @@ stageOwnedFunctionResult(
         source.type,
         std::nullopt,
     };
-    if (requiresCleanupForType(source.type)) {
+    const auto sourceSemantics =
+        intrinsicTypeSemantics(source.type);
+    if (!sourceSemantics.has_value())
+      return std::nullopt;
+
+    if (sourceSemantics->requiresCleanup) {
       resultCleanup = CleanupObligation{
           resultValue,
           calleeScope,
@@ -356,8 +366,13 @@ handoffOwnedResultAtBoundary(
       state.phase != OwnedResultStagePhase::CalleeLocalsCleaned)
     return std::nullopt;
 
+  const auto handoffSemantics =
+      intrinsicTypeSemantics(state.resultRecord.type);
+  if (!handoffSemantics.has_value())
+    return std::nullopt;
+
   const bool cleanupRequired =
-      requiresCleanupForType(state.resultRecord.type);
+      handoffSemantics->requiresCleanup;
 
   return OwnedResultStagingState{
       state.transferMode,
@@ -396,8 +411,13 @@ adoptOwnedResultByCaller(
       return std::nullopt;
   }
 
+  const auto adoptSemantics =
+      intrinsicTypeSemantics(state.resultRecord.type);
+  if (!adoptSemantics.has_value())
+    return std::nullopt;
+
   const bool cleanupRequired =
-      requiresCleanupForType(state.resultRecord.type);
+      adoptSemantics->requiresCleanup;
 
   return OwnedResultStagingState{
       state.transferMode,

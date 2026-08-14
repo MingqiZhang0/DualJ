@@ -114,7 +114,7 @@ private:
 //
 // BoundaryOwnership is intentionally absent. Ordinary borrow versus Consume
 // is a function-boundary/signature semantic fact and must never be inferred
-// from assignmentModeForType().
+// from type-semantics assignment mode (builtinTypeSemantics()).
 struct ParameterBodySummary {
   ContractParameterIndex parameter;
 

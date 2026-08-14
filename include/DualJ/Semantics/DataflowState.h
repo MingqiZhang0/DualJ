@@ -10,7 +10,7 @@ namespace dualj::semantics {
 
 struct DataflowBindingFact {
   BindingId binding;
-  MvmTypeKind type;
+  SemanticType type;
   InitState init;
   IdentityState identity;
 

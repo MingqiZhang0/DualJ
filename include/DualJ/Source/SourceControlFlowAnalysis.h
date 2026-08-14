@@ -24,13 +24,13 @@ enum class SourceFlowValueTypeKind : std::uint8_t { Unit, Mvm };
 
 struct SourceFlowValueType {
   SourceFlowValueTypeKind kind;
-  std::optional<semantics::MvmTypeKind> mvmType;
+  std::optional<semantics::SemanticType> mvmType;
 
   [[nodiscard]] static constexpr SourceFlowValueType unit() {
     return {SourceFlowValueTypeKind::Unit, std::nullopt};
   }
   [[nodiscard]] static constexpr SourceFlowValueType
-  mvm(semantics::MvmTypeKind type) {
+  mvm(semantics::SemanticType type) {
     return {SourceFlowValueTypeKind::Mvm, type};
   }
 
@@ -48,7 +48,7 @@ enum class SourceFlowIterationResolutionKind : std::uint8_t {
 struct SourceFlowIterationResolution {
   SourceFlowIterationResolutionKind kind =
       SourceFlowIterationResolutionKind::Unknown;
-  std::optional<semantics::MvmTypeKind> elementType;
+  std::optional<semantics::SemanticType> elementType;
 };
 
 // This interface is deliberately effect-oriented. A call/iterator not proved

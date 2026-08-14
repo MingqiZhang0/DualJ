@@ -302,7 +302,7 @@ struct SourceCallableDiscipline {
 struct SourceBindingStateSnapshot {
   std::string name;
   semantics::BindingId binding;
-  semantics::MvmTypeKind type;
+  semantics::SemanticType type;
   semantics::InitState init;
   std::optional<semantics::ValueInstanceId> value;
   std::optional<semantics::ValueInstanceId> lastMovedValue;

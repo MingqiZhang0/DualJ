@@ -283,8 +283,7 @@ contractOf(const SourceCallableContractFormationResult &formation,
   }
 
   {
-    const auto result = analyzeDualJSourceProgram(
-        fixture("private_nested_call.duj"), authorities);
+    const auto result = analyzeDualJSourceProgram(fixture("private_nested_call.duj"), authorities);
     ++realSourceFixtures;
     ok &= expect(isComplete(result.formation, "g"));
     ok &= expect(isComplete(result.formation, "f"));
@@ -293,8 +292,7 @@ contractOf(const SourceCallableContractFormationResult &formation,
   }
 
   {
-    const auto result = analyzeDualJSourceProgram(
-        fixture("private_result_passthrough.duj"), authorities);
+    const auto result = analyzeDualJSourceProgram(fixture("private_result_passthrough.duj"), authorities);
     ++realSourceFixtures;
     ok &= expect(isComplete(result.formation, "first"));
     ok &= expect(isComplete(result.formation, "project"));
@@ -315,8 +313,7 @@ contractOf(const SourceCallableContractFormationResult &formation,
   }
 
   {
-    const auto result = analyzeDualJSourceProgram(
-        fixture("private_may_diverge.duj"), authorities);
+    const auto result = analyzeDualJSourceProgram(fixture("private_may_diverge.duj"), authorities);
     ++realSourceFixtures;
     ok &= expect(isComplete(result.formation, "require_positive"));
     if (isComplete(result.formation, "require_positive")) {
@@ -375,8 +372,7 @@ contractOf(const SourceCallableContractFormationResult &formation,
   }
 
   {
-    const auto result = analyzeDualJSourceProgram(
-        fixture("private_quantity_parameter.duj"), authorities);
+    const auto result = analyzeDualJSourceProgram(fixture("private_quantity_parameter.duj"), authorities);
     ++realSourceFixtures;
     ok &= expect(isComplete(result.formation, "amplitude"));
     ok &= expect(isComplete(result.formation, "amplitude_plain"));
@@ -1386,8 +1382,7 @@ struct PermutationCase {
 
   // Declared -> Analyzing -> Complete.
   {
-    const auto result = analyzeDualJSourceProgram(
-        "function f(x : Float64) -> Float64\n    x\nend\n", authorities);
+    const auto result = analyzeDualJSourceProgram("function f(x : Float64) -> Float64\n    x\nend\n", authorities);
     const auto *record = findRecord(result.formation, "f");
     ok &= expect(record != nullptr &&
                  record->state == SourceContractFormationState::Complete);
@@ -1395,8 +1390,7 @@ struct PermutationCase {
   }
   // Declared -> Analyzing -> Incomplete (unknown callee gap).
   {
-    const auto result = analyzeDualJSourceProgram(
-        "function f(x : Float64) -> Float64\n    nowhere(x)\nend\n",
+    const auto result = analyzeDualJSourceProgram("function f(x : Float64) -> Float64\n    nowhere(x)\nend\n",
         authorities);
     const auto *record = findRecord(result.formation, "f");
     ok &= expect(record != nullptr &&
@@ -1406,8 +1400,7 @@ struct PermutationCase {
   }
   // Declared -> Analyzing -> Invalid (ownership violation).
   {
-    const auto result = analyzeDualJSourceProgram(
-        "function f(v : VectorFloat64) -> Unit\n    discard take(v)\nend\n",
+    const auto result = analyzeDualJSourceProgram("function f(v : VectorFloat64) -> Unit\n    discard take(v)\nend\n",
         authorities);
     const auto *record = findRecord(result.formation, "f");
     ok &= expect(record != nullptr &&
@@ -1417,8 +1410,7 @@ struct PermutationCase {
   }
   // Declared -> Analyzing -> Unavailable (recursion without provisional).
   {
-    const auto result = analyzeDualJSourceProgram(
-        "function f(n : Int64) -> Int64\n    f(n)\nend\n", authorities);
+    const auto result = analyzeDualJSourceProgram("function f(n : Int64) -> Int64\n    f(n)\nend\n", authorities);
     const auto *record = findRecord(result.formation, "f");
     ok &= expect(record != nullptr &&
                  record->state == SourceContractFormationState::Unavailable);

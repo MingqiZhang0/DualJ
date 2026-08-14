@@ -32,6 +32,26 @@ target_compile_features(DualJSemanticsTests
     cxx_std_20
 )
 
+add_executable(DualJTypeUniverseTests EXCLUDE_FROM_ALL
+  DualJ/Semantics/TypeUniverseTest.cpp
+)
+
+target_link_libraries(DualJTypeUniverseTests
+  PRIVATE
+    DualJSemantics
+)
+
+target_compile_features(DualJTypeUniverseTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-type-universe
+  COMMAND $<TARGET_FILE:DualJTypeUniverseTests>
+  DEPENDS DualJTypeUniverseTests
+  USES_TERMINAL
+)
+
 add_executable(DualJSemanticsRuntimeTests EXCLUDE_FROM_ALL
   DualJ/Semantics/PublicContractExplainTest.cpp
 )
@@ -322,5 +342,25 @@ target_compile_definitions(DualJSourceProgramReadinessTests
 add_custom_target(check-dualj-source-program-readiness
   COMMAND $<TARGET_FILE:DualJSourceProgramReadinessTests>
   DEPENDS DualJSourceProgramReadinessTests
+  USES_TERMINAL
+)
+
+add_executable(DualJSourceProgramTypeContextTests EXCLUDE_FROM_ALL
+  DualJ/Source/SourceProgramTypeContextTest.cpp
+)
+
+target_link_libraries(DualJSourceProgramTypeContextTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJSourceProgramTypeContextTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-source-program-type-context
+  COMMAND $<TARGET_FILE:DualJSourceProgramTypeContextTests>
+  DEPENDS DualJSourceProgramTypeContextTests
   USES_TERMINAL
 )

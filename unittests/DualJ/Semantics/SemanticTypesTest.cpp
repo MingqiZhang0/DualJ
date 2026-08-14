@@ -1,5 +1,6 @@
 #include "DualJ/Semantics/SemanticState.h"
 #include "DualJ/Semantics/SemanticTypes.h"
+#include "DualJ/Semantics/TypeUniverse.h"
 
 #include <array>
 #include <cstdint>
@@ -23,27 +24,92 @@ static_assert(BindingId{1} == BindingId{1});
 static_assert(BindingId{1} != BindingId{2});
 static_assert(BindingId{1} < BindingId{2});
 
+// Frozen builtin behavior table, queried through the unified
+// SemanticType semantics authority.
 static_assert(
-    assignmentModeForType(MvmTypeKind::Float64) ==
-    AssignmentMode::Copy);
+    intrinsicTypeSemantics(SemanticType::builtin(
+        BuiltinTypeKind::Float64))
+        ->assignmentMode == AssignmentMode::Copy);
 static_assert(
-    assignmentModeForType(MvmTypeKind::Int64) ==
-    AssignmentMode::Copy);
+    intrinsicTypeSemantics(SemanticType::builtin(
+        BuiltinTypeKind::Int64))
+        ->assignmentMode == AssignmentMode::Copy);
 static_assert(
-    assignmentModeForType(MvmTypeKind::Bool) ==
-    AssignmentMode::Copy);
+    intrinsicTypeSemantics(SemanticType::builtin(
+        BuiltinTypeKind::Bool))
+        ->assignmentMode == AssignmentMode::Copy);
 static_assert(
-    assignmentModeForType(MvmTypeKind::VectorFloat64) ==
-    AssignmentMode::Move);
+    intrinsicTypeSemantics(SemanticType::builtin(
+        BuiltinTypeKind::VectorFloat64))
+        ->assignmentMode == AssignmentMode::Move);
 
 static_assert(
-    !requiresCleanupForType(MvmTypeKind::Float64));
+    !intrinsicTypeSemantics(SemanticType::builtin(
+         BuiltinTypeKind::Float64))
+         ->requiresCleanup);
 static_assert(
-    !requiresCleanupForType(MvmTypeKind::Int64));
+    !intrinsicTypeSemantics(SemanticType::builtin(
+         BuiltinTypeKind::Int64))
+         ->requiresCleanup);
 static_assert(
-    !requiresCleanupForType(MvmTypeKind::Bool));
+    !intrinsicTypeSemantics(SemanticType::builtin(
+         BuiltinTypeKind::Bool))
+         ->requiresCleanup);
 static_assert(
-    requiresCleanupForType(MvmTypeKind::VectorFloat64));
+    intrinsicTypeSemantics(SemanticType::builtin(
+        BuiltinTypeKind::VectorFloat64))
+        ->requiresCleanup);
+
+// The builtin-only widening and the intrinsic query agree.
+static_assert(
+    builtinTypeSemantics(BuiltinTypeKind::VectorFloat64) ==
+    TypeSemantics{AssignmentMode::Move, true});
+
+// A nominal SemanticType has no intrinsic semantics. Unknown is never
+// guessed as Copy or no-cleanup. (Nominal VALUES only exist at runtime
+// from a real TypeUniverse -- identity constructors are closed -- so the
+// nominal-value assertions live in main(); the compile-time coverage
+// here keeps the structural facts.)
+static_assert(std::is_convertible_v<BuiltinTypeKind, SemanticType>);
+
+// SemanticType identity: builtin kinds keep their distinct identities,
+// and builtin/nominal variant tags never coincide.
+static_assert(SemanticType::builtin(BuiltinTypeKind::Float64) ==
+              SemanticType::builtin(BuiltinTypeKind::Float64));
+static_assert(SemanticType::builtin(BuiltinTypeKind::Float64) !=
+              SemanticType::builtin(BuiltinTypeKind::Int64));
+static_assert(
+    SemanticType::builtin(BuiltinTypeKind::Bool).asBuiltin() ==
+    BuiltinTypeKind::Bool);
+
+// Nominal type identity IDs form their own strong-ID families, disjoint
+// from the identity-domain family and from every value/binding/storage
+// family.
+static_assert(!std::is_same_v<TypeDeclarationId, NominalTypeInstanceId>);
+static_assert(!std::is_same_v<TypeDeclarationId, BindingId>);
+static_assert(!std::is_same_v<NominalTypeInstanceId, ValueInstanceId>);
+static_assert(!std::is_same_v<TypeUniverseId, BindingId>);
+static_assert(!std::is_same_v<TypeUniverseId, TypeDeclarationId>);
+static_assert(!std::is_same_v<TypeUniverseId, NominalTypeInstanceId>);
+static_assert(
+    !std::is_convertible_v<std::uint64_t, TypeUniverseId>);
+static_assert(
+    !std::is_convertible_v<std::uint64_t, TypeDeclarationId>);
+static_assert(
+    !std::is_convertible_v<std::uint64_t, NominalTypeInstanceId>);
+static_assert(
+    !std::is_constructible_v<TypeDeclarationId, std::uint64_t>);
+static_assert(
+    !std::is_constructible_v<NominalTypeInstanceId, std::uint64_t>);
+static_assert(!std::is_convertible_v<BindingId, TypeDeclarationId>);
+static_assert(!std::is_convertible_v<ValueInstanceId, TypeDeclarationId>);
+static_assert(!std::is_constructible_v<TypeDeclarationId, BindingId>);
+static_assert(
+    !std::is_convertible_v<TypeDeclarationId, NominalTypeInstanceId>);
+
+// SemanticType never implicitly degrades back into a builtin kind.
+static_assert(std::is_convertible_v<BuiltinTypeKind, SemanticType>);
+static_assert(!std::is_convertible_v<SemanticType, BuiltinTypeKind>);
 
 constexpr auto noneIdentity = IdentityState::none();
 constexpr auto exactZeroIdentity =
@@ -1565,6 +1631,52 @@ int main() {
 
   if (IdentityState::unknown().exactValue().has_value())
     return 12;
+
+  // Nominal identity values, obtained from the real authority (identity
+  // constructors are closed to ordinary code; there is no constexpr
+  // nominal fixture). A local numeric payload alone never identifies a
+  // nominal type: the same local payload in a different domain is a
+  // different type.
+  TypeUniverse universeA;
+  const auto declarationA = universeA.declareNominalType();
+  const auto instanceA = universeA.canonicalInstance(declarationA);
+  if (!instanceA.has_value())
+    return 13;
+  const auto nominalA = SemanticType::nominal(*instanceA);
+
+  // A nominal SemanticType has no intrinsic semantics; unknown is never
+  // guessed as Copy or no-cleanup.
+  if (intrinsicTypeSemantics(nominalA).has_value())
+    return 14;
+
+  // Builtin and nominal identities never coincide.
+  if (nominalA == SemanticType::builtin(BuiltinTypeKind::Float64))
+    return 15;
+
+  if (nominalA.kind() != SemanticType::Kind::Nominal)
+    return 16;
+
+  if (nominalA.asBuiltin().has_value())
+    return 17;
+
+  // Same domain, different local allocation: different identity.
+  const auto declarationA2 = universeA.declareNominalType();
+  const auto instanceA2 = universeA.canonicalInstance(declarationA2);
+  if (!instanceA2.has_value())
+    return 18;
+  if (SemanticType::nominal(*instanceA2) == nominalA)
+    return 19;
+
+  // Different domain, same local payload: different identity.
+  TypeUniverse universeB;
+  const auto declarationB = universeB.declareNominalType();
+  const auto instanceB = universeB.canonicalInstance(declarationB);
+  if (!instanceB.has_value())
+    return 20;
+  if (instanceA->local() != instanceB->local())
+    return 21;
+  if (SemanticType::nominal(*instanceB) == nominalA)
+    return 22;
 
   return 0;
 }

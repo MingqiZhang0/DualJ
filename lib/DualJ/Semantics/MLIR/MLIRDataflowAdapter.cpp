@@ -195,19 +195,23 @@ InitIdentityDenseAnalysis::visitOperation(
       llvm::cast<mlir::duj::BindingType>(
           assignment.getSource().getType());
 
-  std::optional<MvmTypeKind> irType;
-
+  // The adapter is a translator only: an IR binding kind string maps onto
+  // the corresponding builtin SemanticType. IR types are never the DualJ
+  // source type authority, and this mapping can only produce builtin
+  // semantic types — it cannot invent a nominal SemanticType.
   const llvm::StringRef kind =
       bindingType.getKind();
 
+  std::optional<SemanticType> irType;
+
   if (kind == "f64")
-    irType = MvmTypeKind::Float64;
+    irType = SemanticType::builtin(BuiltinTypeKind::Float64);
   else if (kind == "i64")
-    irType = MvmTypeKind::Int64;
+    irType = SemanticType::builtin(BuiltinTypeKind::Int64);
   else if (kind == "bool")
-    irType = MvmTypeKind::Bool;
+    irType = SemanticType::builtin(BuiltinTypeKind::Bool);
   else if (kind == "vector_f64")
-    irType = MvmTypeKind::VectorFloat64;
+    irType = SemanticType::builtin(BuiltinTypeKind::VectorFloat64);
 
   if (!irType.has_value()) {
     return assignment.emitOpError()

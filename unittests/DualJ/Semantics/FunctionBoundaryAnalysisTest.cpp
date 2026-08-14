@@ -32,8 +32,8 @@ constexpr FunctionParameterSemantic
 // Vector assignment is Move-semantic, but ordinary borrowed function entry
 // remains caller-retained. Assignment semantics cannot imply Consume.
 static_assert(
-    assignmentModeForType(
-        MvmTypeKind::VectorFloat64) ==
+    builtinTypeSemantics(BuiltinTypeKind::VectorFloat64)
+        .assignmentMode ==
     AssignmentMode::Move);
 
 constexpr auto borrowedVectorBoundary =
@@ -216,8 +216,8 @@ bool wholeSignatureBoundaryTestsHold() {
 
   // Whole-signature analysis must preserve the same constitutional
   // separation as single-parameter analysis.
-  if (assignmentModeForType(
-          MvmTypeKind::VectorFloat64) !=
+  if (builtinTypeSemantics(BuiltinTypeKind::VectorFloat64)
+          .assignmentMode !=
       AssignmentMode::Move)
     return false;
 

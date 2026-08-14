@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "DualJ/Semantics/SemanticTypes.h"
 #include "DualJ/Source/QuantitySymbol.h"
 
 namespace dualj::source {
@@ -49,6 +50,7 @@ enum class SourceTokenKind : std::uint8_t {
   KwContinue,
   KwTrue,
   KwFalse,
+  KwStruct,
   LeftParen,
   RightParen,
   LeftBrace,
@@ -97,6 +99,7 @@ enum class SourceSyntaxDiagnosticKind : std::uint8_t {
   ExpectedTypeReference,
   MissingEnd,
   UnmatchedElse,
+  NestedStructDeclarationUnsupported,
 };
 
 struct SourceSyntaxDiagnostic {
@@ -122,6 +125,15 @@ struct SourceParameterSyntax {
   SourceSpan span;
 };
 
+// One field line of a nominal struct declaration: a name and its type
+// spelling. Declaration order is preserved by the enclosing node's field
+// vector; this is source ordering metadata, never a physical layout.
+struct SourceFieldDeclarationSyntax {
+  std::string name;
+  SourceSpan nameSpan;
+  std::optional<SourceTypeReferenceSyntax> type;
+};
+
 struct SourceQuantityOccurrenceSyntax {
   QuantitySymbolId symbol;
   std::optional<DecimalQuantityLabel> label;
@@ -132,6 +144,7 @@ enum class SourceSyntaxKind : std::uint8_t {
   Error,
   Sequence,
   Function,
+  StructDeclaration,
   If,
   Return,
   Discard,
@@ -156,6 +169,11 @@ enum class SourceSyntaxKind : std::uint8_t {
 // This is the sole structural source representation for the Step 232 slice.
 // Fields are syntax-only: no result type, ownership, tail, or discardability
 // decision is stored here.
+//
+// StructDeclaration nodes carry their field lines in `fields` (declaration
+// order, name + type spelling only). Nominal identity, schema resolution,
+// and derived semantics live downstream in the program type context, never
+// in this syntax node.
 struct SourceSyntaxNode {
   SourceSyntaxKind kind;
   SourceSpan span;
@@ -164,6 +182,7 @@ struct SourceSyntaxNode {
   std::optional<SourceQuantityOccurrenceSyntax> quantityOccurrence;
   std::vector<SourceParameterSyntax> parameters;
   std::optional<SourceTypeReferenceSyntax> resultType;
+  std::vector<SourceFieldDeclarationSyntax> fields;
   std::vector<std::unique_ptr<SourceSyntaxNode>> children;
   bool blockForm = false;
 };
@@ -178,6 +197,13 @@ struct SourceParseResult {
 [[nodiscard]] SourceLexResult lexDualJSource(std::string_view source);
 
 [[nodiscard]] SourceParseResult parseDualJSource(std::string_view source);
+
+// The builtin type spellings of the source language. This is the single
+// spelling table: nominal type spellings are NOT resolved here; they
+// resolve against the program type namespace owned by the program type
+// context.
+[[nodiscard]] std::optional<semantics::BuiltinTypeKind>
+resolveBuiltinTypeSpelling(std::string_view spelling);
 
 } // namespace dualj::source
 

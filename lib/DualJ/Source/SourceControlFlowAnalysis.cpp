@@ -11,7 +11,10 @@ using namespace semantics;
 
 std::optional<SourceCleanupGuardKind>
 classifySourceOwnedCurrentCleanupGuard(const SourceBindingFlowFact &binding) {
-  if (!requiresCleanupForType(binding.core.type) ||
+  // Unknown type semantics are not a permission: an unresolvable type
+  // yields no guard classification rather than a guessed cleanup-free one.
+  const auto semantics = intrinsicTypeSemantics(binding.core.type);
+  if (!semantics.has_value() || !semantics->requiresCleanup ||
       binding.core.init == InitState::Uninitialized ||
       binding.ownership == SourceOwnershipFlowState::Borrowed ||
       binding.ownership == SourceOwnershipFlowState::NotApplicable)
@@ -32,6 +35,43 @@ classifySourceOwnedCurrentCleanupGuard(const SourceBindingFlowFact &binding) {
 }
 
 namespace {
+
+// Cleanup-driven ownership classification. Unknown type semantics are not
+// a permission: an unresolvable type is conservatively treated as
+// requiring cleanup ownership tracking, never as cleanup-free.
+[[nodiscard]] SourceOwnershipFlowState
+cleanupOwnershipForType(
+    SemanticType type,
+    SourceOwnershipFlowState whenRequiresCleanup) {
+  const auto semantics = intrinsicTypeSemantics(type);
+  const bool requiresCleanup =
+      !semantics.has_value() || semantics->requiresCleanup;
+  return requiresCleanup ? whenRequiresCleanup
+                         : SourceOwnershipFlowState::NotApplicable;
+}
+
+// Assignment-mode query over a semantic type. Unknown/unavailable type
+// semantics never authorize either mode.
+[[nodiscard]] bool hasAssignmentMode(SemanticType type,
+                                     AssignmentMode mode) {
+  const auto semantics = intrinsicTypeSemantics(type);
+  return semantics.has_value() && semantics->assignmentMode == mode;
+}
+
+// Cleanup query for claiming cleanup authority. Unknown type semantics
+// are not a permission: they never authorize claiming known cleanup
+// behavior.
+[[nodiscard]] bool knownToRequireCleanup(SemanticType type) {
+  const auto semantics = intrinsicTypeSemantics(type);
+  return semantics.has_value() && semantics->requiresCleanup;
+}
+
+// Conservative cleanup query for obligation installation: unknown type
+// semantics are treated as requiring cleanup, never as cleanup-free.
+[[nodiscard]] bool conservativelyRequiresCleanup(SemanticType type) {
+  const auto semantics = intrinsicTypeSemantics(type);
+  return !semantics.has_value() || semantics->requiresCleanup;
+}
 
 [[nodiscard]] bool earlier(SourceSpan lhs, SourceSpan rhs) {
   return lhs.begin.offset < rhs.begin.offset;
@@ -109,17 +149,12 @@ find(const SourceFlowEnvironment &environment, BindingId binding) {
   return nullptr;
 }
 
-[[nodiscard]] std::optional<MvmTypeKind>
+[[nodiscard]] std::optional<SemanticType>
 resolveType(const SourceTypeReferenceSyntax &type) {
-  if (type.spelling == "Int64")
-    return MvmTypeKind::Int64;
-  if (type.spelling == "Float64")
-    return MvmTypeKind::Float64;
-  if (type.spelling == "Bool")
-    return MvmTypeKind::Bool;
-  if (type.spelling == "VectorFloat64")
-    return MvmTypeKind::VectorFloat64;
-  return std::nullopt;
+  const auto builtin = resolveBuiltinTypeSpelling(type.spelling);
+  if (!builtin.has_value())
+    return std::nullopt;
+  return SemanticType::builtin(*builtin);
 }
 
 struct Value {
@@ -230,11 +265,11 @@ public:
                               InitState::Initialized, IdentityState::unknown()},
           {},
           declaration->span,
-          requiresCleanupForType(*type)
-              ? (parameterIsConsumed(position)
-                     ? SourceOwnershipFlowState::Owned
-                     : SourceOwnershipFlowState::Borrowed)
-              : SourceOwnershipFlowState::NotApplicable,
+          cleanupOwnershipForType(
+              *type,
+              parameterIsConsumed(position)
+                  ? SourceOwnershipFlowState::Owned
+                  : SourceOwnershipFlowState::Borrowed),
           IdentityState::unknown(), CallCapabilityValidity::Valid});
     }
     sortEnvironment(entry);
@@ -246,8 +281,8 @@ public:
     if (body.normal.reachable() && body.value.has_value() &&
         body.value->sourceBinding.has_value() &&
         body.value->type.kind == SourceFlowValueTypeKind::Mvm &&
-        assignmentModeForType(*body.value->type.mvmType) ==
-            AssignmentMode::Move) {
+        hasAssignmentMode(*body.value->type.mvmType,
+                          AssignmentMode::Move)) {
       const auto *source =
           find(*body.normal.environment, *body.value->sourceBinding);
       if (source != nullptr &&
@@ -479,6 +514,7 @@ private:
       break;
     case SourceSyntaxKind::MathematicalElementReference:
     case SourceSyntaxKind::MathematicalIterationReference:
+    case SourceSyntaxKind::StructDeclaration:
     case SourceSyntaxKind::Error:
       diagnose(SourceControlFlowDiagnosticKind::AnalysisIncomplete, node.span,
                "expression has no complete source flow authority");
@@ -737,9 +773,9 @@ private:
       if (moved) {
         fact.absentCauses =
             cause(SourceAbsentCause::MovedFrom, node.span);
-        fact.ownership = requiresCleanupForType(fact.core.type)
-                             ? SourceOwnershipFlowState::Borrowed
-                             : SourceOwnershipFlowState::NotApplicable;
+        fact.ownership =
+            cleanupOwnershipForType(fact.core.type,
+                                    SourceOwnershipFlowState::Borrowed);
       }
     }
     for (const auto &transfer : application.ownershipTransfers)
@@ -771,7 +807,7 @@ private:
                                : CallArgumentOwnership::Borrowed,
                            produced.contract.ownership == ResultOwnership::Owned &&
                                produced.type.kind == FunctionResultValueTypeKind::Mvm &&
-                               requiresCleanupForType(*produced.type.mvmType),
+                               knownToRequireCleanup(*produced.type.mvmType),
                            true, CallCapabilityValidity::Valid};
     }
     return result;
@@ -803,9 +839,8 @@ private:
                 node.nameSpan.value_or(node.span)),
           declaration == nullptr ? node.nameSpan.value_or(node.span)
                                  : declaration->span,
-          requiresCleanupForType(*rhs.value->type.mvmType)
-              ? SourceOwnershipFlowState::Owned
-              : SourceOwnershipFlowState::NotApplicable});
+          cleanupOwnershipForType(*rhs.value->type.mvmType,
+                                  SourceOwnershipFlowState::Owned)});
       sortEnvironment(environment);
       destination = find(environment, *target->binding);
     }
@@ -819,7 +854,7 @@ private:
     const bool selfAssignment =
         rhs.value->sourceBinding == destination->core.binding;
     if (rhs.value->sourceBinding.has_value() && !selfAssignment &&
-        assignmentModeForType(destination->core.type) == AssignmentMode::Move) {
+        hasAssignmentMode(destination->core.type, AssignmentMode::Move)) {
       const auto *source = find(environment, *rhs.value->sourceBinding);
       if (source == nullptr ||
           source->ownership != SourceOwnershipFlowState::Owned) {
@@ -854,8 +889,8 @@ private:
         if (updated.init == InitState::Initialized)
           flow->absentCauses = {};
       }
-      if (assignmentModeForType(destination->core.type) ==
-              AssignmentMode::Move &&
+      if (hasAssignmentMode(destination->core.type,
+                            AssignmentMode::Move) &&
           sourceBinding != destination->core.binding) {
         auto *source = find(environment, sourceBinding);
         destination->ownership = source->ownership;
@@ -869,7 +904,7 @@ private:
       destination->core.init = InitState::Initialized;
       destination->core.identity = IdentityState::unknown();
       destination->absentCauses = {};
-      if (requiresCleanupForType(destination->core.type))
+      if (conservativelyRequiresCleanup(destination->core.type))
         destination->ownership = SourceOwnershipFlowState::Owned;
     }
     rhs.value = Value{SourceFlowValueType::unit(), std::nullopt};
@@ -910,9 +945,7 @@ private:
                             InitState::Uninitialized, IdentityState::none()},
         cause(SourceAbsentCause::NeverInitialized, declaration->span),
         declaration->span,
-        requiresCleanupForType(*type)
-            ? SourceOwnershipFlowState::Owned
-            : SourceOwnershipFlowState::NotApplicable};
+        cleanupOwnershipForType(*type, SourceOwnershipFlowState::Owned)};
     result.normal.environment->bindings.push_back(fact);
     sortEnvironment(*result.normal.environment);
     if (initializer.has_value()) {
@@ -937,7 +970,7 @@ private:
             if (updated.init == InitState::Initialized)
               item->absentCauses = {};
           }
-          if (assignmentModeForType(*type) == AssignmentMode::Move) {
+          if (hasAssignmentMode(*type, AssignmentMode::Move)) {
             auto *source =
                 find(*result.normal.environment, *initializer->sourceBinding);
             if (source->ownership != SourceOwnershipFlowState::Owned) {
@@ -966,7 +999,7 @@ private:
         installed->core.init = InitState::Initialized;
         installed->core.identity = IdentityState::unknown();
         installed->absentCauses = {};
-        if (requiresCleanupForType(installed->core.type))
+        if (conservativelyRequiresCleanup(installed->core.type))
           installed->ownership = SourceOwnershipFlowState::Owned;
       }
     }
@@ -1041,8 +1074,8 @@ private:
     if (operand.normal.reachable() && operand.value.has_value()) {
       if (operand.value->sourceBinding.has_value() &&
           operand.value->type.kind == SourceFlowValueTypeKind::Mvm &&
-          assignmentModeForType(*operand.value->type.mvmType) ==
-              AssignmentMode::Move) {
+          hasAssignmentMode(*operand.value->type.mvmType,
+                            AssignmentMode::Move)) {
         auto *source =
             find(*operand.normal.environment, *operand.value->sourceBinding);
         if (source->ownership == SourceOwnershipFlowState::Owned) {
@@ -1131,7 +1164,7 @@ private:
   [[nodiscard]] Effect analyzeLoopBody(const SourceSyntaxNode &node,
                                        const SourceFlowEnvironment &head,
                                        SourceLoopTargetId target,
-                                       std::optional<MvmTypeKind> binderType) {
+                                       std::optional<SemanticType> binderType) {
     SourceFlowEnvironment bodyEntry = head;
     if (node.kind == SourceSyntaxKind::For) {
       const auto *binder =
@@ -1145,9 +1178,8 @@ private:
                               InitState::Initialized, IdentityState::unknown()},
           {},
           binder->span,
-          requiresCleanupForType(*binderType)
-              ? SourceOwnershipFlowState::Owned
-              : SourceOwnershipFlowState::NotApplicable});
+          cleanupOwnershipForType(*binderType,
+                                  SourceOwnershipFlowState::Owned)});
       sortEnvironment(bodyEntry);
     }
     loopStack_.push_back(target);
@@ -1162,7 +1194,7 @@ private:
                                    SourceNormalFlow incoming) {
     const auto target = loopTarget(node.span);
     Effect result;
-    std::optional<MvmTypeKind> binderType;
+    std::optional<SemanticType> binderType;
     SourceFlowEnvironment entry;
     if (node.kind == SourceSyntaxKind::For) {
       auto iterable = analyze(*node.children[0], std::move(incoming), true);
@@ -1340,7 +1372,11 @@ bool isSourceFlowEnvironmentWellFormed(
     if (binding.core.init != InitState::Initialized &&
         binding.absentCauses.bits == 0)
       return false;
-    if (requiresCleanupForType(binding.core.type)) {
+    const auto bindingSemantics =
+        intrinsicTypeSemantics(binding.core.type);
+    if (!bindingSemantics.has_value())
+      return false;
+    if (bindingSemantics->requiresCleanup) {
       if (binding.ownership == SourceOwnershipFlowState::NotApplicable)
         return false;
     } else if (binding.ownership != SourceOwnershipFlowState::NotApplicable) {

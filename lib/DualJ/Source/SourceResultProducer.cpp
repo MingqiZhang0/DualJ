@@ -249,8 +249,14 @@ public:
       return {SourceFlowIterationResolutionKind::Invalid, std::nullopt};
     // Match the existing narrow parameter adapter: Copy-semantic values are
     // independently readable; the aggregate fallback is caller-retained.
+    // Unknown type semantics are not a permission: they resolve to the
+    // caller-retained fallback, never to an owned independent read.
+    const auto iterableSemantics =
+        semantics::intrinsicTypeSemantics(*iterable.mvmType);
     const auto ownership =
-        assignmentModeForType(*iterable.mvmType) == AssignmentMode::Copy
+        iterableSemantics.has_value() &&
+                iterableSemantics->assignmentMode ==
+                    semantics::AssignmentMode::Copy
             ? FunctionResultOwnership::Owned
             : FunctionResultOwnership::Borrowed;
     const auto relation =
@@ -371,15 +377,10 @@ void restoreConcreteIterationState(Frame &frame, ConcreteIterationState state) {
 resolveSemanticType(const SourceTypeReferenceSyntax &type) {
   if (type.spelling == "Unit")
     return FunctionResultValueType::unit();
-  if (type.spelling == "Int64")
-    return FunctionResultValueType::mvm(MvmTypeKind::Int64);
-  if (type.spelling == "Float64")
-    return FunctionResultValueType::mvm(MvmTypeKind::Float64);
-  if (type.spelling == "Bool")
-    return FunctionResultValueType::mvm(MvmTypeKind::Bool);
-  if (type.spelling == "VectorFloat64")
-    return FunctionResultValueType::mvm(MvmTypeKind::VectorFloat64);
-  return std::nullopt;
+  const auto builtin = resolveBuiltinTypeSpelling(type.spelling);
+  if (!builtin.has_value())
+    return std::nullopt;
+  return FunctionResultValueType::mvm(*builtin);
 }
 
 [[nodiscard]] TypedValue unitValue(SourceSpan span) {
@@ -701,7 +702,8 @@ private:
     const auto mvmType = *type.mvmType;
     frame.values.push_back(ValueRecord{value, mvmType, std::nullopt});
     frame.provenance.push_back(ValueLifetimeProvenance::localRoot(value));
-    if (requiresCleanupForType(mvmType))
+    const auto mvmSemantics = semantics::intrinsicTypeSemantics(mvmType);
+    if (!mvmSemantics.has_value() || mvmSemantics->requiresCleanup)
       frame.cleanup.push_back(
           CleanupObligation{value, frame.scope, binding, true});
     return TypedValue{type,     FunctionResultOwnership::Owned,
@@ -712,7 +714,7 @@ private:
 
   [[nodiscard]] Binding
   registerParameter(Frame &frame, const SourceParameterSyntax &parameter,
-                    FunctionParameterIndex index, MvmTypeKind type,
+                    FunctionParameterIndex index, SemanticType type,
                     BindingId binding, LexicalScopeId lexicalScope,
                     FunctionParameterEntryDisposition disposition) {
     const auto value = newValue(frame);
@@ -726,7 +728,10 @@ private:
       // entry: the body owns the value and carries its cleanup
       // responsibility. This is declared boundary semantics, never body
       // inference.
-      if (requiresCleanupForType(type))
+      const auto parameterSemantics =
+          semantics::intrinsicTypeSemantics(type);
+      if (!parameterSemantics.has_value() ||
+          parameterSemantics->requiresCleanup)
         frame.cleanup.push_back(
             CleanupObligation{value, frame.scope, binding, true});
       return Binding{parameter.name, lexicalScope, fact,
@@ -870,9 +875,15 @@ private:
                       return true;
                   return false;
                 }()
-              : requiresCleanupForType(flow.core.type) &&
-                    flow.ownership != SourceOwnershipFlowState::Borrowed &&
-                    flow.core.init != InitState::Uninitialized});
+              : [&]() {
+                  const auto semantics =
+                      semantics::intrinsicTypeSemantics(flow.core.type);
+                  return (!semantics.has_value() ||
+                          semantics->requiresCleanup) &&
+                         flow.ownership !=
+                             SourceOwnershipFlowState::Borrowed &&
+                         flow.core.init != InitState::Uninitialized;
+                }()});
     }
     std::sort(
         snapshots.begin(), snapshots.end(),
@@ -1322,6 +1333,7 @@ private:
       return analyzeCall(node, demanded, reachable, frame);
     case SourceSyntaxKind::Binary:
       return analyzeBinary(node, demanded, reachable, frame);
+    case SourceSyntaxKind::StructDeclaration:
     case SourceSyntaxKind::Error: {
       Effect effect;
       effect.incomplete = true;
@@ -1558,7 +1570,15 @@ private:
       return false;
     }
 
-    const auto mode = assignmentModeForType(source.type);
+    const auto sourceSemantics =
+        semantics::intrinsicTypeSemantics(source.type);
+    if (!sourceSemantics.has_value()) {
+      addDiagnostic(frame, SourceDiagnosticKind::AssignmentTransferUnavailable,
+                    span, "assignment source type semantics are unavailable");
+      return false;
+    }
+
+    const auto mode = sourceSemantics->assignmentMode;
     if (source.binding == destination.fact.binding) {
       if (mode == AssignmentMode::Copy) {
         const auto copied = selfAssignCopyWithFreshValue(

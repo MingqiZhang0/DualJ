@@ -27,7 +27,7 @@ struct UninitializedDiagnosticFact {
 
 struct BindingFact {
   BindingId binding;
-  MvmTypeKind type;
+  SemanticType type;
   InitState init;
   IdentityState identity;
 
@@ -47,7 +47,7 @@ struct UninitializedBindingResult {
 [[nodiscard]] constexpr UninitializedBindingResult
 declareUninitializedBinding(
     BindingId binding,
-    MvmTypeKind type) {
+    SemanticType type) {
   return UninitializedBindingResult{
       BindingFact{
           binding,
@@ -81,7 +81,7 @@ isStraightLineBindingFactWellFormed(const BindingFact& fact) {
 
 struct ValueRecord {
   ValueInstanceId value;
-  MvmTypeKind type;
+  SemanticType type;
   std::optional<StorageObjectId> storage;
 
   friend constexpr bool operator==(const ValueRecord&,
@@ -143,7 +143,10 @@ copyAssignIntoUninitialized(std::span<const ValueRecord> valueRegistry,
   if (source.type != destination.type)
     return std::nullopt;
 
-  if (assignmentModeForType(source.type) != AssignmentMode::Copy)
+  const auto sourceSemantics =
+      intrinsicTypeSemantics(source.type);
+  if (!sourceSemantics.has_value() ||
+      sourceSemantics->assignmentMode != AssignmentMode::Copy)
     return std::nullopt;
 
   const auto sourceValue = source.identity.exactValue();
@@ -216,7 +219,10 @@ moveBindingIdentityIntoUninitialized(
   if (source.type != destination.type)
     return std::nullopt;
 
-  if (assignmentModeForType(source.type) != AssignmentMode::Move)
+  const auto sourceSemantics =
+      intrinsicTypeSemantics(source.type);
+  if (!sourceSemantics.has_value() ||
+      sourceSemantics->assignmentMode != AssignmentMode::Move)
     return std::nullopt;
 
   const auto sourceValue = source.identity.exactValue();
@@ -420,7 +426,12 @@ retireOldDestinationForOverwrite(
   if (!retiredDestination.has_value())
     return std::nullopt;
 
-  if (requiresCleanupForType(destination.type)) {
+  const auto destinationSemantics =
+      intrinsicTypeSemantics(destination.type);
+  if (!destinationSemantics.has_value())
+    return std::nullopt;
+
+  if (destinationSemantics->requiresCleanup) {
     const auto retiredCleanup =
         retireActiveCleanupForOverwrite(
             cleanupRegistry,
@@ -469,7 +480,10 @@ copyAssignOverwritingInitializedDestination(
   if (source.type != destination.type)
     return std::nullopt;
 
-  if (assignmentModeForType(source.type) != AssignmentMode::Copy)
+  const auto copySemantics =
+      intrinsicTypeSemantics(source.type);
+  if (!copySemantics.has_value() ||
+      copySemantics->assignmentMode != AssignmentMode::Copy)
     return std::nullopt;
 
   const auto retirement =
@@ -569,7 +583,10 @@ moveAssignOverwritingInitializedDestination(
   if (source.type != destination.type)
     return std::nullopt;
 
-  if (assignmentModeForType(source.type) != AssignmentMode::Move)
+  const auto moveSemantics =
+      intrinsicTypeSemantics(source.type);
+  if (!moveSemantics.has_value() ||
+      moveSemantics->assignmentMode != AssignmentMode::Move)
     return std::nullopt;
 
   const auto retirement =
@@ -628,8 +645,11 @@ stageVectorSelfAssignment(
       binding.init != InitState::Initialized)
     return std::nullopt;
 
-  if (assignmentModeForType(binding.type) != AssignmentMode::Move ||
-      !requiresCleanupForType(binding.type))
+  const auto stagingSemantics =
+      intrinsicTypeSemantics(binding.type);
+  if (!stagingSemantics.has_value() ||
+      stagingSemantics->assignmentMode != AssignmentMode::Move ||
+      !stagingSemantics->requiresCleanup)
     return std::nullopt;
 
   const auto value = binding.identity.exactValue();
@@ -709,8 +729,11 @@ reinstallVectorSelfAssignmentFromStaging(
       binding.identity != IdentityState::none())
     return std::nullopt;
 
-  if (assignmentModeForType(binding.type) != AssignmentMode::Move ||
-      !requiresCleanupForType(binding.type))
+  const auto reinstallSemantics =
+      intrinsicTypeSemantics(binding.type);
+  if (!reinstallSemantics.has_value() ||
+      reinstallSemantics->assignmentMode != AssignmentMode::Move ||
+      !reinstallSemantics->requiresCleanup)
     return std::nullopt;
 
   bool matchingValueRecord = false;
@@ -855,7 +878,12 @@ initializeFreshValueIntoUninitializedBinding(
       IdentityState::exact(freshValue),
   };
 
-  if (requiresCleanupForType(binding.type)) {
+  const auto initializedBindingSemantics =
+      intrinsicTypeSemantics(binding.type);
+  if (!initializedBindingSemantics.has_value())
+    return std::nullopt;
+
+  if (initializedBindingSemantics->requiresCleanup) {
     return FreshInitializationResult{
         initializedBinding,
         createdValue,
@@ -933,8 +961,11 @@ selfAssignCopyWithFreshValue(
       binding.init != InitState::Initialized)
     return std::nullopt;
 
-  if (assignmentModeForType(binding.type) != AssignmentMode::Copy ||
-      requiresCleanupForType(binding.type))
+  const auto selfAssignSemantics =
+      intrinsicTypeSemantics(binding.type);
+  if (!selfAssignSemantics.has_value() ||
+      selfAssignSemantics->assignmentMode != AssignmentMode::Copy ||
+      selfAssignSemantics->requiresCleanup)
     return std::nullopt;
 
   const auto retirement =

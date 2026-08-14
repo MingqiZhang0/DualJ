@@ -42,14 +42,19 @@ public:
   query(const SourceDiscardQuery &query) const override {
     if (query.type.kind == FunctionResultValueTypeKind::Unit)
       return SourceDiscardabilityDecision::Allowed;
-    switch (*query.type.mvmType) {
-    case MvmTypeKind::Int64:
+    // This test authority is deliberately builtin-only: the explicit
+    // builtin projection fails for nominal types, which are Unknown here.
+    const auto builtin = query.type.mvmType->asBuiltin();
+    if (!builtin.has_value())
+      return SourceDiscardabilityDecision::Unknown;
+    switch (*builtin) {
+    case BuiltinTypeKind::Int64:
       return SourceDiscardabilityDecision::Allowed;
-    case MvmTypeKind::Float64:
+    case BuiltinTypeKind::Float64:
       return SourceDiscardabilityDecision::Allowed;
-    case MvmTypeKind::Bool:
+    case BuiltinTypeKind::Bool:
       return SourceDiscardabilityDecision::Forbidden;
-    case MvmTypeKind::VectorFloat64:
+    case BuiltinTypeKind::VectorFloat64:
       return SourceDiscardabilityDecision::Unknown;
     }
     return SourceDiscardabilityDecision::Unknown;

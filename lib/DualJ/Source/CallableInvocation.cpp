@@ -88,12 +88,24 @@ CallSiteApplicationOutcome applyCanonicalCallSite(
       return fail(CallSiteDiagnosticKind::OwnershipTransferUnavailable,
                   argument.span,
                   "Consume requires a definite owned ValueInstance", index);
-    if (argument.type.kind == FunctionResultValueTypeKind::Mvm &&
-        requiresCleanupForType(*argument.type.mvmType) &&
-        !argument.ownsCleanupResponsibility)
-      return fail(CallSiteDiagnosticKind::OwnershipTransferUnavailable,
-                  argument.span,
-                  "Consume requires the unique cleanup responsibility", index);
+    if (argument.type.kind == FunctionResultValueTypeKind::Mvm) {
+      // Consume of a value with cleanup semantics requires the unique
+      // cleanup responsibility. Nominal types carry no intrinsic
+      // semantics; without a TypeUniverse their cleanup requirement is
+      // unavailable and the transfer cannot be authorized.
+      const auto argumentSemantics =
+          semantics::intrinsicTypeSemantics(*argument.type.mvmType);
+      if (!argumentSemantics.has_value())
+        return fail(CallSiteDiagnosticKind::OwnershipTransferUnavailable,
+                    argument.span,
+                    "Consume requires known type cleanup semantics", index);
+      if (argumentSemantics->requiresCleanup &&
+          !argument.ownsCleanupResponsibility)
+        return fail(CallSiteDiagnosticKind::OwnershipTransferUnavailable,
+                    argument.span,
+                    "Consume requires the unique cleanup responsibility",
+                    index);
+    }
   }
 
   std::vector<IdentityState> consumedRoots;

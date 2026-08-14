@@ -37,8 +37,17 @@ transferDataflowAssignment(
   if (source->init != InitState::Initialized)
     return std::nullopt;
 
+  // Nominal types carry no intrinsic semantics; without a TypeUniverse
+  // their assignment mode is unavailable and the transfer cannot be
+  // decided. Unavailable is never guessed as Copy or Move.
+  const auto sourceSemantics =
+      intrinsicTypeSemantics(source->type);
+
+  if (!sourceSemantics.has_value())
+    return std::nullopt;
+
   const AssignmentMode mode =
-      assignmentModeForType(source->type);
+      sourceSemantics->assignmentMode;
 
   DataflowEnvironment after = before;
 

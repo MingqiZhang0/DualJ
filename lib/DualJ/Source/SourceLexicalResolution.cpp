@@ -552,6 +552,11 @@ private:
     case SourceSyntaxKind::BoolLiteral:
     case SourceSyntaxKind::UnitLiteral:
     case SourceSyntaxKind::Error: return;
+    // Nominal struct declarations introduce no value bindings: type names
+    // live in the separate program type namespace owned by the program
+    // type context, never in this value/callable lexical namespace. A
+    // value binding and a nominal type may therefore share a spelling.
+    case SourceSyntaxKind::StructDeclaration: return;
     }
   }
 

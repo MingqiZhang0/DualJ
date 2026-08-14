@@ -7,6 +7,7 @@ add_library(DualJSourceFrontend STATIC
   SourceResultProducer.cpp
   SourceCallableContractFormation.cpp
   SourceProgramReadiness.cpp
+  SourceProgramTypeContext.cpp
 )
 
 target_include_directories(DualJSourceFrontend

@@ -136,6 +136,7 @@ private:
       else if (text == "continue") kind = SourceTokenKind::KwContinue;
       else if (text == "true") kind = SourceTokenKind::KwTrue;
       else if (text == "false") kind = SourceTokenKind::KwFalse;
+      else if (text == "struct") kind = SourceTokenKind::KwStruct;
       add(kind, begin);
       return;
     }
@@ -430,6 +431,15 @@ private:
 
   [[nodiscard]] std::unique_ptr<SourceSyntaxNode> parseStatement() {
     if (match(SourceTokenKind::KwFunction)) return parseFunction(previous());
+    if (match(SourceTokenKind::KwStruct)) {
+      auto declaration = parseStruct(previous());
+      if (blockDepth_ != 0)
+        diagnose(
+            SourceSyntaxDiagnosticKind::NestedStructDeclarationUnsupported,
+            declaration->span,
+            "struct declarations are only supported at the root level");
+      return declaration;
+    }
     if (match(SourceTokenKind::KwIf)) return parseIf(previous());
     if (match(SourceTokenKind::KwReturn)) return parseReturn(previous());
     if (match(SourceTokenKind::KwDiscard)) return parseDiscard(previous());
@@ -482,6 +492,7 @@ private:
                      SourcePosition begin) {
     auto sequence =
         makeNode(SourceSyntaxKind::Sequence, spanFrom(begin, begin));
+    ++blockDepth_;
     skipSeparators();
     while (!check(SourceTokenKind::EndOfFile)) {
       bool stop = false;
@@ -494,10 +505,71 @@ private:
       sequence->children.push_back(parseStatement());
       skipSeparators();
     }
+    --blockDepth_;
     sequence->span.end = sequence->children.empty()
                              ? current().span.begin
                              : sequence->children.back()->span.end;
     return sequence;
+  }
+
+  // A root-level nominal struct declaration:
+  //
+  //   struct Name
+  //     field: Type
+  //     ...
+  //   end
+  //
+  // The parser records spellings only. Nominal identity, field schema
+  // resolution, recursion validation, and derived semantics are all
+  // formed downstream by the program type context; nothing here decides
+  // any semantic property.
+  [[nodiscard]] std::unique_ptr<SourceSyntaxNode>
+  parseStruct(const SourceToken& start) {
+    auto node = makeNode(SourceSyntaxKind::StructDeclaration, start.span);
+    if (check(SourceTokenKind::Identifier)) {
+      const auto name = advance();
+      node->text = name.text;
+      node->nameSpan = name.span;
+    } else
+      diagnose(SourceSyntaxDiagnosticKind::ExpectedIdentifier,
+               current().span, "expected nominal struct name");
+    if (!atLineEnd())
+      diagnose(SourceSyntaxDiagnosticKind::UnexpectedToken, current().span,
+               "expected a line boundary before struct body");
+    skipSeparators();
+    while (!check(SourceTokenKind::EndOfFile) &&
+           !check(SourceTokenKind::KwEnd)) {
+      if (check(SourceTokenKind::Identifier)) {
+        const auto name = advance();
+        SourceFieldDeclarationSyntax field;
+        field.name = name.text;
+        field.nameSpan = name.span;
+        if (consume(SourceTokenKind::Colon,
+                    SourceSyntaxDiagnosticKind::UnexpectedToken,
+                    "expected ':' after field name"))
+          field.type = parseTypeReference();
+        if (!atLineEnd())
+          diagnose(SourceSyntaxDiagnosticKind::UnexpectedToken,
+                   current().span,
+                   "expected a line boundary after field declaration");
+        node->fields.push_back(std::move(field));
+      } else {
+        diagnose(SourceSyntaxDiagnosticKind::ExpectedIdentifier,
+                 current().span, "expected a field name or end");
+        // Recovery: always make progress; the enclosing line's remaining
+        // tokens are skipped by the separator handling below.
+        advance();
+      }
+      skipSeparators();
+    }
+    if (match(SourceTokenKind::KwEnd))
+      node->span.end = previous().span.end;
+    else {
+      diagnose(SourceSyntaxDiagnosticKind::MissingEnd, current().span,
+               "struct is missing end");
+      node->span.end = current().span.end;
+    }
+    return node;
   }
 
   [[nodiscard]] std::unique_ptr<SourceSyntaxNode>
@@ -753,6 +825,7 @@ private:
 
   std::vector<SourceToken> tokens_;
   std::size_t index_ = 0;
+  std::uint32_t blockDepth_ = 0;
   std::vector<std::unique_ptr<SourceSyntaxNode>> roots_;
   std::vector<SourceSyntaxDiagnostic> diagnostics_;
 };
@@ -765,6 +838,16 @@ SourceLexResult lexDualJSource(std::string_view source) {
 
 SourceParseResult parseDualJSource(std::string_view source) {
   return Parser{lexDualJSource(source)}.run();
+}
+
+std::optional<semantics::BuiltinTypeKind>
+resolveBuiltinTypeSpelling(std::string_view spelling) {
+  using semantics::BuiltinTypeKind;
+  if (spelling == "Int64") return BuiltinTypeKind::Int64;
+  if (spelling == "Float64") return BuiltinTypeKind::Float64;
+  if (spelling == "Bool") return BuiltinTypeKind::Bool;
+  if (spelling == "VectorFloat64") return BuiltinTypeKind::VectorFloat64;
+  return std::nullopt;
 }
 
 } // namespace dualj::source

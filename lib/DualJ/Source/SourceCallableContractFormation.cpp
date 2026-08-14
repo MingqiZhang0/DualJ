@@ -1062,8 +1062,15 @@ SourceProgramContractAnalysis analyzeDualJSourceProgram(
                               semantics::CanonicalCallableContract>>
         declaredContracts) {
   auto parsed = parseDualJSource(source);
-  auto lexical = resolveSourceSyntaxLexically(parsed);
   SourceProgramContractAnalysis result;
+  // One analysis = one fresh process-unique semantic identity domain =
+  // one coherent TypeUniverse authority. Nominal type formation runs
+  // before any consuming stage. The context is formed once here and
+  // then shared read-only through the result.
+  auto typeContext = std::make_unique<SourceProgramTypeContext>();
+  typeContext->formNominalTypes(parsed);
+  result.typeContext = std::move(typeContext);
+  auto lexical = resolveSourceSyntaxLexically(parsed);
   result.formation =
       formSourceCallableContracts(parsed, lexical, authorities, declaredContracts);
   // The formation table is the sole internal-callable owner on this path;

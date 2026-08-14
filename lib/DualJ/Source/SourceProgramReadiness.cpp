@@ -52,6 +52,7 @@ classifySourceProgramDiagnostic(SourceSyntaxDiagnosticKind kind) {
   case SourceSyntaxDiagnosticKind::ExpectedTypeReference:
   case SourceSyntaxDiagnosticKind::MissingEnd:
   case SourceSyntaxDiagnosticKind::UnmatchedElse:
+  case SourceSyntaxDiagnosticKind::NestedStructDeclarationUnsupported:
     return SourceProgramDiagnosticDisposition::SourceInvalid;
   }
 }
@@ -156,6 +157,19 @@ classifySourceProgramDiagnostic(SourceContractFormationDiagnosticKind kind) {
   }
 }
 
+SourceProgramDiagnosticDisposition
+classifySourceProgramDiagnostic(SourceNominalFormationDiagnosticKind kind) {
+  // Every nominal formation diagnostic is a source validity error: the
+  // declarations contradict the frozen nominal type formation rules.
+  switch (kind) {
+  case SourceNominalFormationDiagnosticKind::DuplicateNominalTypeName:
+  case SourceNominalFormationDiagnosticKind::DuplicateFieldName:
+  case SourceNominalFormationDiagnosticKind::UnknownFieldType:
+  case SourceNominalFormationDiagnosticKind::RecursiveByValueTypeCycle:
+    return SourceProgramDiagnosticDisposition::SourceInvalid;
+  }
+}
+
 CompilationUnitCheckStatus deriveCompilationUnitCheckStatus(
     const SourceProgramContractAnalysis &analysis) {
   bool unavailable = false;
@@ -169,6 +183,11 @@ CompilationUnitCheckStatus deriveCompilationUnitCheckStatus(
     if (absorb(classifySourceProgramDiagnostic(diagnostic.kind)) ==
         CompilationUnitCheckStatus::Invalid)
       return CompilationUnitCheckStatus::Invalid;
+  if (analysis.typeContext)
+    for (const auto &diagnostic : analysis.typeContext->diagnostics())
+      if (absorb(classifySourceProgramDiagnostic(diagnostic.kind)) ==
+          CompilationUnitCheckStatus::Invalid)
+        return CompilationUnitCheckStatus::Invalid;
   for (const auto &diagnostic : analysis.program.lexical.diagnostics)
     if (absorb(classifySourceProgramDiagnostic(diagnostic.kind)) ==
         CompilationUnitCheckStatus::Invalid)

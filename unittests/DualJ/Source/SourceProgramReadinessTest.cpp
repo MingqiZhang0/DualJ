@@ -997,8 +997,7 @@ namespace {
 
   {
     // Reachable external: complete contract, missing runtime binding.
-    const auto program = analyzeDualJSourceProgramSemantics(
-        fixture("program_external_call.duj"), authorities);
+    const auto program = analyzeDualJSourceProgramSemantics(fixture("program_external_call.duj"), authorities);
     ++realSourceFixtures;
     ++externalBindingCases;
     ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
@@ -1040,8 +1039,7 @@ namespace {
 
   {
     // Unreachable external with no binding: readiness unaffected.
-    const auto program = analyzeDualJSourceProgramSemantics(
-        fixture("program_external_unreachable.duj"), authorities);
+    const auto program = analyzeDualJSourceProgramSemantics(fixture("program_external_unreachable.duj"), authorities);
     ++realSourceFixtures;
     ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
     const auto main = findFunctionSymbol(program, "main", true);

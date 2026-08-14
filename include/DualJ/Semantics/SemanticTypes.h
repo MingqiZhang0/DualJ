@@ -1,19 +1,32 @@
 #ifndef DUALJ_SEMANTICS_SEMANTICTYPES_H
 #define DUALJ_SEMANTICS_SEMANTICTYPES_H
 
+#include <atomic>
 #include <compare>
 #include <cstdlib>
 #include <cstdint>
 #include <optional>
+#include <variant>
 
 namespace dualj::semantics {
 
-enum class MvmTypeKind : std::uint8_t {
+// BuiltinTypeKind is the closed set of language-built-in value types.
+//
+// It is deliberately NOT the semantic type universe. SemanticType (below)
+// is the unified semantic type identity that builtin and future nominal
+// types both inhabit. BuiltinTypeKind is only the builtin projection of
+// that universe.
+enum class BuiltinTypeKind : std::uint8_t {
   Float64,
   Int64,
   Bool,
   VectorFloat64,
 };
+
+// Compatibility alias for the pre-universe name. BuiltinTypeKind is the
+// authority; this alias exists so existing builtin-only call sites keep
+// compiling during the migration. Removal: once no consumer names it.
+using MvmTypeKind = BuiltinTypeKind;
 
 enum class AssignmentMode : std::uint8_t {
   Copy,
@@ -26,31 +39,41 @@ enum class InitState : std::uint8_t {
   MaybeInitialized,
 };
 
-[[nodiscard]] constexpr AssignmentMode
-assignmentModeForType(MvmTypeKind type) {
+// TypeSemantics are the derived semantic properties of a type.
+//
+// Type identity is NEVER derived from TypeSemantics: two distinct types
+// may carry identical TypeSemantics and remain distinct types.
+struct TypeSemantics {
+  AssignmentMode assignmentMode;
+  bool requiresCleanup;
+
+  friend constexpr bool operator==(TypeSemantics,
+                                   TypeSemantics) = default;
+};
+
+// Intrinsic semantics of the builtin types.
+//
+// This is the frozen builtin behavior table, moved verbatim from the
+// historical assignmentModeForType/requiresCleanupForType pair:
+//
+//   Float64:       Copy, no cleanup
+//   Int64:         Copy, no cleanup
+//   Bool:          Copy, no cleanup
+//   VectorFloat64: Move, cleanup
+//
+// Copy/Move are source type semantics. This query therefore takes no
+// policy, target, device, runtime-size, or representation input, and it
+// never will.
+[[nodiscard]] constexpr TypeSemantics
+builtinTypeSemantics(BuiltinTypeKind type) {
   switch (type) {
-  case MvmTypeKind::Float64:
-  case MvmTypeKind::Int64:
-  case MvmTypeKind::Bool:
-    return AssignmentMode::Copy;
+  case BuiltinTypeKind::Float64:
+  case BuiltinTypeKind::Int64:
+  case BuiltinTypeKind::Bool:
+    return TypeSemantics{AssignmentMode::Copy, false};
 
-  case MvmTypeKind::VectorFloat64:
-    return AssignmentMode::Move;
-  }
-
-  std::abort();
-}
-
-[[nodiscard]] constexpr bool
-requiresCleanupForType(MvmTypeKind type) {
-  switch (type) {
-  case MvmTypeKind::Float64:
-  case MvmTypeKind::Int64:
-  case MvmTypeKind::Bool:
-    return false;
-
-  case MvmTypeKind::VectorFloat64:
-    return true;
+  case BuiltinTypeKind::VectorFloat64:
+    return TypeSemantics{AssignmentMode::Move, true};
   }
 
   std::abort();
@@ -77,12 +100,243 @@ struct ValueInstanceIdTag;
 struct StorageObjectIdTag;
 struct CleanupScopeIdTag;
 struct StagingIdTag;
+struct TypeDeclarationIdTag;
+struct NominalTypeInstanceIdTag;
 
 using BindingId = StrongId<BindingIdTag>;
 using ValueInstanceId = StrongId<ValueInstanceIdTag>;
 using StorageObjectId = StrongId<StorageObjectIdTag>;
 using CleanupScopeId = StrongId<CleanupScopeIdTag>;
 using StagingId = StrongId<StagingIdTag>;
+
+class TypeUniverseId;
+
+namespace identity_detail {
+
+// Claims the next value from a monotonic issuance counter; returns
+// std::nullopt once the counter is exhausted (0 and UINT64_MAX are
+// never issued; the counter settles on UINT64_MAX). The linearization
+// point of one claim is its successful compare_exchange; relaxed
+// ordering suffices because only the uniqueness of issued values
+// matters -- no semantic operation is ordered by this counter.
+//
+// This operates on raw counters only -- it cannot mint a TypeUniverseId
+// (the TypeUniverseId constructor is closed to ordinary code). It
+// exists as a separate primitive so boundary/exhaustion tests exercise
+// the exact production transition without looping to UINT64_MAX.
+[[nodiscard]] inline std::optional<std::uint64_t>
+tryClaimTypeUniverseDomainValue(std::atomic<std::uint64_t>& next) {
+  auto current = next.load(std::memory_order_relaxed);
+  for (;;) {
+    if (current == 0 || current == UINT64_MAX)
+      return std::nullopt;
+    if (next.compare_exchange_weak(current, current + 1,
+                                   std::memory_order_relaxed,
+                                   std::memory_order_relaxed))
+      return current;
+  }
+}
+
+} // namespace identity_detail
+
+// TypeUniverseId identifies one semantic identity domain: the scope in
+// which nominal type identities are unique. One TypeUniverse owns exactly
+// one domain for its lifetime.
+//
+// A TypeUniverseId cannot be constructed by arbitrary code, and no
+// callable mint for it exists in any public header: the only code that
+// can construct one is the TypeUniverse constructor itself, drawing a
+// fresh value from the single process-local monotonic counter (an
+// implementation detail of the semantics library). Every TypeUniverse
+// created in one DualJ process therefore receives a domain that no
+// other TypeUniverse in the process can ever hold, and observing or
+// copying a TypeUniverseId grants NO capability to construct another
+// authority for it.
+//
+// This is an ephemeral in-memory compiler identity, meaningful only
+// within the current process comparison scope. It is NOT a stable
+// cross-build, cross-process, serialized, module-ABI, package, or FFI
+// identity; any future stable encoding is a separate research item.
+class TypeUniverseId {
+public:
+  [[nodiscard]] constexpr std::uint64_t value() const {
+    return value_;
+  }
+
+  friend constexpr bool operator==(TypeUniverseId,
+                                   TypeUniverseId) = default;
+  friend constexpr auto operator<=>(TypeUniverseId,
+                                    TypeUniverseId) = default;
+
+private:
+  // TypeUniverse is the sole semantic-domain acquisition authority:
+  // its constructor is the only code that can mint a TypeUniverseId.
+  friend class TypeUniverse;
+
+  constexpr explicit TypeUniverseId(std::uint64_t value)
+      : value_(value) {}
+
+  std::uint64_t value_;
+};
+
+// DomainScopedId is an identity that is unique only within its owning
+// semantic identity domain. Equality and ordering compare the domain
+// first and the local payload second, so a local integer payload alone is
+// NEVER sufficient to identify an entity across independent domains: two
+// identities from different domains with the same local payload are
+// different identities.
+//
+// The domain is part of the value, not of the tag type: domains are a
+// runtime notion (one per owning context), while the tag keeps the
+// compile-time family firewall (a TypeDeclarationId can never be confused
+// with a NominalTypeInstanceId, a BindingId, or any other family).
+//
+// Construction is closed: the owning TypeUniverse is the SOLE mint of
+// these identities, with no test seam and no fixture exception.
+// Arbitrary compiler code may copy, compare, and inspect them, but can
+// never mint one -- observing a (domain, local) pair does not grant
+// identity forgery.
+template <typename Tag>
+class DomainScopedId {
+public:
+  [[nodiscard]] constexpr TypeUniverseId universe() const {
+    return universe_;
+  }
+
+  [[nodiscard]] constexpr std::uint64_t local() const {
+    return local_;
+  }
+
+  friend constexpr bool operator==(DomainScopedId,
+                                   DomainScopedId) = default;
+  friend constexpr auto operator<=>(DomainScopedId,
+                                    DomainScopedId) = default;
+
+private:
+  friend class TypeUniverse;
+
+  constexpr DomainScopedId(TypeUniverseId universe, std::uint64_t local)
+      : universe_(universe), local_(local) {}
+
+  TypeUniverseId universe_;
+  std::uint64_t local_;
+};
+
+// TypeDeclarationId is the stable semantic identity of one nominal type
+// declaration in the source. It is not a spelling, not a builtin kind, not
+// an MLIR/LLVM type, and not a layout. It is allocated by a TypeUniverse
+// and can exist before any field schema is resolved (two-phase formation).
+// Its local payload is unique only within the allocating universe's domain.
+using TypeDeclarationId = DomainScopedId<TypeDeclarationIdTag>;
+
+// NominalTypeInstanceId is the identity of one instantiated nominal
+// semantic type. In v0 a declaration has exactly one canonical instance
+// (no type arguments exist); the declaration/instance split is the seam
+// where future generic arguments will live without changing SemanticType.
+// Its local payload is unique only within the allocating universe's domain.
+using NominalTypeInstanceId = DomainScopedId<NominalTypeInstanceIdTag>;
+
+// SemanticType is the unified semantic type identity of the language.
+//
+//   SemanticType::Builtin(BuiltinTypeKind)
+//   SemanticType::Nominal(NominalTypeInstanceId)
+//
+// It is pure semantic identity: it carries no layout, no MLIR/LLVM type,
+// no policy, and no representation plan. Equality is value equality over
+// the identity payload; it never depends on pointer identity. The nominal
+// payload is domain-scoped: two nominal SemanticTypes from different
+// semantic identity domains are never equal, even when their local
+// numeric payloads coincide.
+//
+// Widening from BuiltinTypeKind is implicit and total: every builtin kind
+// is a semantic type. The reverse projection (asBuiltin) is explicit and
+// failable; there is deliberately no implicit conversion back, so a
+// SemanticType can never silently degrade into a builtin-only authority.
+class SemanticType {
+public:
+  enum class Kind : std::uint8_t {
+    Builtin,
+    Nominal,
+  };
+
+  // Implicit widening: builtin -> semantic is always valid.
+  constexpr SemanticType(BuiltinTypeKind builtin)
+      : identity_(builtin) {}
+
+  [[nodiscard]] static constexpr SemanticType
+  builtin(BuiltinTypeKind kind) {
+    return SemanticType{kind};
+  }
+
+  [[nodiscard]] static constexpr SemanticType
+  nominal(NominalTypeInstanceId instance) {
+    return SemanticType{NominalTag{}, instance};
+  }
+
+  [[nodiscard]] constexpr Kind kind() const {
+    return std::holds_alternative<BuiltinTypeKind>(identity_)
+               ? Kind::Builtin
+               : Kind::Nominal;
+  }
+
+  [[nodiscard]] constexpr bool isBuiltin() const {
+    return kind() == Kind::Builtin;
+  }
+
+  [[nodiscard]] constexpr bool isNominal() const {
+    return kind() == Kind::Nominal;
+  }
+
+  // Explicit, failable builtin projection. Consumers that are genuinely
+  // builtin-only must go through this and handle the nominal case as
+  // unsupported/unavailable.
+  [[nodiscard]] constexpr std::optional<BuiltinTypeKind>
+  asBuiltin() const {
+    if (const auto* builtin = std::get_if<BuiltinTypeKind>(&identity_))
+      return *builtin;
+    return std::nullopt;
+  }
+
+  [[nodiscard]] constexpr std::optional<NominalTypeInstanceId>
+  asNominal() const {
+    if (const auto* nominal =
+            std::get_if<NominalTypeInstanceId>(&identity_))
+      return *nominal;
+    return std::nullopt;
+  }
+
+  friend constexpr bool operator==(SemanticType,
+                                   SemanticType) = default;
+  friend constexpr auto operator<=>(SemanticType,
+                                    SemanticType) = default;
+
+private:
+  struct NominalTag {};
+
+  constexpr SemanticType(NominalTag,
+                         NominalTypeInstanceId instance)
+      : identity_(instance) {}
+
+  std::variant<BuiltinTypeKind, NominalTypeInstanceId> identity_;
+};
+
+// Type-semantics query over SemanticType that needs no TypeUniverse.
+//
+// Builtin types resolve intrinsically. Nominal types have no intrinsic
+// semantics: their derived semantics are recorded in the owning
+// TypeUniverse once schema resolution completes, so this query returns
+// std::nullopt for every nominal type. Callers that can hold a
+// TypeUniverse should prefer TypeUniverse::typeSemantics.
+//
+// Unavailable is never guessed: an unknown/unresolvable type yields
+// std::nullopt, never a default Copy or a default no-cleanup.
+[[nodiscard]] constexpr std::optional<TypeSemantics>
+intrinsicTypeSemantics(SemanticType type) {
+  const auto builtin = type.asBuiltin();
+  if (!builtin.has_value())
+    return std::nullopt;
+  return builtinTypeSemantics(*builtin);
+}
 
 class IdentityState {
 public:

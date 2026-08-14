@@ -2,6 +2,7 @@
 #define DUALJ_SOURCE_SOURCECALLABLECONTRACTFORMATION_H
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -10,6 +11,7 @@
 #include <vector>
 
 #include "DualJ/Semantics/CanonicalCallableContract.h"
+#include "DualJ/Source/SourceProgramTypeContext.h"
 #include "DualJ/Source/SourceResultProducer.h"
 
 namespace dualj::source {
@@ -105,14 +107,28 @@ struct SourceCallableContractFormationResult {
         declaredContracts = {});
 
 struct SourceProgramContractAnalysis {
+  // The semantic type authority of this program: owns the one
+  // TypeUniverse (one TypeUniverseId domain) and the formed nominal
+  // type descriptors. Always present. Shared as a const handle so the
+  // analysis bundle stays copyable; every copy refers to the SAME
+  // single universe object -- the authority itself is never copied.
+  std::shared_ptr<const SourceProgramTypeContext> typeContext;
   SourceCallableContractFormationResult formation;
   SourceProgramResultAnalysis program;
 };
 
-// End-to-end source program analysis: parse, lexical resolution, contract
-// formation, then whole-program result analysis whose internal callables are
-// served by the formation table. Real source-defined local calls on this
-// path never require host-injected canonical contracts.
+// End-to-end source program analysis: parse, nominal type formation,
+// lexical resolution, contract formation, then whole-program result
+// analysis whose internal callables are served by the formation table.
+// Real source-defined local calls on this path never require
+// host-injected internal contracts.
+//
+// Every analysis owns a fresh semantic identity domain (minted
+// process-locally inside its program type context): one analysis = one
+// domain = one coherent TypeUniverse authority. Identity allocation is
+// an implementation detail -- no caller-visible domain or issuer
+// parameter exists. Repeated analysis of the same source produces
+// structurally equivalent but identity-distinct nominal types.
 [[nodiscard]] SourceProgramContractAnalysis analyzeDualJSourceProgram(
     std::string_view source, const SourceSemanticAuthorities &authorities,
     std::span<const std::pair<CallableSymbolId,

@@ -113,12 +113,83 @@ end
          y.children[0]->kind == SourceSyntaxKind::FloatLiteral;
 }
 
+[[nodiscard]] bool structDeclarationTestsHold() {
+  const auto parsed = parseDualJSource(R"duj(struct Position
+  x: Float64
+  y: Float64
+end
+
+struct Empty
+end
+)duj");
+  if (!parsed.complete() || parsed.roots.size() != 2) return false;
+
+  const auto& position = *parsed.roots[0];
+  if (position.kind != SourceSyntaxKind::StructDeclaration ||
+      position.text != "Position" || !position.nameSpan.has_value() ||
+      position.fields.size() != 2 || !position.children.empty())
+    return false;
+  const auto& x = position.fields[0];
+  const auto& y = position.fields[1];
+  if (x.name != "x" || !x.type.has_value() ||
+      x.type->spelling != "Float64" || y.name != "y" ||
+      !y.type.has_value() || y.type->spelling != "Float64")
+    return false;
+
+  const auto& empty = *parsed.roots[1];
+  if (empty.kind != SourceSyntaxKind::StructDeclaration ||
+      empty.text != "Empty" || !empty.fields.empty())
+    return false;
+
+  // Malformed struct declarations produce deterministic diagnostics.
+  struct Case {
+    std::string_view source;
+    SourceSyntaxDiagnosticKind expected;
+  };
+  constexpr Case cases[] = {
+      {"struct A\n  x: Float64\n",
+       SourceSyntaxDiagnosticKind::MissingEnd},
+      {"struct\n  x: Float64\nend\n",
+       SourceSyntaxDiagnosticKind::ExpectedIdentifier},
+      {"struct A\n  x Float64\nend\n",
+       SourceSyntaxDiagnosticKind::UnexpectedToken},
+      {"struct A\n  x:\nend\n",
+       SourceSyntaxDiagnosticKind::ExpectedTypeReference},
+      {"struct A\n  1\nend\n",
+       SourceSyntaxDiagnosticKind::ExpectedIdentifier},
+      {"struct A\n  x: Float64 = 1.0\nend\n",
+       SourceSyntaxDiagnosticKind::UnexpectedToken},
+      {"function f()\n  struct A\n  end\nend\n",
+       SourceSyntaxDiagnosticKind::NestedStructDeclarationUnsupported},
+  };
+  for (const auto& test : cases) {
+    const auto malformed = parseDualJSource(test.source);
+    bool found = false;
+    for (const auto& diagnostic : malformed.diagnostics)
+      found = found || diagnostic.kind == test.expected;
+    if (!found) return false;
+  }
+
+  // A nested struct still parses as a struct node (for recovery), and the
+  // enclosing function keeps its own shape.
+  const auto nested = parseDualJSource(
+      "function f()\n  struct A\n    x: Float64\n  end\nend\n");
+  if (nested.complete() || nested.roots.size() != 1) return false;
+  const auto& body = *nested.roots[0]->children[0];
+  if (body.children.size() != 1 ||
+      body.children[0]->kind != SourceSyntaxKind::StructDeclaration ||
+      body.children[0]->text != "A" ||
+      body.children[0]->fields.size() != 1)
+    return false;
+  return true;
+}
+
 } // namespace
 
 int main() {
   if (!validStructureTestsHold() || !malformedTestsHold() ||
-      !typedDeclarationTestsHold())
+      !typedDeclarationTestsHold() || !structDeclarationTestsHold())
     return 1;
-  std::cout << "SOURCE_SYNTAX_TESTS_PASS cases=12\n";
+  std::cout << "SOURCE_SYNTAX_TESTS_PASS cases=20\n";
   return 0;
 }
