@@ -384,3 +384,23 @@ add_custom_target(check-dualj-phase3a-field-identity-projection
   DEPENDS DualJPhase3AFieldIdentityProjectionTests
   USES_TERMINAL
 )
+
+add_executable(DualJPhase3BPlaceAuthorityTests EXCLUDE_FROM_ALL
+  DualJ/Source/Phase3BPlaceAuthorityTest.cpp
+)
+
+target_link_libraries(DualJPhase3BPlaceAuthorityTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJPhase3BPlaceAuthorityTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-phase3b-place-authority
+  COMMAND $<TARGET_FILE:DualJPhase3BPlaceAuthorityTests>
+  DEPENDS DualJPhase3BPlaceAuthorityTests
+  USES_TERMINAL
+)
