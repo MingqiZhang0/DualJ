@@ -404,3 +404,23 @@ add_custom_target(check-dualj-phase3b-place-authority
   DEPENDS DualJPhase3BPlaceAuthorityTests
   USES_TERMINAL
 )
+
+add_executable(DualJPhase3CFieldReadTests EXCLUDE_FROM_ALL
+  DualJ/Source/Phase3CFieldReadTest.cpp
+)
+
+target_link_libraries(DualJPhase3CFieldReadTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJPhase3CFieldReadTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-phase3c-field-read
+  COMMAND $<TARGET_FILE:DualJPhase3CFieldReadTests>
+  DEPENDS DualJPhase3CFieldReadTests
+  USES_TERMINAL
+)
