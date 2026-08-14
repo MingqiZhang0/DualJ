@@ -2,6 +2,7 @@
 #include "DualJ/Semantics/TypeUniverse.h"
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <type_traits>
@@ -95,5 +96,25 @@ static_assert(std::is_convertible_v<BuiltinTypeKind, SemanticType>);
 static_assert(!std::is_convertible_v<SemanticType, BuiltinTypeKind>);
 static_assert(!std::is_convertible_v<NominalTypeInstanceId, SemanticType>);
 static_assert(!std::is_convertible_v<TypeDeclarationId, SemanticType>);
+
+// FieldId is its own identity family, disjoint from every nominal/value
+// identity family. Its construction requires the owning TypeDeclarationId
+// and a FieldOrdinal; a raw integer can never silently become a field
+// identity (FieldOrdinal construction is explicit).
+static_assert(!std::is_same_v<FieldId, TypeDeclarationId>);
+static_assert(!std::is_same_v<FieldId, NominalTypeInstanceId>);
+static_assert(!std::is_same_v<FieldId, BindingId>);
+static_assert(!std::is_same_v<FieldId, ValueInstanceId>);
+static_assert(!std::is_constructible_v<FieldId, TypeDeclarationId>);
+static_assert(!std::is_constructible_v<FieldId, std::uint32_t>);
+static_assert(!std::is_convertible_v<TypeDeclarationId, FieldId>);
+
+// FieldOrdinal is its own value family over the schema index domain:
+// distinct from std::size_t as a C++ type, never implicitly constructed
+// from a raw index (construction is explicit), and explicitly
+// constructible from every std::size_t schema index (lossless domain).
+static_assert(!std::is_same_v<FieldOrdinal, std::size_t>);
+static_assert(!std::is_convertible_v<std::size_t, FieldOrdinal>);
+static_assert(std::is_constructible_v<FieldOrdinal, std::size_t>);
 
 } // namespace dualj::semantics

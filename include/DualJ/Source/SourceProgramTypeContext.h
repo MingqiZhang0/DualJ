@@ -1,6 +1,7 @@
 #ifndef DUALJ_SOURCE_SOURCEPROGRAMTYPECONTEXT_H
 #define DUALJ_SOURCE_SOURCEPROGRAMTYPECONTEXT_H
 
+#include "DualJ/Semantics/Place.h"
 #include "DualJ/Semantics/SemanticTypes.h"
 #include "DualJ/Semantics/TypeUniverse.h"
 #include "DualJ/Source/SourceSyntax.h"
@@ -36,7 +37,12 @@ struct SourceNominalFormationDiagnostic {
 // descriptor is the source declaration order; it is deterministic schema
 // metadata (diagnostics, future initializer mapping), never a physical
 // byte layout.
+//
+// The field carries its declaration-scoped semantic identity (FieldId).
+// The parser object (SourceFieldDeclarationSyntax) owns only the spelling;
+// the resolved semantic identity is established here, during formation.
 struct SourceNominalFieldSchema {
+  semantics::FieldId id;
   std::string name;
   SourceSpan nameSpan;
   semantics::SemanticType type;
@@ -145,6 +151,25 @@ public:
   // type may share a spelling.
   [[nodiscard]] const SourceNominalTypeDescriptor*
   findNominalType(std::string_view name) const;
+
+  // Fail-closed field lookup: resolves a FieldId to the resolved semantic
+  // field schema of THIS formed program. Rejects (returns nullptr) when the
+  // FieldId owner is foreign to this context, when the owner declaration
+  // is not finalized, or when the ordinal is out of bounds. No string
+  // fallback, no layout fallback, no guessed default field.
+  [[nodiscard]] const SourceNominalFieldSchema*
+  findField(semantics::FieldId id) const;
+
+  // Pure semantic projection: applies a FieldPath to a root SemanticType
+  // and returns the projected field's SemanticType. An empty path returns
+  // the root type unchanged. Each non-empty segment must belong to the
+  // nominal type produced by the previous segment; a builtin intermediate,
+  // a foreign/unresolved instance, a wrong owner, or an out-of-bounds
+  // ordinal all fail closed (std::nullopt). No runtime ValueInstance,
+  // child ownership, or field read participates.
+  [[nodiscard]] std::optional<semantics::SemanticType>
+  projectType(semantics::SemanticType rootType,
+              const semantics::FieldPath& path) const;
 
   [[nodiscard]] std::span<const SourceNominalTypeDescriptor>
   nominalTypes() const {

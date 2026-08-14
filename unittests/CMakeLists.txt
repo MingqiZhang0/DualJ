@@ -364,3 +364,23 @@ add_custom_target(check-dualj-source-program-type-context
   DEPENDS DualJSourceProgramTypeContextTests
   USES_TERMINAL
 )
+
+add_executable(DualJPhase3AFieldIdentityProjectionTests EXCLUDE_FROM_ALL
+  DualJ/Source/Phase3AFieldIdentityProjectionTest.cpp
+)
+
+target_link_libraries(DualJPhase3AFieldIdentityProjectionTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJPhase3AFieldIdentityProjectionTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-phase3a-field-identity-projection
+  COMMAND $<TARGET_FILE:DualJPhase3AFieldIdentityProjectionTests>
+  DEPENDS DualJPhase3AFieldIdentityProjectionTests
+  USES_TERMINAL
+)

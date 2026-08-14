@@ -1,6 +1,7 @@
 #include "DualJ/Source/SourceProgramTypeContext.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <utility>
 
@@ -215,8 +216,16 @@ void SourceProgramTypeContext::formNominalTypes(
         continue;
       }
 
+      // Canonical declaration-scoped FieldId, derived from the already
+      // authoritative declaration identity plus the resolved field's
+      // semantic declaration-order ordinal. No independent field mint.
+      // The ordinal is formed directly from the schema container's index
+      // domain (std::size_t), losslessly -- no narrowing conversion.
+      const semantics::FieldId fieldId{
+          descriptor.declaration,
+          semantics::FieldOrdinal{descriptor.fields.size()}};
       descriptor.fields.push_back(SourceNominalFieldSchema{
-          field.name, field.nameSpan, *resolved});
+          fieldId, field.name, field.nameSpan, *resolved});
     }
     if (!valid)
       descriptor.state = SourceNominalFormationState::Invalid;
@@ -373,6 +382,45 @@ void SourceProgramTypeContext::formNominalTypes(
   for (auto& descriptor : descriptors_)
     if (descriptor.state == SourceNominalFormationState::Predeclared)
       descriptor.state = SourceNominalFormationState::Invalid;
+}
+
+const SourceNominalFieldSchema*
+SourceProgramTypeContext::findField(semantics::FieldId id) const {
+  for (const auto& descriptor : descriptors_) {
+    if (descriptor.declaration != id.owner())
+      continue;
+    // Only a finalized declaration's schema is usable; an invalid or
+    // still-forming declaration grants no field identity.
+    if (descriptor.state != SourceNominalFormationState::Finalized)
+      return nullptr;
+    const std::size_t ordinal = id.ordinal().value();
+    if (ordinal >= descriptor.fields.size())
+      return nullptr;
+    return &descriptor.fields[ordinal];
+  }
+  // Foreign owner: no declaration in this program carries this identity.
+  return nullptr;
+}
+
+std::optional<semantics::SemanticType>
+SourceProgramTypeContext::projectType(semantics::SemanticType rootType,
+                                      const semantics::FieldPath& path) const {
+  auto current = rootType;
+  for (const auto segment : path) {
+    const auto nominal = current.asNominal();
+    if (!nominal.has_value())
+      return std::nullopt; // builtin (or non-nominal) has no fields
+    const auto declaration = universe_.declarationOf(*nominal);
+    if (!declaration.has_value())
+      return std::nullopt; // foreign / unresolved nominal instance
+    if (segment.owner() != *declaration)
+      return std::nullopt; // wrong owner: field belongs to another declaration
+    const auto* field = findField(segment);
+    if (field == nullptr)
+      return std::nullopt; // invalid ordinal / non-finalized declaration
+    current = field->type;
+  }
+  return current;
 }
 
 } // namespace dualj::source

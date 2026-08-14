@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <compare>
+#include <cstddef>
 #include <cstdlib>
 #include <cstdint>
 #include <optional>
@@ -235,6 +236,60 @@ using TypeDeclarationId = DomainScopedId<TypeDeclarationIdTag>;
 // where future generic arguments will live without changing SemanticType.
 // Its local payload is unique only within the allocating universe's domain.
 using NominalTypeInstanceId = DomainScopedId<NominalTypeInstanceIdTag>;
+
+// FieldOrdinal is the declaration-local semantic ordinal of one field.
+//
+// It is a pure semantic ordering index inside a single nominal
+// declaration. It is NOT a memory offset, an ABI slot, an MLIR element
+// number, an LLVM field index, or any other physical layout position;
+// no physical layout is implied by it.
+//
+// It is not an identity authority: it has no global mint, no registry,
+// and no issuer. A FieldOrdinal alone never identifies a field across
+// declarations.
+//
+// The storage domain is std::size_t, the exact index domain of the
+// formed field schema container, so every schema index is represented
+// losslessly: two distinct schema indices can never collide in
+// FieldOrdinal. This is a representational choice, not a physical
+// layout identity.
+class FieldOrdinal {
+public:
+  constexpr explicit FieldOrdinal(std::size_t value) : value_(value) {}
+
+  [[nodiscard]] constexpr std::size_t value() const { return value_; }
+
+  friend constexpr bool operator==(FieldOrdinal, FieldOrdinal) = default;
+
+private:
+  std::size_t value_;
+};
+
+// FieldId is the declaration-qualified semantic identity of one logical
+// field. Equality requires the same owning nominal declaration AND the
+// same declaration-local semantic ordinal; the local ordinal alone is
+// never a field identity across declarations.
+//
+// FieldId carries no spelling, no layout, no MLIR/LLVM index, and no
+// policy identity. Construction is a plain structural value: constructing
+// a FieldId grants no capability. Membership and projection validity are
+// decided by the owning SourceProgramTypeContext schema lookup (owner
+// membership + ordinal bounds), never by the fact that a value was
+// constructed. There is no independent field mint, counter, or registry.
+class FieldId {
+public:
+  constexpr FieldId(TypeDeclarationId owner, FieldOrdinal ordinal)
+      : owner_(owner), ordinal_(ordinal) {}
+
+  [[nodiscard]] constexpr TypeDeclarationId owner() const { return owner_; }
+  [[nodiscard]] constexpr FieldOrdinal ordinal() const { return ordinal_; }
+
+  friend constexpr bool operator==(FieldId, FieldId) = default;
+
+private:
+  TypeDeclarationId owner_;
+  FieldOrdinal ordinal_;
+};
 
 // SemanticType is the unified semantic type identity of the language.
 //
