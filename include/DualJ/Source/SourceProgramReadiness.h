@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -12,6 +13,7 @@
 
 #include "DualJ/Source/CallableInvocation.h"
 #include "DualJ/Source/SourceCallableContractFormation.h"
+#include "DualJ/Source/SourceNominalConstruction.h"
 
 namespace dualj::source {
 
@@ -183,6 +185,14 @@ struct SourceProgramSemanticAnalysis {
   // Deterministic order: callable declaration preorder, then applied-call
   // recording order within each function.
   std::vector<SourceProgramCallEdge> callEdges;
+  // Step 240: the canonical factory retains the SAME parse and nominal-
+  // construction resolution artifacts the pipeline consumed (immutable,
+  // shared, provenance-tied to this lineage). Execution preparation
+  // projects authoritative facts from these retained artifacts; it never
+  // re-parses, never re-resolves names, and never re-derives semantics.
+  // Aggregate-constructed analyses outside the factory leave both null.
+  std::shared_ptr<const SourceParseResult> parsed;
+  std::shared_ptr<const SourceNominalConstructionResolution> constructions;
 
   [[nodiscard]] const SourceCallableContractFormationRecord *
   findFormationRecord(CallableSymbolId symbol) const;

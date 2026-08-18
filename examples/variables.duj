@@ -1,0 +1,8 @@
+function main() -> Unit
+    Int64 a = 10, b = a + 5, c
+    c = b * 2
+
+    inferred = c + 12
+
+    println_int(inferred)
+end

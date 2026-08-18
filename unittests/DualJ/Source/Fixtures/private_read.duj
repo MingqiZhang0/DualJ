@@ -1,7 +1,7 @@
-function square(x : Float64) -> Float64
+function square(Float64 x) -> Float64
     x * x
 end
 
-function kinetic_energy(two : Float64, m : Float64, p : Float64) -> Float64
+function kinetic_energy(Float64 two, Float64 m, Float64 p) -> Float64
     square(p) / (two * m)
 end

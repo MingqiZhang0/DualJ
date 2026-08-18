@@ -1,0 +1,3 @@
+function identity(Int64 handle) -> Int64
+    handle
+end

@@ -1,0 +1,461 @@
+struct ScatteringResultV2
+    Int64 incidentEnergyEv
+    Int64 photonAngleDeg
+    Int64 incidentPhotonWavelengthFm
+    Int64 wavelengthShiftFm
+    Int64 scatteredPhotonWavelengthFm
+    Int64 scatteredPhotonWavelengthFromEnergyFm
+    Int64 photonWavelengthResidualFm
+    Int64 scatteredPhotonEnergyEv
+    Int64 scatteredPhotonMomentumEvC
+    Int64 scatteredPhotonPxEvC
+    Int64 scatteredPhotonPyEvC
+    Int64 electronKineticEnergyEv
+    Int64 electronTotalEnergyEv
+    Int64 electronMomentumRelEvC
+    Int64 electronMomentumVectorEvC
+    Int64 electronMomentumResidualEvC
+    Int64 electronPxEvC
+    Int64 electronPyEvC
+    Int64 electronRecoilAngleDeg
+    Int64 electronDeBroglieWavelengthFm
+    Int64 electronGammaMicro
+    Int64 electronBetaMicro
+    Int64 energyResidualEv
+end
+
+function printSourceSelection() -> Unit
+    println("=== 1. Source selection ===")
+    println("Use a licensed sealed gamma source under institutional radiation-safety control.")
+    println("This example models the nominal 662 keV gamma line associated with Cs-137 / Ba-137m.")
+    println("The source is treated only as an energy-defined photon source in this educational model.")
+    println("No source activity, dose, shielding thickness, or handling prescription is encoded.")
+end
+
+function printSourceEnergyLevelProcess() -> Unit
+    println("=== 2. Source nuclear energy-level process ===")
+    println("The nominal 662 keV gamma is produced by a nuclear de-excitation in the source system.")
+    println("The discrete energy-level change belongs to the source nucleus.")
+    println("In this model the released transition energy becomes the incident gamma-photon energy.")
+    println("Nominal transition energy [eV]:")
+    println_int(662000)
+    println("The later Compton collision is different: the recoil electron receives continuous kinetic energy.")
+    println("Therefore the Compton event is not modeled as a discrete electron energy-level jump.")
+end
+
+function printCollimationAndGeometry() -> Unit
+    println("=== 3. Collimation and geometry ===")
+    println("Define the incident photon direction as the positive x axis.")
+    println("Collimate the incident beam so the scattering centre is geometrically well defined.")
+    println("Place the scattered-photon detector on a known angular arm around the scattering centre.")
+    println("Measure the photon scattering angle relative to the incident photon direction.")
+    println("The recoil-electron direction is measured relative to that same positive x axis.")
+    println("Keep source, scatterer, detector centre, and angular reference reproducible.")
+end
+
+function printCalibration() -> Unit
+    println("=== 4. Detector calibration ===")
+    println("Acquire a background spectrum before the scattering scan.")
+    println("Acquire known reference photopeaks for detector energy calibration.")
+    println("Verify the nominal 662 keV source feature before inserting the scatterer.")
+    println("Calibrate detector angle zero and the scattering-centre geometry.")
+    println("Record energy-calibration, angular, and counting uncertainties separately.")
+end
+
+function printMicroscopicProcess() -> Unit
+    println("=== 5. Microscopic Compton process ===")
+    println("An incident gamma photon approaches an electron.")
+    println("The calculation treats the electron as initially free and at rest.")
+    println("Before the collision the electron kinetic energy is therefore 0 eV.")
+    println("The photon transfers part of its energy and momentum to the electron.")
+    println("The outgoing photon has lower energy, lower momentum magnitude, and longer wavelength.")
+    println("The electron leaves with nonzero kinetic energy, momentum, speed, and de Broglie wavelength.")
+    println("Energy and two-dimensional momentum are checked independently below.")
+    println("In a real material the electron can initially be bound and the atom can be ionized.")
+    println("Binding energy and initial electron momentum produce corrections and spectral broadening.")
+    println("Those material corrections are intentionally outside this DualJ 0.0.1 example.")
+end
+
+function printAcquisitionAtAngle(Int64 angleDeg) -> Unit
+    println("Set scattered-photon detector angle [deg]:")
+    println_int(angleDeg)
+    println("Acquire the scattered-photon spectrum.")
+    println("Locate the scattered-photon energy feature.")
+    println("Record its energy, width, background estimate, and counting statistics.")
+    println("Compare the measured photon energy with the Compton prediction.")
+end
+
+function printAngularScanProcedure() -> Unit
+    println("=== 6. Angular scan procedure ===")
+    while Int64 angleDeg = 30; angleDeg <= 180
+        printAcquisitionAtAngle(angleDeg)
+        angleDeg += 30
+    end
+end
+
+function printAnalysisPlan() -> Unit
+    println("=== 7. Analysis plan ===")
+    println("For each photon angle calculate the Compton wavelength shift.")
+    println("Calculate the scattered-photon energy and momentum.")
+    println("Resolve scattered-photon momentum into x and y components.")
+    println("Use momentum conservation to reconstruct the recoil-electron momentum vector.")
+    println("Use relativistic energy-momentum kinematics to calculate electron momentum independently.")
+    println("Use energy conservation to obtain recoil-electron kinetic energy.")
+    println("Calculate electron total energy, beta, gamma, and de Broglie wavelength.")
+    println("Compare vector and relativistic electron momentum magnitudes as a consistency check.")
+    println("Compare measured and predicted scattered-photon energies versus angle.")
+end
+
+function dividePositive(Int64 numerator, Int64 denominator) -> Int64 ? String!
+    if numerator < 0
+        "dividePositive requires a nonnegative numerator"
+    else
+        if denominator == 0
+            "division by zero"
+        else
+            if denominator < 0
+                "dividePositive requires a positive denominator"
+            else
+                Int64 quotient = 0
+                Int64 remainder = numerator
+
+                while denominator <= remainder
+                    Int64 chunk = denominator
+                    Int64 multiple = 1
+
+                    while chunk + chunk <= remainder
+                        chunk += chunk
+                        multiple += multiple
+                    end
+
+                    remainder -= chunk
+                    quotient += multiple
+                end
+
+                quotient
+            end
+        end
+    end
+end
+
+function absoluteInt(Int64 value) -> Int64
+    if value < 0
+        0 - value
+    else
+        value
+    end
+end
+
+function absoluteDifference(Int64 a, Int64 b) -> Int64
+    if a <= b
+        b - a
+    else
+        a - b
+    end
+end
+
+function integerSqrt(Int64 value) -> Int64 ? String!
+    if value < 0
+        "integer square root requires a nonnegative input"
+    else
+        if value == 0
+            0
+        else
+            Int64 x = value
+            Int64 y = try dividePositive(x + 1, 2)
+
+            while y < x
+                x = y
+                Int64 quotient = try dividePositive(value, x)
+                y = try dividePositive(x + quotient, 2)
+            end
+
+            x
+        end
+    end
+end
+
+function oneMinusCosMicros(Int64 angleDeg) -> Int64 ? String!
+    if angleDeg == 30
+        133975
+    else
+        if angleDeg == 60
+            500000
+        else
+            if angleDeg == 90
+                1000000
+            else
+                if angleDeg == 120
+                    1500000
+                else
+                    if angleDeg == 150
+                        1866025
+                    else
+                        if angleDeg == 180
+                            2000000
+                        else
+                            "supported photon angles are 30, 60, 90, 120, 150, and 180 degrees"
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+function cosineMicros(Int64 angleDeg) -> Int64 ? String!
+    if angleDeg == 30
+        866025
+    else
+        if angleDeg == 60
+            500000
+        else
+            if angleDeg == 90
+                0
+            else
+                if angleDeg == 120
+                    0 - 500000
+                else
+                    if angleDeg == 150
+                        0 - 866025
+                    else
+                        if angleDeg == 180
+                            0 - 1000000
+                        else
+                            "cosine table does not contain this photon angle"
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+function sineMicros(Int64 angleDeg) -> Int64 ? String!
+    if angleDeg == 30
+        500000
+    else
+        if angleDeg == 60
+            866025
+        else
+            if angleDeg == 90
+                1000000
+            else
+                if angleDeg == 120
+                    866025
+                else
+                    if angleDeg == 150
+                        500000
+                    else
+                        if angleDeg == 180
+                            0
+                        else
+                            "sine table does not contain this photon angle"
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+function scaledSignedProduct(Int64 magnitude, Int64 signedScaleValue, Int64 scale) -> Int64 ? String!
+    if magnitude < 0
+        "scaledSignedProduct requires a nonnegative magnitude"
+    else
+        if signedScaleValue < 0
+            Int64 positiveScaleValue = 0 - signedScaleValue
+            Int64 positiveResult = try dividePositive(magnitude * positiveScaleValue, scale)
+            0 - positiveResult
+        else
+            try dividePositive(magnitude * signedScaleValue, scale)
+        end
+    end
+end
+
+function electronRecoilAngleDeg(Int64 photonAngleDeg) -> Int64 ? String!
+    if photonAngleDeg == 30
+        58
+    else
+        if photonAngleDeg == 60
+            37
+        else
+            if photonAngleDeg == 90
+                24
+            else
+                if photonAngleDeg == 120
+                    14
+                else
+                    if photonAngleDeg == 150
+                        7
+                    else
+                        if photonAngleDeg == 180
+                            0
+                        else
+                            "electron-angle table does not contain this photon angle"
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+function calculateAtAngleV2(Int64 angleDeg) -> ScatteringResultV2 ? String!
+    Int64 incidentEnergyEv = 662000
+    Int64 electronRestEnergyEv = 511000
+    Int64 trigScale = 1000000
+    Int64 hcEvFm = 1239841984
+    Int64 comptonWavelengthFm = 2426
+
+    Int64 oneMinusCos = try oneMinusCosMicros(angleDeg)
+    Int64 cosMicro = try cosineMicros(angleDeg)
+    Int64 sinMicro = try sineMicros(angleDeg)
+
+    Int64 energyNumerator = incidentEnergyEv * electronRestEnergyEv * trigScale
+    Int64 energyDenominator = electronRestEnergyEv * trigScale + incidentEnergyEv * oneMinusCos
+
+    Int64 scatteredPhotonEnergyEv = try dividePositive(energyNumerator, energyDenominator)
+    Int64 electronKineticEnergyEv = incidentEnergyEv - scatteredPhotonEnergyEv
+    Int64 electronTotalEnergyEv = electronRestEnergyEv + electronKineticEnergyEv
+
+    Int64 incidentPhotonWavelengthFm = try dividePositive(hcEvFm, incidentEnergyEv)
+    Int64 wavelengthShiftFm = try dividePositive(comptonWavelengthFm * oneMinusCos, trigScale)
+    Int64 scatteredPhotonWavelengthFm = incidentPhotonWavelengthFm + wavelengthShiftFm
+    Int64 scatteredPhotonWavelengthFromEnergyFm = try dividePositive(hcEvFm, scatteredPhotonEnergyEv)
+    Int64 photonWavelengthResidualFm = absoluteDifference(scatteredPhotonWavelengthFm, scatteredPhotonWavelengthFromEnergyFm)
+
+    Int64 scatteredPhotonMomentumEvC = scatteredPhotonEnergyEv
+    Int64 scatteredPhotonPxEvC = try scaledSignedProduct(scatteredPhotonMomentumEvC, cosMicro, trigScale)
+    Int64 scatteredPhotonPyEvC = try scaledSignedProduct(scatteredPhotonMomentumEvC, sinMicro, trigScale)
+
+    Int64 electronPxEvC = incidentEnergyEv - scatteredPhotonPxEvC
+    Int64 electronPyEvC = 0 - scatteredPhotonPyEvC
+
+    Int64 electronVectorMomentumSquared = electronPxEvC * electronPxEvC + electronPyEvC * electronPyEvC
+    Int64 electronMomentumVectorEvC = try integerSqrt(electronVectorMomentumSquared)
+
+    Int64 electronRelMomentumSquared = electronKineticEnergyEv * (electronKineticEnergyEv + electronRestEnergyEv + electronRestEnergyEv)
+    Int64 electronMomentumRelEvC = try integerSqrt(electronRelMomentumSquared)
+
+    Int64 electronMomentumResidualEvC = absoluteDifference(electronMomentumVectorEvC, electronMomentumRelEvC)
+    Int64 electronDeBroglieWavelengthFm = try dividePositive(hcEvFm, electronMomentumRelEvC)
+
+    Int64 electronGammaMicro = try dividePositive(electronTotalEnergyEv * trigScale, electronRestEnergyEv)
+    Int64 electronBetaMicro = try dividePositive(electronMomentumRelEvC * trigScale, electronTotalEnergyEv)
+
+    Int64 electronAngleDeg = try electronRecoilAngleDeg(angleDeg)
+    Int64 energyResidualEv = incidentEnergyEv - scatteredPhotonEnergyEv - electronKineticEnergyEv
+
+    ScatteringResultV2(incidentEnergyEv=incidentEnergyEv, photonAngleDeg=angleDeg, incidentPhotonWavelengthFm=incidentPhotonWavelengthFm, wavelengthShiftFm=wavelengthShiftFm, scatteredPhotonWavelengthFm=scatteredPhotonWavelengthFm, scatteredPhotonWavelengthFromEnergyFm=scatteredPhotonWavelengthFromEnergyFm, photonWavelengthResidualFm=photonWavelengthResidualFm, scatteredPhotonEnergyEv=scatteredPhotonEnergyEv, scatteredPhotonMomentumEvC=scatteredPhotonMomentumEvC, scatteredPhotonPxEvC=scatteredPhotonPxEvC, scatteredPhotonPyEvC=scatteredPhotonPyEvC, electronKineticEnergyEv=electronKineticEnergyEv, electronTotalEnergyEv=electronTotalEnergyEv, electronMomentumRelEvC=electronMomentumRelEvC, electronMomentumVectorEvC=electronMomentumVectorEvC, electronMomentumResidualEvC=electronMomentumResidualEvC, electronPxEvC=electronPxEvC, electronPyEvC=electronPyEvC, electronRecoilAngleDeg=electronAngleDeg, electronDeBroglieWavelengthFm=electronDeBroglieWavelengthFm, electronGammaMicro=electronGammaMicro, electronBetaMicro=electronBetaMicro, energyResidualEv=energyResidualEv)
+end
+
+function printScatteringResultV2(ScatteringResultV2 result) -> Unit
+    println("============================================================")
+    println("Scattered photon angle [deg]:")
+    println_int(result.photonAngleDeg)
+
+    println("--- Photon before collision ---")
+    println("Incident photon energy [eV]:")
+    println_int(result.incidentEnergyEv)
+    println("Incident photon wavelength [fm]:")
+    println_int(result.incidentPhotonWavelengthFm)
+
+    println("--- Photon after collision ---")
+    println("Scattered photon energy [eV]:")
+    println_int(result.scatteredPhotonEnergyEv)
+    println("Scattered photon momentum magnitude [eV/c]:")
+    println_int(result.scatteredPhotonMomentumEvC)
+    println("Scattered photon px [eV/c]:")
+    println_int(result.scatteredPhotonPxEvC)
+    println("Scattered photon py [eV/c]:")
+    println_int(result.scatteredPhotonPyEvC)
+    println("Compton wavelength shift [fm]:")
+    println_int(result.wavelengthShiftFm)
+    println("Scattered photon wavelength from wavelength shift [fm]:")
+    println_int(result.scatteredPhotonWavelengthFm)
+    println("Scattered photon wavelength reconstructed from energy [fm]:")
+    println_int(result.scatteredPhotonWavelengthFromEnergyFm)
+    println("Photon wavelength consistency residual [fm]:")
+    println_int(result.photonWavelengthResidualFm)
+
+    println("--- Recoil electron after collision ---")
+    println("Electron kinetic energy [eV]:")
+    println_int(result.electronKineticEnergyEv)
+    println("Electron total relativistic energy [eV]:")
+    println_int(result.electronTotalEnergyEv)
+    println("Electron px from momentum conservation [eV/c]:")
+    println_int(result.electronPxEvC)
+    println("Electron py from momentum conservation [eV/c]:")
+    println_int(result.electronPyEvC)
+    println("Electron momentum magnitude from vector conservation [eV/c]:")
+    println_int(result.electronMomentumVectorEvC)
+    println("Electron momentum magnitude from relativistic energy [eV/c]:")
+    println_int(result.electronMomentumRelEvC)
+    println("Electron momentum consistency residual [eV/c]:")
+    println_int(result.electronMomentumResidualEvC)
+    println("Electron recoil angle [deg, rounded theory lookup]:")
+    println_int(result.electronRecoilAngleDeg)
+    println("Electron de Broglie wavelength [fm]:")
+    println_int(result.electronDeBroglieWavelengthFm)
+
+    println("--- Relativistic electron state ---")
+    println("Electron gamma x 1000000:")
+    println_int(result.electronGammaMicro)
+    println("Electron beta x 1000000:")
+    println_int(result.electronBetaMicro)
+
+    println("--- Conservation certificate ---")
+    println("Energy conservation residual [eV]:")
+    println_int(result.energyResidualEv)
+end
+
+function printCalculationModel() -> Unit
+    println("=== 8. Relativistic calculation model ===")
+    println("Incident photon energy: 662 keV.")
+    println("Initial electron: free and at rest.")
+    println("Initial photon momentum magnitude is numerically E_gamma in eV/c.")
+    println("Scattered-photon energy follows the relativistic Compton formula.")
+    println("Photon momentum components use fixed-point sine and cosine tables scaled by 1000000.")
+    println("Recoil-electron px and py are reconstructed from momentum conservation.")
+    println("Electron momentum is independently calculated from p*c = sqrt(T*(T + 2*m*c^2)).")
+    println("Electron de Broglie wavelength is calculated from lambda = h*c/(p*c).")
+    println("Electron gamma is E_total/(m*c^2).")
+    println("Electron beta is (p*c)/E_total.")
+    println("Gamma and beta are printed as integers scaled by 1000000.")
+    println("Electron recoil angles are rounded theory values because DualJ 0.0.1 has no atan/trigonometric standard library.")
+    println("All reported wavelengths use femtometres.")
+end
+
+function runCalculationScanV2() -> Unit
+    println("=== 9. Compton calculation scan v2 ===")
+
+    while Int64 angleDeg = 30; angleDeg <= 180
+        handle calculateAtAngleV2(angleDeg)
+        case ScatteringResultV2 result
+            printScatteringResultV2(result)
+        case String! error
+            println(error)
+        end
+
+        angleDeg += 30
+    end
+end
+
+function main() -> Unit
+    println("DualJ Compton Scattering Experiment Procedure and Relativistic Calculation v2")
+    println("Educational physics example.")
+    println("This model combines experimental workflow, microscopic interpretation, and relativistic kinematics.")
+
+    printSourceSelection()
+    printSourceEnergyLevelProcess()
+    printCollimationAndGeometry()
+    printCalibration()
+    printMicroscopicProcess()
+    printAngularScanProcedure()
+    printAnalysisPlan()
+    printCalculationModel()
+    runCalculationScanV2()
+
+    println("Compton scattering experiment v2 complete.")
+end

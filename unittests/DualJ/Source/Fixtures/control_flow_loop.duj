@@ -1,5 +1,5 @@
-function control_flow_loop(cond: Bool)
-  x: Int64
+function control_flow_loop(Bool cond) -> Unit
+  Int64 x
   while cond
     x = 1
     break

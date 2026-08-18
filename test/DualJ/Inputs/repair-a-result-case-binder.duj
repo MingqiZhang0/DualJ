@@ -1,0 +1,21 @@
+struct Box
+    Int64 value
+end
+
+function produce(Bool fail) -> Box ? String!
+    if fail
+        "failed"
+    else
+        Box(value=42)
+    end
+end
+
+function main() -> Unit
+    handle produce(false)
+    case Box box
+        Int64 value = box.value
+        println_int(value)
+    case String! error
+        println(error)
+    end
+end

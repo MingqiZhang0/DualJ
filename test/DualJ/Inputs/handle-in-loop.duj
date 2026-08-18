@@ -1,0 +1,21 @@
+function produce(Int64 value) -> Int64 ? String!
+    if value < 0
+        "negative"
+    else
+        value
+    end
+end
+
+function main() -> Unit
+    Int64 total = 0
+    while Int64 i = 0; i < 3
+        handle produce(i)
+        case Int64 value
+            total += value
+        case String! error
+            println(error)
+        end
+        i += 1
+    end
+    println_int(total)
+end

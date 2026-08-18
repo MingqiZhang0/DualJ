@@ -1,0 +1,7 @@
+function arithmetic() -> Int64
+    2 + 3 * 4 - 5
+end
+
+function main() -> Unit
+    println_int(arithmetic())
+end

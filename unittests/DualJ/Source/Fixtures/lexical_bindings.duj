@@ -1,15 +1,15 @@
-function first_binding()
+function first_binding() -> Int64
   x = 1
   x
 end
 
-function reassignment()
+function reassignment() -> Int64
   x = 1
   x = 2
   x
 end
 
-function branch_bindings(flag: Bool)
+function branch_bindings(Bool flag) -> Int64
   if flag
     x = 1
   else
@@ -18,10 +18,10 @@ function branch_bindings(flag: Bool)
   x
 end
 
-function explicit_shadow(flag: Bool)
+function explicit_shadow(Bool flag) -> Int64
   x = 1
   if flag
-    x: Float64 = 2.0
+    Float64 x = 2.0
     x
   else
     x = 2
@@ -29,7 +29,7 @@ function explicit_shadow(flag: Bool)
   x
 end
 
-function loop_shadow(xs: Int64)
+function loop_shadow(Int64 xs) -> Int64
   x = xs
   for x in x
     y = x
@@ -39,7 +39,7 @@ function loop_shadow(xs: Int64)
   y
 end
 
-function discard_scope()
+function discard_scope() -> Int64
   discard
     x = 1
   end

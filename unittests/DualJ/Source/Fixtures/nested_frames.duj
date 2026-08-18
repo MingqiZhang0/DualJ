@@ -1,6 +1,6 @@
-function outer()
+function outer() -> Int64
     discard 1
-    function inner()
+    function inner() -> Int64
         return 1
     end
     2

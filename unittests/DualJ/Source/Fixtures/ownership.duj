@@ -1,7 +1,7 @@
-function borrowed_parameter(A: VectorFloat64)
+function borrowed_parameter(VectorFloat64 A) -> VectorFloat64
     A
 end
 
-function bad_local_view()
+function bad_local_view() -> VectorFloat64
     local_view()
 end

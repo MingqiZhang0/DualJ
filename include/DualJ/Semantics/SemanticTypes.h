@@ -22,6 +22,9 @@ enum class BuiltinTypeKind : std::uint8_t {
   Int64,
   Bool,
   VectorFloat64,
+  // String v0 (0.0.1): immutable UTF-8 value, Move storage-backed
+  // semantics (see builtinTypeSemantics). Not a scalar, not copyable.
+  String,
 };
 
 // Compatibility alias for the pre-universe name. BuiltinTypeKind is the
@@ -74,6 +77,13 @@ builtinTypeSemantics(BuiltinTypeKind type) {
     return TypeSemantics{AssignmentMode::Copy, false};
 
   case BuiltinTypeKind::VectorFloat64:
+    return TypeSemantics{AssignmentMode::Move, true};
+
+  // String v0: a real Move value. It is NOT a Copy scalar: the host
+  // std::string copyability is a host implementation detail and never a
+  // DualJ semantic claim. Storage-backed values carry cleanup
+  // obligations, exactly like the frozen VectorFloat64 entry.
+  case BuiltinTypeKind::String:
     return TypeSemantics{AssignmentMode::Move, true};
   }
 
@@ -345,19 +355,26 @@ public:
   // Explicit, failable builtin projection. Consumers that are genuinely
   // builtin-only must go through this and handle the nominal case as
   // unsupported/unavailable.
+  //
+  // Step 241: implemented with holds_alternative + get, not get_if:
+  // std::get_if for std::variant is NOT a constant expression until
+  // C++23 (P2231R1), so get_if silently broke the declared-constexpr
+  // contract of this accessor under the project's C++20 standard.
+  // holds_alternative and std::get are constexpr since C++17; the
+  // projection, the representation, and the runtime behavior are
+  // unchanged.
   [[nodiscard]] constexpr std::optional<BuiltinTypeKind>
   asBuiltin() const {
-    if (const auto* builtin = std::get_if<BuiltinTypeKind>(&identity_))
-      return *builtin;
-    return std::nullopt;
+    if (!std::holds_alternative<BuiltinTypeKind>(identity_))
+      return std::nullopt;
+    return std::get<BuiltinTypeKind>(identity_);
   }
 
   [[nodiscard]] constexpr std::optional<NominalTypeInstanceId>
   asNominal() const {
-    if (const auto* nominal =
-            std::get_if<NominalTypeInstanceId>(&identity_))
-      return *nominal;
-    return std::nullopt;
+    if (!std::holds_alternative<NominalTypeInstanceId>(identity_))
+      return std::nullopt;
+    return std::get<NominalTypeInstanceId>(identity_);
   }
 
   friend constexpr bool operator==(SemanticType,

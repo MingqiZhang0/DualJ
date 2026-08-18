@@ -152,6 +152,18 @@ public:
   [[nodiscard]] const SourceNominalTypeDescriptor*
   findNominalType(std::string_view name) const;
 
+  // Struct v0 Closure S4: the ONE authoritative source type-spelling
+  // resolution route for callable-boundary and typed-annotation
+  // positions. A spelling resolves through the builtin table OR the
+  // program nominal namespace — never both, never structural matching.
+  // A nominal spelling grants an identity only when its descriptor is
+  // Finalized (unknown, invalid, still-forming, or foreign-domain
+  // nominals resolve to nothing) — the same finalized rule findField
+  // enforces. Pure identity: this performs no TypeSemantics inference
+  // and no guessed defaults.
+  [[nodiscard]] std::optional<semantics::SemanticType>
+  resolveTypeSpelling(std::string_view name) const;
+
   // Fail-closed field lookup: resolves a FieldId to the resolved semantic
   // field schema of THIS formed program. Rejects (returns nullptr) when the
   // FieldId owner is foreign to this context, when the owner declaration

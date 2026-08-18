@@ -1,0 +1,95 @@
+struct Pair
+    Int64 left, right
+end
+
+function prepare(Int64 \\psi, Bool textError, Bool flagError) -> Int64 ? String! ? Bool!
+    if textError
+        "psi preparation failed"
+    else
+        if flagError
+            true
+        else
+            \\psi + 1
+        end
+    end
+end
+
+function compute(consuming Pair pair, Int64 \\psi, Bool textError, Bool flagError) -> Int64 ? String! ? Bool!
+    Int64 adjusted = try prepare(\\psi, textError, flagError)
+    pair.left + pair.right + adjusted
+end
+
+function wide(consuming Pair pair, Int64 \\psi, Int64 mode) -> Int64 ? String! ? Bool! ? Float64
+    if mode == 0
+        pair.left + pair.right + \\psi
+    else
+        if mode == 1
+            "wide String error"
+        else
+            if mode == 2
+                true
+            else
+                3.5
+            end
+        end
+    end
+end
+
+function showCompute(consuming Pair pair, Int64 \\psi, Bool textError, Bool flagError) -> Unit
+    handle compute(consuming pair, \\psi, textError, flagError)
+    case Int64 value
+        println_int(value)
+    case String! error
+        println(error)
+    case Bool!
+        println("Bool error")
+    end
+end
+
+function showWide(consuming Pair pair, Int64 \\psi, Int64 mode) -> Unit
+    handle wide(consuming pair, \\psi, mode)
+    case Int64 value
+        println_int(value)
+    case String! error
+        println(error)
+    case Bool!
+        println("Bool error")
+    case Float64
+        println("Float64 normal")
+    end
+end
+
+function consumeWithoutLooking(consuming Pair pair, Int64 \\psi) -> Unit
+    discard wide(consuming pair, \\psi, 3)
+    ()
+end
+
+function main() -> Unit
+    Int64 \\psi = 10
+
+    Pair a = Pair(left=1,right=2)
+    showCompute(consuming a, \\psi, false, false)
+
+    Pair b = Pair(left=1,right=2)
+    showCompute(consuming b, \\psi, true, false)
+
+    Pair c = Pair(left=1,right=2)
+    showCompute(consuming c, \\psi, false, true)
+
+    Pair d = Pair(left=4,right=5)
+    showWide(consuming d, \\psi, 0)
+
+    Pair e = Pair(left=4,right=5)
+    showWide(consuming e, \\psi, 1)
+
+    Pair f = Pair(left=4,right=5)
+    showWide(consuming f, \\psi, 2)
+
+    Pair g = Pair(left=4,right=5)
+    showWide(consuming g, \\psi, 3)
+
+    Pair h = Pair(left=7,right=8)
+    consumeWithoutLooking(consuming h, \\psi)
+
+    ()
+end

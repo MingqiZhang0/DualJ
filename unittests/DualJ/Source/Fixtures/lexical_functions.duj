@@ -1,44 +1,44 @@
-function direct_recursion()
+function direct_recursion() -> Unit
   direct_recursion()
 end
 
-function no_prehoist()
+function no_prehoist() -> Unit
   later()
-  function later()
+  function later() -> Unit
     ()
   end
 end
 
-function capture_read()
+function capture_read() -> Unit
   x = 1
-  function inner_read()
+  function inner_read() -> Int64
     x
   end
 end
 
-function capture_assignment()
+function capture_assignment() -> Unit
   x = 1
-  function inner_assignment()
+  function inner_assignment() -> Unit
     x = 2
   end
 end
 
-function function_collision()
+function function_collision() -> Unit
   x = 1
-  function x()
+  function x() -> Unit
     ()
   end
 end
 
-function invalid_symbol_assignment()
-  function helper()
+function invalid_symbol_assignment() -> Unit
+  function helper() -> Unit
     ()
   end
   helper = 1
 end
 
-function outer_parameter(x: Int64)
-  function inner_parameter(x: Float64)
+function outer_parameter(Int64 x) -> Unit
+  function inner_parameter(Float64 x) -> Float64
     x
   end
 end

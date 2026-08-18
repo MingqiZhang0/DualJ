@@ -1,0 +1,20 @@
+struct Box
+    Int64 value
+end
+
+function produce(Bool chooseLocal) -> Box
+    if chooseLocal
+        Int64 localValue = 42
+        Box(value=localValue)
+    else
+        Box(value=1)
+    end
+end
+
+function main() -> Unit
+    Box selected = produce(true)
+    println_int(selected.value)
+
+    Box fallback = produce(false)
+    println_int(fallback.value)
+end

@@ -1,0 +1,1820 @@
+# DualJ 0.0.1 large coupled integration example
+#
+# compton_spectroscopy_coupled_experiment_v3_9.duj
+#
+# This program combines two independently executable DualJ examples:
+#
+#   1. the deterministic spectroscopy-campaign controller;
+#   2. the Compton-scattering experiment + relativistic kinematics v2.
+#
+# It then adds a third layer that COUPLES them:
+#
+#   spectroscopy preparation/calibration
+#       -> target Measurement
+#       -> target qualification
+#       -> Compton kinematics
+#       -> Klein-Nishina angular shape
+#       -> target/calibration weighted yield proxy
+#       -> detector-window proxy
+#       -> conservation certificates
+#       -> coupled campaign ledger
+#
+# The coupling is deliberately explicit about what is physics and what is an
+# educational instrument proxy.  The Compton energy/momentum calculation is
+# not modified by spectroscopy quality.  Instead, target quality and
+# calibration quality affect acceptance, broadening classes, and a relative
+# yield proxy.
+#
+# No arrays, modules, file I/O, dynamic formatting, trigonometric standard
+# library, or future DualJ syntax are required.
+#
+# The file intentionally stresses current DualJ features at large scale:
+#
+#   - many nominal structs, including nested nominal structs;
+#   - Float64 + Int64 subsystems in one program;
+#   - consuming parameters and nominal value flow;
+#   - Result Alternatives with multiple ERROR types;
+#   - try propagation;
+#   - exhaustive handle/case;
+#   - result as an ordinary identifier;
+#   - typed initialized while;
+#   - nested loops;
+#   - mutation sugar;
+#   - user-space long division;
+#   - user-space integer square root;
+#   - fixed-point trigonometric tables;
+#   - relativistic energy-momentum consistency checks;
+#   - a fixed-point Klein-Nishina angular-shape calculation;
+#   - cross-subsystem fault propagation.
+#
+
+# ============================================================================
+# SUBSYSTEM A: DETERMINISTIC SPECTROSCOPY CAMPAIGN
+# ============================================================================
+
+# DualJ 0.0.1 integration example:
+# deterministic spectroscopy-campaign controller.
+#
+# The numerical model is intentionally simple. The purpose of this file is to
+# exercise a realistic combination of current DualJ language features without
+# depending on arrays, modules, file I/O, string formatting, or future syntax.
+
+struct ExperimentConfig
+    Int64 requestedShots
+    Float64 targetTemperature
+    Float64 maximumDetuning
+    Float64 basePulseDuration
+    Float64 basePulseAmplitude
+    Bool compensationEnabled
+end
+
+struct PulsePlan
+    Float64 duration
+    Float64 amplitude
+    Float64 detuning
+    Int64 stages
+end
+
+struct AtomSample
+    Int64 atomCount
+    Float64 temperature
+    Float64 coherence
+    Float64 population
+    Bool prepared
+end
+
+struct Measurement
+    Int64 detectedAtoms
+    Float64 fluorescence
+    Float64 temperatureEstimate
+    Float64 coherenceEstimate
+    Bool accepted
+end
+
+struct Calibration
+    Float64 offset
+    Float64 gain
+    Float64 confidence
+    Bool usable
+end
+
+function absFloat(Float64 value) -> Float64
+    if value < 0.0
+        0.0 - value
+    else
+        value
+    end
+end
+
+function clampZero(Float64 value) -> Float64
+    if value < 0.0
+        0.0
+    else
+        value
+    end
+end
+
+function clampUnit(Float64 value) -> Float64
+    if value < 0.0
+        0.0
+    else
+        if 1.0 < value
+            1.0
+        else
+            value
+        end
+    end
+end
+
+function average(Float64 a, Float64 b) -> Float64
+    (a + b) / 2.0
+end
+
+function withinLimit(Float64 value, Float64 limit) -> Bool
+    Float64 magnitude = absFloat(value)
+    magnitude <= limit
+end
+
+function temperatureAcceptable(Float64 value, Float64 target) -> Bool
+    value <= target
+end
+
+function coherenceAcceptable(Float64 value) -> Bool
+    0.35 <= value
+end
+
+function enoughAtoms(Int64 atoms) -> Bool
+    120 <= atoms
+end
+
+function buildConfig() -> ExperimentConfig
+    ExperimentConfig(requestedShots=12,targetTemperature=2.5,maximumDetuning=1.0,basePulseDuration=1.5,basePulseAmplitude=2.0,compensationEnabled=true)
+end
+
+function calibrationFromReference(Float64 reference, Float64 \\omega) -> Calibration ? String! ? Bool!
+    if reference < 0.0
+        "negative calibration reference"
+    else
+        if \\omega < 0.0
+            true
+        else
+            Float64 offset = reference * 0.05
+            Float64 gain = 1.0 + \\omega * 0.02
+            Float64 confidence = 0.90
+            Calibration(offset=offset,gain=gain,confidence=confidence,usable=true)
+        end
+    end
+end
+
+function verifyCalibration(Calibration calibration) -> Calibration ? String! ? Bool!
+    if calibration.usable
+        if calibration.confidence < 0.50
+            true
+        else
+            calibration
+        end
+    else
+        "calibration marked unusable"
+    end
+end
+
+function obtainCalibration(Float64 reference, Float64 \\omega) -> Calibration ? String! ? Bool!
+    Calibration raw = try calibrationFromReference(reference, \\omega)
+    verifyCalibration(raw)
+end
+
+function buildPulsePlan(ExperimentConfig config, Calibration calibration, Int64 shot, Float64 \\Delta) -> PulsePlan
+    Float64 duration = config.basePulseDuration
+    Float64 amplitude = config.basePulseAmplitude
+    Float64 detuning = \\Delta + calibration.offset
+    Int64 stages = 2
+
+    if shot == 3
+        amplitude += 0.25
+    end
+
+    if shot == 5
+        duration += 0.50
+    end
+
+    if shot == 7
+        detuning += 0.20
+    end
+
+    if shot == 10
+        amplitude -= 0.15
+    end
+
+    if config.compensationEnabled
+        detuning -= calibration.offset * 0.50
+    end
+
+    PulsePlan(duration=duration,amplitude=amplitude,detuning=detuning,stages=stages)
+end
+
+function validatePulse(PulsePlan pulse, ExperimentConfig config) -> PulsePlan ? String! ? Bool!
+    if pulse.duration < 0.0
+        "pulse duration is negative"
+    else
+        if pulse.amplitude < 0.0
+            "pulse amplitude is negative"
+        else
+            if withinLimit(pulse.detuning, config.maximumDetuning)
+                pulse
+            else
+                true
+            end
+        end
+    end
+end
+
+function atomCountForShot(Int64 shot) -> Int64
+    Int64 atoms = 220
+
+    if shot == 2
+        atoms = 205
+    end
+
+    if shot == 3
+        atoms = 190
+    end
+
+    if shot == 6
+        atoms = 175
+    end
+
+    if shot == 8
+        atoms = 150
+    end
+
+    if shot == 11
+        atoms = 135
+    end
+
+    atoms
+end
+
+function initialTemperatureForShot(Int64 shot) -> Float64
+    Float64 temperature = 5.0
+
+    if shot == 2
+        temperature = 4.8
+    end
+
+    if shot == 3
+        temperature = 5.4
+    end
+
+    if shot == 6
+        temperature = 5.8
+    end
+
+    if shot == 8
+        temperature = 6.2
+    end
+
+    if shot == 11
+        temperature = 6.8
+    end
+
+    temperature
+end
+
+function initialCoherenceForShot(Int64 shot) -> Float64
+    Float64 coherence = 0.72
+
+    if shot == 3
+        coherence = 0.66
+    end
+
+    if shot == 6
+        coherence = 0.58
+    end
+
+    if shot == 8
+        coherence = 0.48
+    end
+
+    if shot == 11
+        coherence = 0.38
+    end
+
+    coherence
+end
+
+function loadSample(Int64 shot, Float64 \\psi) -> AtomSample ? String! ? Bool!
+    if shot == 4
+        "vacuum interlock interrupted loading"
+    else
+        if shot == 9
+            true
+        else
+            Int64 atoms = atomCountForShot(shot)
+            Float64 temperature = initialTemperatureForShot(shot) + \\psi * 0.10
+            Float64 coherence = initialCoherenceForShot(shot)
+            Float64 population = 0.82
+            AtomSample(atomCount=atoms,temperature=temperature,coherence=coherence,population=population,prepared=false)
+        end
+    end
+end
+
+function prepareSample(consuming AtomSample sample, ExperimentConfig config) -> AtomSample ? String! ? Bool!
+    if enoughAtoms(sample.atomCount)
+        Float64 correctedTemperature = sample.temperature
+
+        if config.compensationEnabled
+            correctedTemperature -= 0.20
+        end
+
+        Float64 correctedCoherence = clampUnit(sample.coherence + 0.03)
+        AtomSample(atomCount=sample.atomCount,temperature=correctedTemperature,coherence=correctedCoherence,population=sample.population,prepared=true)
+    else
+        "insufficient atom count"
+    end
+end
+
+function pulseCoolingAmount(PulsePlan pulse) -> Float64
+    Float64 durationContribution = pulse.duration * 0.18
+    Float64 amplitudeContribution = pulse.amplitude * 0.22
+    durationContribution + amplitudeContribution
+end
+
+function pulseCoherencePenalty(PulsePlan pulse) -> Float64
+    Float64 detuningMagnitude = absFloat(pulse.detuning)
+    detuningMagnitude * 0.08
+end
+
+function applyPulse(consuming AtomSample sample, PulsePlan pulse) -> AtomSample ? String! ? Bool!
+    if sample.prepared
+        Float64 cooling = pulseCoolingAmount(pulse)
+        Float64 penalty = pulseCoherencePenalty(pulse)
+        Float64 newTemperature = clampZero(sample.temperature - cooling)
+        Float64 newCoherence = clampUnit(sample.coherence - penalty + 0.02)
+        Float64 newPopulation = clampUnit(sample.population - 0.01)
+        AtomSample(atomCount=sample.atomCount,temperature=newTemperature,coherence=newCoherence,population=newPopulation,prepared=true)
+    else
+        true
+    end
+end
+
+function applySecondStage(consuming AtomSample sample, PulsePlan pulse) -> AtomSample ? String! ? Bool!
+    if pulse.stages == 2
+        Float64 extraCooling = pulse.amplitude * 0.12
+        Float64 newTemperature = clampZero(sample.temperature - extraCooling)
+        Float64 newCoherence = clampUnit(sample.coherence + 0.01)
+        AtomSample(atomCount=sample.atomCount,temperature=newTemperature,coherence=newCoherence,population=sample.population,prepared=true)
+    else
+        sample
+    end
+end
+
+function detectionLoss(Int64 atoms, Int64 shot) -> Int64
+    Int64 loss = 8
+
+    if shot == 3
+        loss = 12
+    end
+
+    if shot == 6
+        loss = 16
+    end
+
+    if shot == 8
+        loss = 20
+    end
+
+    if shot == 11
+        loss = 24
+    end
+
+    if atoms < loss
+        atoms
+    else
+        loss
+    end
+end
+
+function measureSample(consuming AtomSample sample, ExperimentConfig config, Int64 shot) -> Measurement ? String! ? Bool!
+    if sample.prepared
+        Int64 loss = detectionLoss(sample.atomCount, shot)
+        Int64 detected = sample.atomCount - loss
+        Float64 fluorescence = sample.population * 100.0
+        Float64 estimate = average(sample.temperature, config.targetTemperature)
+        Float64 coherenceEstimate = clampUnit(sample.coherence * 0.98)
+
+        Bool accepted = false
+
+        if enoughAtoms(detected)
+            if temperatureAcceptable(estimate, 4.0)
+                if coherenceAcceptable(coherenceEstimate)
+                    accepted = true
+                end
+            end
+        end
+
+        Measurement(detectedAtoms=detected,fluorescence=fluorescence,temperatureEstimate=estimate,coherenceEstimate=coherenceEstimate,accepted=accepted)
+    else
+        "measurement received an unprepared sample"
+    end
+end
+
+function runShot(ExperimentConfig config, Calibration calibration, Int64 shot, Float64 \\psi, Float64 \\Delta) -> Measurement ? String! ? Bool!
+    AtomSample loaded = try loadSample(shot, \\psi)
+    AtomSample prepared = try prepareSample(consuming loaded, config)
+    PulsePlan proposed = buildPulsePlan(config, calibration, shot, \\Delta)
+    PulsePlan pulse = try validatePulse(proposed, config)
+    AtomSample firstStage = try applyPulse(consuming prepared, pulse)
+    AtomSample secondStage = try applySecondStage(consuming firstStage, pulse)
+    return measureSample(consuming secondStage, config, shot)
+end
+
+function integerQualityScore(Measurement measurement) -> Int64
+    Int64 score = 50
+
+    if 0.60 <= measurement.coherenceEstimate
+        score += 20
+    end
+
+    if measurement.temperatureEstimate <= 3.0
+        score += 20
+    end
+
+    if 180 <= measurement.detectedAtoms
+        score += 10
+    end
+
+    score
+end
+
+function floatingDiagnosticScore(Measurement measurement, Float64 \\Delta) -> Float64
+    Float64 atomTerm = 0.50
+    Float64 coherenceTerm = measurement.coherenceEstimate * 0.30
+    Float64 detuningTerm = absFloat(\\Delta) * 0.20
+    atomTerm + coherenceTerm - detuningTerm
+end
+
+function classifyMeasurement(consuming Measurement measurement, Float64 \\Delta) -> Int64 ? String! ? Bool! ? Float64
+    if measurement.accepted
+        if measurement.temperatureEstimate <= 3.0
+            integerQualityScore(measurement)
+        else
+            floatingDiagnosticScore(measurement, \\Delta)
+        end
+    else
+        if measurement.coherenceEstimate < 0.30
+            true
+        else
+            "measurement rejected by quality gate"
+        end
+    end
+end
+
+function printMeasurementSummary(Measurement measurement) -> Unit
+    println("measurement")
+    println_int(measurement.detectedAtoms)
+
+    if measurement.accepted
+        println("accepted")
+    else
+        println("rejected")
+    end
+end
+
+function printClassification(consuming Measurement measurement, Float64 \\Delta) -> Unit
+    handle classifyMeasurement(consuming measurement, \\Delta)
+    case Int64 score
+        println("integer quality score")
+        println_int(score)
+    case String! error
+        println(error)
+    case Bool!
+        println("classification warning")
+    case Float64
+        println("floating diagnostic score")
+    end
+end
+
+function discardClassification(consuming Measurement measurement, Float64 \\Delta) -> Unit
+    discard classifyMeasurement(consuming measurement, \\Delta)
+    ()
+end
+
+function calibrationProbe(Float64 reference, Float64 \\omega) -> Unit
+    handle obtainCalibration(reference, \\omega)
+    case Calibration calibration
+        println("calibration ready")
+    case String! error
+        println(error)
+    case Bool!
+        println("calibration warning")
+    end
+end
+
+function deterministicSelfCheck() -> Unit
+    println("self check")
+
+    if absFloat(0.0 - 3.5) == 3.5
+        println("abs OK")
+    else
+        println("abs failed")
+    end
+
+    if clampUnit(1.5) == 1.0
+        println("clamp OK")
+    else
+        println("clamp failed")
+    end
+
+    if withinLimit(0.25, 0.50)
+        println("limit OK")
+    else
+        println("limit failed")
+    end
+
+    ()
+end
+
+function campaignBanner(ExperimentConfig config) -> Unit
+    println("DualJ spectroscopy campaign")
+    println("requested shots")
+    println_int(config.requestedShots)
+
+    if config.compensationEnabled
+        println("compensation enabled")
+    else
+        println("compensation disabled")
+    end
+end
+
+function runCampaign(ExperimentConfig config, Calibration calibration, Float64 \\psi, Float64 \\Delta) -> Unit
+    Int64 completed = 0
+    Int64 accepted = 0
+    Int64 rejected = 0
+    Int64 errors = 0
+
+    while Int64 shot = 1; shot <= config.requestedShots
+        println("shot")
+        println_int(shot)
+
+        handle runShot(config, calibration, shot, \\psi, \\Delta)
+        case Measurement measurement
+            completed += 1
+            printMeasurementSummary(measurement)
+
+            if measurement.accepted
+                accepted += 1
+
+                handle classifyMeasurement(consuming measurement, \\Delta)
+                case Int64 score
+                    println("quality")
+                    println_int(score)
+                case String! error
+                    rejected += 1
+                    println(error)
+                case Bool!
+                    rejected += 1
+                    println("classification warning")
+                case Float64
+                    println("quality represented as Float64")
+                end
+            else
+                rejected += 1
+                printClassification(consuming measurement, \\Delta)
+            end
+        case String! error
+            errors += 1
+            println(error)
+        case Bool!
+            errors += 1
+            println("shot produced Bool error")
+        end
+
+        shot++
+    end
+
+    println("campaign complete")
+    println("completed")
+    println_int(completed)
+    println("accepted")
+    println_int(accepted)
+    println("rejected")
+    println_int(rejected)
+    println("errors")
+    println_int(errors)
+
+    ()
+end
+
+function runDiscardProbe(ExperimentConfig config, Calibration calibration, Float64 \\psi, Float64 \\Delta) -> Unit
+    handle runShot(config, calibration, 1, \\psi, \\Delta)
+    case Measurement measurement
+        discardClassification(consuming measurement, \\Delta)
+        println("discard probe complete")
+    case String! error
+        println(error)
+    case Bool!
+        println("discard probe warning")
+    end
+end
+
+function runDirectForwardingProbe(ExperimentConfig config, Calibration calibration, Float64 \\psi, Float64 \\Delta) -> Measurement ? String! ? Bool!
+    return runShot(config, calibration, 2, \\psi, \\Delta)
+end
+
+function inspectDirectForwardingProbe(ExperimentConfig config, Calibration calibration, Float64 \\psi, Float64 \\Delta) -> Unit
+    handle runDirectForwardingProbe(config, calibration, \\psi, \\Delta)
+    case Measurement measurement
+        println("forwarding probe")
+        println_int(measurement.detectedAtoms)
+    case String! error
+        println(error)
+    case Bool!
+        println("forwarding probe warning")
+    end
+end
+
+function runSpectroscopyReferenceSubsystem() -> Unit
+    ExperimentConfig config = buildConfig()
+
+    Float64 \\psi = 0.25
+    Float64 \\Delta = 0.15
+    Float64 \\omega = 2.0
+
+    deterministicSelfCheck()
+    campaignBanner(config)
+    calibrationProbe(1.0, \\omega)
+
+    handle obtainCalibration(1.0, \\omega)
+    case Calibration calibration
+        inspectDirectForwardingProbe(config, calibration, \\psi, \\Delta)
+        runDiscardProbe(config, calibration, \\psi, \\Delta)
+        runCampaign(config, calibration, \\psi, \\Delta)
+    case String! error
+        println(error)
+    case Bool!
+        println("main calibration warning")
+    end
+
+    ()
+end
+
+# ============================================================================
+# SUBSYSTEM B: COMPTON SCATTERING + RELATIVISTIC KINEMATICS V2
+# ============================================================================
+
+struct ScatteringResultV2
+    Int64 incidentEnergyEv
+    Int64 photonAngleDeg
+    Int64 incidentPhotonWavelengthFm
+    Int64 wavelengthShiftFm
+    Int64 scatteredPhotonWavelengthFm
+    Int64 scatteredPhotonWavelengthFromEnergyFm
+    Int64 photonWavelengthResidualFm
+    Int64 scatteredPhotonEnergyEv
+    Int64 scatteredPhotonMomentumEvC
+    Int64 scatteredPhotonPxEvC
+    Int64 scatteredPhotonPyEvC
+    Int64 electronKineticEnergyEv
+    Int64 electronTotalEnergyEv
+    Int64 electronMomentumRelEvC
+    Int64 electronMomentumVectorEvC
+    Int64 electronMomentumResidualEvC
+    Int64 electronPxEvC
+    Int64 electronPyEvC
+    Int64 electronRecoilAngleDeg
+    Int64 electronDeBroglieWavelengthFm
+    Int64 electronGammaMicro
+    Int64 electronBetaMicro
+    Int64 energyResidualEv
+end
+
+function printSourceSelection() -> Unit
+    println("=== 1. Source selection ===")
+    println("Use a licensed sealed gamma source under institutional radiation-safety control.")
+    println("This example models the nominal 662 keV gamma line associated with Cs-137 / Ba-137m.")
+    println("The source is treated only as an energy-defined photon source in this educational model.")
+    println("No source activity, dose, shielding thickness, or handling prescription is encoded.")
+end
+
+function printSourceEnergyLevelProcess() -> Unit
+    println("=== 2. Source nuclear energy-level process ===")
+    println("The nominal 662 keV gamma is produced by a nuclear de-excitation in the source system.")
+    println("The discrete energy-level change belongs to the source nucleus.")
+    println("In this model the released transition energy becomes the incident gamma-photon energy.")
+    println("Nominal transition energy [eV]:")
+    println_int(662000)
+    println("The later Compton collision is different: the recoil electron receives continuous kinetic energy.")
+    println("Therefore the Compton event is not modeled as a discrete electron energy-level jump.")
+end
+
+function printCollimationAndGeometry() -> Unit
+    println("=== 3. Collimation and geometry ===")
+    println("Define the incident photon direction as the positive x axis.")
+    println("Collimate the incident beam so the scattering centre is geometrically well defined.")
+    println("Place the scattered-photon detector on a known angular arm around the scattering centre.")
+    println("Measure the photon scattering angle relative to the incident photon direction.")
+    println("The recoil-electron direction is measured relative to that same positive x axis.")
+    println("Keep source, scatterer, detector centre, and angular reference reproducible.")
+end
+
+function printCalibration() -> Unit
+    println("=== 4. Detector calibration ===")
+    println("Acquire a background spectrum before the scattering scan.")
+    println("Acquire known reference photopeaks for detector energy calibration.")
+    println("Verify the nominal 662 keV source feature before inserting the scatterer.")
+    println("Calibrate detector angle zero and the scattering-centre geometry.")
+    println("Record energy-calibration, angular, and counting uncertainties separately.")
+end
+
+function printMicroscopicProcess() -> Unit
+    println("=== 5. Microscopic Compton process ===")
+    println("An incident gamma photon approaches an electron.")
+    println("The calculation treats the electron as initially free and at rest.")
+    println("Before the collision the electron kinetic energy is therefore 0 eV.")
+    println("The photon transfers part of its energy and momentum to the electron.")
+    println("The outgoing photon has lower energy, lower momentum magnitude, and longer wavelength.")
+    println("The electron leaves with nonzero kinetic energy, momentum, speed, and de Broglie wavelength.")
+    println("Energy and two-dimensional momentum are checked independently below.")
+    println("In a real material the electron can initially be bound and the atom can be ionized.")
+    println("Binding energy and initial electron momentum produce corrections and spectral broadening.")
+    println("Those material corrections are intentionally outside this DualJ 0.0.1 example.")
+end
+
+function printAcquisitionAtAngle(Int64 angleDeg) -> Unit
+    println("Set scattered-photon detector angle [deg]:")
+    println_int(angleDeg)
+    println("Acquire the scattered-photon spectrum.")
+    println("Locate the scattered-photon energy feature.")
+    println("Record its energy, width, background estimate, and counting statistics.")
+    println("Compare the measured photon energy with the Compton prediction.")
+end
+
+function printAngularScanProcedure() -> Unit
+    println("=== 6. Angular scan procedure ===")
+    while Int64 angleDeg = 30; angleDeg <= 180
+        printAcquisitionAtAngle(angleDeg)
+        angleDeg += 30
+    end
+end
+
+function printAnalysisPlan() -> Unit
+    println("=== 7. Analysis plan ===")
+    println("For each photon angle calculate the Compton wavelength shift.")
+    println("Calculate the scattered-photon energy and momentum.")
+    println("Resolve scattered-photon momentum into x and y components.")
+    println("Use momentum conservation to reconstruct the recoil-electron momentum vector.")
+    println("Use relativistic energy-momentum kinematics to calculate electron momentum independently.")
+    println("Use energy conservation to obtain recoil-electron kinetic energy.")
+    println("Calculate electron total energy, beta, gamma, and de Broglie wavelength.")
+    println("Compare vector and relativistic electron momentum magnitudes as a consistency check.")
+    println("Compare measured and predicted scattered-photon energies versus angle.")
+end
+
+function dividePositive(Int64 numerator, Int64 denominator) -> Int64 ? String!
+    if numerator < 0
+        "dividePositive requires a nonnegative numerator"
+    else
+        if denominator == 0
+            "division by zero"
+        else
+            if denominator < 0
+                "dividePositive requires a positive denominator"
+            else
+                Int64 quotient = 0
+                Int64 remainder = numerator
+
+                while denominator <= remainder
+                    Int64 chunk = denominator
+                    Int64 multiple = 1
+
+                    while chunk + chunk <= remainder
+                        chunk += chunk
+                        multiple += multiple
+                    end
+
+                    remainder -= chunk
+                    quotient += multiple
+                end
+
+                quotient
+            end
+        end
+    end
+end
+
+function absoluteInt(Int64 value) -> Int64
+    if value < 0
+        0 - value
+    else
+        value
+    end
+end
+
+function absoluteDifference(Int64 a, Int64 b) -> Int64
+    if a <= b
+        b - a
+    else
+        a - b
+    end
+end
+
+function integerSqrt(Int64 value) -> Int64 ? String!
+    if value < 0
+        "integer square root requires a nonnegative input"
+    else
+        if value == 0
+            0
+        else
+            Int64 x = value
+            Int64 y = try dividePositive(x + 1, 2)
+
+            while y < x
+                x = y
+                Int64 quotient = try dividePositive(value, x)
+                y = try dividePositive(x + quotient, 2)
+            end
+
+            x
+        end
+    end
+end
+
+function oneMinusCosMicros(Int64 angleDeg) -> Int64 ? String!
+    if angleDeg == 30
+        133975
+    else
+        if angleDeg == 60
+            500000
+        else
+            if angleDeg == 90
+                1000000
+            else
+                if angleDeg == 120
+                    1500000
+                else
+                    if angleDeg == 150
+                        1866025
+                    else
+                        if angleDeg == 180
+                            2000000
+                        else
+                            "supported photon angles are 30, 60, 90, 120, 150, and 180 degrees"
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+function cosineMicros(Int64 angleDeg) -> Int64 ? String!
+    if angleDeg == 30
+        866025
+    else
+        if angleDeg == 60
+            500000
+        else
+            if angleDeg == 90
+                0
+            else
+                if angleDeg == 120
+                    0 - 500000
+                else
+                    if angleDeg == 150
+                        0 - 866025
+                    else
+                        if angleDeg == 180
+                            0 - 1000000
+                        else
+                            "cosine table does not contain this photon angle"
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+function sineMicros(Int64 angleDeg) -> Int64 ? String!
+    if angleDeg == 30
+        500000
+    else
+        if angleDeg == 60
+            866025
+        else
+            if angleDeg == 90
+                1000000
+            else
+                if angleDeg == 120
+                    866025
+                else
+                    if angleDeg == 150
+                        500000
+                    else
+                        if angleDeg == 180
+                            0
+                        else
+                            "sine table does not contain this photon angle"
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+function scaledSignedProduct(Int64 magnitude, Int64 signedScaleValue, Int64 scale) -> Int64 ? String!
+    if magnitude < 0
+        "scaledSignedProduct requires a nonnegative magnitude"
+    else
+        if signedScaleValue < 0
+            Int64 positiveScaleValue = 0 - signedScaleValue
+            Int64 positiveResult = try dividePositive(magnitude * positiveScaleValue, scale)
+            0 - positiveResult
+        else
+            try dividePositive(magnitude * signedScaleValue, scale)
+        end
+    end
+end
+
+function electronRecoilAngleDeg(Int64 photonAngleDeg) -> Int64 ? String!
+    if photonAngleDeg == 30
+        58
+    else
+        if photonAngleDeg == 60
+            37
+        else
+            if photonAngleDeg == 90
+                24
+            else
+                if photonAngleDeg == 120
+                    14
+                else
+                    if photonAngleDeg == 150
+                        7
+                    else
+                        if photonAngleDeg == 180
+                            0
+                        else
+                            "electron-angle table does not contain this photon angle"
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+function calculateAtAngleV2(Int64 angleDeg) -> ScatteringResultV2 ? String!
+    Int64 incidentEnergyEv = 662000
+    Int64 electronRestEnergyEv = 511000
+    Int64 trigScale = 1000000
+    Int64 hcEvFm = 1239841984
+    Int64 comptonWavelengthFm = 2426
+
+    Int64 oneMinusCos = try oneMinusCosMicros(angleDeg)
+    Int64 cosMicro = try cosineMicros(angleDeg)
+    Int64 sinMicro = try sineMicros(angleDeg)
+
+    Int64 energyNumerator = incidentEnergyEv * electronRestEnergyEv * trigScale
+    Int64 energyDenominator = electronRestEnergyEv * trigScale + incidentEnergyEv * oneMinusCos
+
+    Int64 scatteredPhotonEnergyEv = try dividePositive(energyNumerator, energyDenominator)
+    Int64 electronKineticEnergyEv = incidentEnergyEv - scatteredPhotonEnergyEv
+    Int64 electronTotalEnergyEv = electronRestEnergyEv + electronKineticEnergyEv
+
+    Int64 incidentPhotonWavelengthFm = try dividePositive(hcEvFm, incidentEnergyEv)
+    Int64 wavelengthShiftFm = try dividePositive(comptonWavelengthFm * oneMinusCos, trigScale)
+    Int64 scatteredPhotonWavelengthFm = incidentPhotonWavelengthFm + wavelengthShiftFm
+    Int64 scatteredPhotonWavelengthFromEnergyFm = try dividePositive(hcEvFm, scatteredPhotonEnergyEv)
+    Int64 photonWavelengthResidualFm = absoluteDifference(scatteredPhotonWavelengthFm, scatteredPhotonWavelengthFromEnergyFm)
+
+    Int64 scatteredPhotonMomentumEvC = scatteredPhotonEnergyEv
+    Int64 scatteredPhotonPxEvC = try scaledSignedProduct(scatteredPhotonMomentumEvC, cosMicro, trigScale)
+    Int64 scatteredPhotonPyEvC = try scaledSignedProduct(scatteredPhotonMomentumEvC, sinMicro, trigScale)
+
+    Int64 electronPxEvC = incidentEnergyEv - scatteredPhotonPxEvC
+    Int64 electronPyEvC = 0 - scatteredPhotonPyEvC
+
+    Int64 electronVectorMomentumSquared = electronPxEvC * electronPxEvC + electronPyEvC * electronPyEvC
+    Int64 electronMomentumVectorEvC = try integerSqrt(electronVectorMomentumSquared)
+
+    Int64 electronRelMomentumSquared = electronKineticEnergyEv * (electronKineticEnergyEv + electronRestEnergyEv + electronRestEnergyEv)
+    Int64 electronMomentumRelEvC = try integerSqrt(electronRelMomentumSquared)
+
+    Int64 electronMomentumResidualEvC = absoluteDifference(electronMomentumVectorEvC, electronMomentumRelEvC)
+    Int64 electronDeBroglieWavelengthFm = try dividePositive(hcEvFm, electronMomentumRelEvC)
+
+    Int64 electronGammaMicro = try dividePositive(electronTotalEnergyEv * trigScale, electronRestEnergyEv)
+    Int64 electronBetaMicro = try dividePositive(electronMomentumRelEvC * trigScale, electronTotalEnergyEv)
+
+    Int64 electronAngleDeg = try electronRecoilAngleDeg(angleDeg)
+    Int64 energyResidualEv = incidentEnergyEv - scatteredPhotonEnergyEv - electronKineticEnergyEv
+
+    ScatteringResultV2(incidentEnergyEv=incidentEnergyEv, photonAngleDeg=angleDeg, incidentPhotonWavelengthFm=incidentPhotonWavelengthFm, wavelengthShiftFm=wavelengthShiftFm, scatteredPhotonWavelengthFm=scatteredPhotonWavelengthFm, scatteredPhotonWavelengthFromEnergyFm=scatteredPhotonWavelengthFromEnergyFm, photonWavelengthResidualFm=photonWavelengthResidualFm, scatteredPhotonEnergyEv=scatteredPhotonEnergyEv, scatteredPhotonMomentumEvC=scatteredPhotonMomentumEvC, scatteredPhotonPxEvC=scatteredPhotonPxEvC, scatteredPhotonPyEvC=scatteredPhotonPyEvC, electronKineticEnergyEv=electronKineticEnergyEv, electronTotalEnergyEv=electronTotalEnergyEv, electronMomentumRelEvC=electronMomentumRelEvC, electronMomentumVectorEvC=electronMomentumVectorEvC, electronMomentumResidualEvC=electronMomentumResidualEvC, electronPxEvC=electronPxEvC, electronPyEvC=electronPyEvC, electronRecoilAngleDeg=electronAngleDeg, electronDeBroglieWavelengthFm=electronDeBroglieWavelengthFm, electronGammaMicro=electronGammaMicro, electronBetaMicro=electronBetaMicro, energyResidualEv=energyResidualEv)
+end
+
+function printScatteringResultV2(ScatteringResultV2 result) -> Unit
+    println("============================================================")
+    println("Scattered photon angle [deg]:")
+    println_int(result.photonAngleDeg)
+
+    println("--- Photon before collision ---")
+    println("Incident photon energy [eV]:")
+    println_int(result.incidentEnergyEv)
+    println("Incident photon wavelength [fm]:")
+    println_int(result.incidentPhotonWavelengthFm)
+
+    println("--- Photon after collision ---")
+    println("Scattered photon energy [eV]:")
+    println_int(result.scatteredPhotonEnergyEv)
+    println("Scattered photon momentum magnitude [eV/c]:")
+    println_int(result.scatteredPhotonMomentumEvC)
+    println("Scattered photon px [eV/c]:")
+    println_int(result.scatteredPhotonPxEvC)
+    println("Scattered photon py [eV/c]:")
+    println_int(result.scatteredPhotonPyEvC)
+    println("Compton wavelength shift [fm]:")
+    println_int(result.wavelengthShiftFm)
+    println("Scattered photon wavelength from wavelength shift [fm]:")
+    println_int(result.scatteredPhotonWavelengthFm)
+    println("Scattered photon wavelength reconstructed from energy [fm]:")
+    println_int(result.scatteredPhotonWavelengthFromEnergyFm)
+    println("Photon wavelength consistency residual [fm]:")
+    println_int(result.photonWavelengthResidualFm)
+
+    println("--- Recoil electron after collision ---")
+    println("Electron kinetic energy [eV]:")
+    println_int(result.electronKineticEnergyEv)
+    println("Electron total relativistic energy [eV]:")
+    println_int(result.electronTotalEnergyEv)
+    println("Electron px from momentum conservation [eV/c]:")
+    println_int(result.electronPxEvC)
+    println("Electron py from momentum conservation [eV/c]:")
+    println_int(result.electronPyEvC)
+    println("Electron momentum magnitude from vector conservation [eV/c]:")
+    println_int(result.electronMomentumVectorEvC)
+    println("Electron momentum magnitude from relativistic energy [eV/c]:")
+    println_int(result.electronMomentumRelEvC)
+    println("Electron momentum consistency residual [eV/c]:")
+    println_int(result.electronMomentumResidualEvC)
+    println("Electron recoil angle [deg, rounded theory lookup]:")
+    println_int(result.electronRecoilAngleDeg)
+    println("Electron de Broglie wavelength [fm]:")
+    println_int(result.electronDeBroglieWavelengthFm)
+
+    println("--- Relativistic electron state ---")
+    println("Electron gamma x 1000000:")
+    println_int(result.electronGammaMicro)
+    println("Electron beta x 1000000:")
+    println_int(result.electronBetaMicro)
+
+    println("--- Conservation certificate ---")
+    println("Energy conservation residual [eV]:")
+    println_int(result.energyResidualEv)
+end
+
+function printCalculationModel() -> Unit
+    println("=== 8. Relativistic calculation model ===")
+    println("Incident photon energy: 662 keV.")
+    println("Initial electron: free and at rest.")
+    println("Initial photon momentum magnitude is numerically E_gamma in eV/c.")
+    println("Scattered-photon energy follows the relativistic Compton formula.")
+    println("Photon momentum components use fixed-point sine and cosine tables scaled by 1000000.")
+    println("Recoil-electron px and py are reconstructed from momentum conservation.")
+    println("Electron momentum is independently calculated from p*c = sqrt(T*(T + 2*m*c^2)).")
+    println("Electron de Broglie wavelength is calculated from lambda = h*c/(p*c).")
+    println("Electron gamma is E_total/(m*c^2).")
+    println("Electron beta is (p*c)/E_total.")
+    println("Gamma and beta are printed as integers scaled by 1000000.")
+    println("Electron recoil angles are rounded theory values because DualJ 0.0.1 has no atan/trigonometric standard library.")
+    println("All reported wavelengths use femtometres.")
+end
+
+function runCalculationScanV2() -> Unit
+    println("=== 9. Compton calculation scan v2 ===")
+
+    while Int64 angleDeg = 30; angleDeg <= 180
+        handle calculateAtAngleV2(angleDeg)
+        case ScatteringResultV2 result
+            printScatteringResultV2(result)
+        case String! error
+            println(error)
+        end
+
+        angleDeg += 30
+    end
+end
+
+function runComptonReferenceSubsystem() -> Unit
+    println("DualJ Compton Scattering Experiment Procedure and Relativistic Calculation v2")
+    println("Educational physics example.")
+    println("This model combines experimental workflow, microscopic interpretation, and relativistic kinematics.")
+
+    printSourceSelection()
+    printSourceEnergyLevelProcess()
+    printCollimationAndGeometry()
+    printCalibration()
+    printMicroscopicProcess()
+    printAngularScanProcedure()
+    printAnalysisPlan()
+    printCalculationModel()
+    runCalculationScanV2()
+
+    println("Compton scattering experiment v2 complete.")
+end
+
+# ============================================================================
+# COUPLING LAYER
+# ============================================================================
+
+struct CoupledObservation
+    Int64 shot
+    Int64 photonAngleDeg
+    Measurement targetMeasurement
+    ScatteringResultV2 scattering
+    Int64 targetQualityWeightMicro
+    Int64 calibrationWeightMicro
+    Int64 kleinNishinaShapeMicro
+    Int64 expectedRelativeYieldMilli
+    Int64 targetBroadeningClass
+    Int64 detectorWindowHalfWidthEv
+    Int64 detectorWindowLowEv
+    Int64 detectorWindowHighEv
+    Bool coupledAccepted
+end
+
+struct CoupledCampaignSummary
+    Int64 attempted
+    Int64 completed
+    Int64 accepted
+    Int64 rejected
+    Int64 stringErrors
+    Int64 boolErrors
+    Int64 totalRelativeYieldMilli
+    Int64 maximumMomentumResidualEvC
+    Int64 maximumWavelengthResidualFm
+end
+
+function printCouplingArchitecture() -> Unit
+    println("================================================================")
+    println("COUPLED SPECTROSCOPY + COMPTON LAYER")
+    println("================================================================")
+    println("The spectroscopy subsystem prepares and measures the target.")
+    println("The Compton subsystem calculates photon/electron relativistic kinematics.")
+    println("The two subsystems are coupled through explicit target and calibration gates.")
+    println("Target quality does NOT alter the fundamental free-electron Compton formula.")
+    println("Instead it changes an educational relative-yield proxy and detector-window proxy.")
+    println("The Klein-Nishina factor below is an angular shape, not an absolute cross section.")
+    println("The absolute classical-electron-radius scale is intentionally not encoded.")
+    println("This keeps the distinction between microscopic kinematics and apparatus modelling explicit.")
+end
+
+function fixedPointMultiplyPositive(Int64 a, Int64 b, Int64 scale) -> Int64 ? String!
+    if a < 0
+        "fixedPointMultiplyPositive requires nonnegative a"
+    else
+        if b < 0
+            "fixedPointMultiplyPositive requires nonnegative b"
+        else
+            if scale == 0
+                "fixedPointMultiplyPositive scale is zero"
+            else
+                if scale < 0
+                    "fixedPointMultiplyPositive requires a positive scale"
+                else
+                    try dividePositive(a * b, scale)
+                end
+            end
+        end
+    end
+end
+
+function targetQualityWeightMicro(Measurement measurement) -> Int64
+    Int64 weight = 400000
+
+    if measurement.accepted
+        weight = 800000
+
+        if measurement.temperatureEstimate <= 3.0
+            weight += 100000
+        end
+
+        if 0.60 <= measurement.coherenceEstimate
+            weight += 100000
+        end
+    end
+
+    weight
+end
+
+function calibrationWeightMicro(Calibration calibration) -> Int64
+    Int64 weight = 0
+
+    if calibration.usable
+        weight = 650000
+
+        if 0.65 <= calibration.confidence
+            weight = 850000
+        end
+
+        if 0.85 <= calibration.confidence
+            weight = 1000000
+        end
+    end
+
+    weight
+end
+
+function targetBroadeningClass(Measurement measurement) -> Int64
+    Int64 broadeningClass = 4
+
+    if measurement.accepted
+        broadeningClass = 3
+
+        if measurement.temperatureEstimate <= 3.5
+            broadeningClass = 2
+
+            if 0.60 <= measurement.coherenceEstimate
+                broadeningClass = 1
+            end
+        end
+    end
+
+    if measurement.detectedAtoms < 160
+        broadeningClass += 1
+    end
+
+    broadeningClass
+end
+
+function detectorWindowHalfWidthEv(Int64 broadeningClass) -> Int64
+    if broadeningClass == 1
+        1500
+    else
+        if broadeningClass == 2
+            3000
+        else
+            if broadeningClass == 3
+                5000
+            else
+                if broadeningClass == 4
+                    7000
+                else
+                    9000
+                end
+            end
+        end
+    end
+end
+
+function kleinNishinaShapeMicro(ScatteringResultV2 scattering, Int64 photonAngleDeg) -> Int64 ? String!
+    Int64 scale = 1000000
+    Int64 sinMicro = try sineMicros(photonAngleDeg)
+
+    Int64 energyRatioMicro = try dividePositive(scattering.scatteredPhotonEnergyEv * scale, scattering.incidentEnergyEv)
+    Int64 inverseEnergyRatioMicro = try dividePositive(scattering.incidentEnergyEv * scale, scattering.scatteredPhotonEnergyEv)
+
+    Int64 energyRatioSquaredMicro = try fixedPointMultiplyPositive(energyRatioMicro, energyRatioMicro, scale)
+    Int64 sinSquaredMicro = try fixedPointMultiplyPositive(sinMicro, sinMicro, scale)
+
+    Int64 bracketMicro = energyRatioMicro + inverseEnergyRatioMicro - sinSquaredMicro
+    Int64 productMicro = try fixedPointMultiplyPositive(energyRatioSquaredMicro, bracketMicro, scale)
+
+    try dividePositive(productMicro, 2)
+end
+
+function expectedRelativeYieldMilli(Measurement measurement, Int64 kleinNishinaMicro, Int64 targetWeightMicro, Int64 calibrationWeight) -> Int64 ? String!
+    Int64 scale = 1000000
+
+    Int64 geometricYieldMilli = try dividePositive(measurement.detectedAtoms * kleinNishinaMicro * 1000, scale)
+    Int64 targetWeightedYieldMilli = try fixedPointMultiplyPositive(geometricYieldMilli, targetWeightMicro, scale)
+    try fixedPointMultiplyPositive(targetWeightedYieldMilli, calibrationWeight, scale)
+end
+
+function coupledCertificateAccepts(Measurement measurement, Calibration calibration, ScatteringResultV2 scattering) -> Bool
+    Bool accepted = false
+
+    if measurement.accepted
+        if calibration.usable
+            if scattering.energyResidualEv == 0
+                if scattering.electronMomentumResidualEvC <= 3
+                    if scattering.photonWavelengthResidualFm <= 3
+                        accepted = true
+                    end
+                end
+            end
+        end
+    end
+
+    accepted
+end
+
+function sourceShotForAngle(Int64 photonAngleDeg) -> Int64
+    if photonAngleDeg == 30
+        1
+    else
+        if photonAngleDeg == 60
+            2
+        else
+            if photonAngleDeg == 90
+                3
+            else
+                if photonAngleDeg == 120
+                    5
+                else
+                    if photonAngleDeg == 150
+                        6
+                    else
+                        7
+                    end
+                end
+            end
+        end
+    end
+end
+
+function requireAcceptedMeasurement(Measurement measurement) -> Measurement ? Bool!
+    if measurement.accepted
+        measurement
+    else
+        true
+    end
+end
+
+function buildCoupledObservation(ExperimentConfig config, Calibration calibration, Int64 shot, Int64 photonAngleDeg, Float64 \\psi, Float64 \\Delta) -> CoupledObservation ? String! ? Bool!
+    Measurement measurement = try runShot(config, calibration, shot, \\psi, \\Delta)
+    Measurement acceptedMeasurement = try requireAcceptedMeasurement(measurement)
+    ScatteringResultV2 scattering = try calculateAtAngleV2(photonAngleDeg)
+
+    Int64 targetWeight = targetQualityWeightMicro(acceptedMeasurement)
+    Int64 calibrationWeight = calibrationWeightMicro(calibration)
+    Int64 kleinNishinaWeight = try kleinNishinaShapeMicro(scattering, photonAngleDeg)
+    Int64 yieldMilli = try expectedRelativeYieldMilli(acceptedMeasurement, kleinNishinaWeight, targetWeight, calibrationWeight)
+
+    Int64 broadeningClass = targetBroadeningClass(acceptedMeasurement)
+    Int64 halfWidthEv = detectorWindowHalfWidthEv(broadeningClass)
+
+    # Materialize the nominal field read as an ordinary Int64 value before
+    # binary arithmetic. This stays within the frozen 0.0.1 semantics and
+    # avoids asking the binary-operator classifier to combine a nominal
+    # field projection directly with a local Int64 operand.
+    Int64 scatteredEnergyEv = scattering.scatteredPhotonEnergyEv
+    Int64 lowEnergyEv = scatteredEnergyEv - halfWidthEv
+    Int64 highEnergyEv = scatteredEnergyEv + halfWidthEv
+
+    Bool accepted = coupledCertificateAccepts(acceptedMeasurement, calibration, scattering)
+
+    CoupledObservation(shot=shot,photonAngleDeg=photonAngleDeg,targetMeasurement=acceptedMeasurement,scattering=scattering,targetQualityWeightMicro=targetWeight,calibrationWeightMicro=calibrationWeight,kleinNishinaShapeMicro=kleinNishinaWeight,expectedRelativeYieldMilli=yieldMilli,targetBroadeningClass=broadeningClass,detectorWindowHalfWidthEv=halfWidthEv,detectorWindowLowEv=lowEnergyEv,detectorWindowHighEv=highEnergyEv,coupledAccepted=accepted)
+end
+
+function printCoupledObservation(CoupledObservation observation) -> Unit
+    Measurement measurement = observation.targetMeasurement
+    ScatteringResultV2 scattering = observation.scattering
+
+    println("################################################################")
+    println("COUPLED OBSERVATION")
+    println("target shot")
+    println_int(observation.shot)
+    println("photon angle [deg]")
+    println_int(observation.photonAngleDeg)
+
+    println("--- Target subsystem ---")
+    printMeasurementSummary(measurement)
+    println("target quality weight x 1000000")
+    println_int(observation.targetQualityWeightMicro)
+    println("target broadening class")
+    println_int(observation.targetBroadeningClass)
+
+    println("--- Calibration coupling ---")
+    println("calibration weight x 1000000")
+    println_int(observation.calibrationWeightMicro)
+
+    println("--- Full microscopic scattering state ---")
+    printScatteringResultV2(scattering)
+
+    println("--- Klein-Nishina / apparatus coupling ---")
+    println("Klein-Nishina angular shape x 1000000")
+    println_int(observation.kleinNishinaShapeMicro)
+    println("relative scattering yield proxy x 1000")
+    println_int(observation.expectedRelativeYieldMilli)
+    println("detector energy-window half width [eV]")
+    println_int(observation.detectorWindowHalfWidthEv)
+    println("detector energy-window low edge [eV]")
+    println_int(observation.detectorWindowLowEv)
+    println("detector energy-window high edge [eV]")
+    println_int(observation.detectorWindowHighEv)
+
+    println("--- Coupled certificate ---")
+    if observation.coupledAccepted
+        println("coupled observation accepted")
+    else
+        println("coupled observation rejected")
+    end
+end
+
+function updateMaximum(Int64 currentMaximum, Int64 candidate) -> Int64
+    if currentMaximum < candidate
+        candidate
+    else
+        currentMaximum
+    end
+end
+
+function printCoupledCampaignSummary(CoupledCampaignSummary summary) -> Unit
+    println("================================================================")
+    println("COUPLED CAMPAIGN LEDGER")
+    println("================================================================")
+    println("attempted")
+    println_int(summary.attempted)
+    println("completed")
+    println_int(summary.completed)
+    println("accepted")
+    println_int(summary.accepted)
+    println("rejected")
+    println_int(summary.rejected)
+    println("String errors")
+    println_int(summary.stringErrors)
+    println("Bool errors")
+    println_int(summary.boolErrors)
+    println("total relative yield proxy x 1000")
+    println_int(summary.totalRelativeYieldMilli)
+    println("maximum electron-momentum residual [eV/c]")
+    println_int(summary.maximumMomentumResidualEvC)
+    println("maximum photon-wavelength residual [fm]")
+    println_int(summary.maximumWavelengthResidualFm)
+end
+
+function emitCoupledCampaignSummary(Int64 attempted, Int64 completed, Int64 accepted, Int64 rejected, Int64 stringErrors, Int64 boolErrors, Int64 totalRelativeYieldMilli, Int64 maximumMomentumResidualEvC, Int64 maximumWavelengthResidualFm) -> Unit
+    CoupledCampaignSummary summary = CoupledCampaignSummary(attempted=attempted,completed=completed,accepted=accepted,rejected=rejected,stringErrors=stringErrors,boolErrors=boolErrors,totalRelativeYieldMilli=totalRelativeYieldMilli,maximumMomentumResidualEvC=maximumMomentumResidualEvC,maximumWavelengthResidualFm=maximumWavelengthResidualFm)
+    printCoupledCampaignSummary(summary)
+    ()
+end
+
+function runCoupledCampaign(ExperimentConfig config, Calibration calibration, Float64 \\psi, Float64 \\Delta) -> Unit
+    Int64 attempted = 0
+    Int64 completed = 0
+    Int64 accepted = 0
+    Int64 rejected = 0
+    Int64 stringErrors = 0
+    Int64 boolErrors = 0
+    Int64 totalRelativeYieldMilli = 0
+    Int64 maximumMomentumResidualEvC = 0
+    Int64 maximumWavelengthResidualFm = 0
+
+    println("================================================================")
+    println("COUPLED SIX-ANGLE CAMPAIGN")
+    println("DualJ 0.0.1 diagnostic form: six explicit acquisition stages")
+    println("The equivalent initialized-while form is kept as a separate compiler reproducer.")
+    println("================================================================")
+
+    println("----------------------------------------------------------------")
+    println("unrolled coupled campaign angle [deg]")
+    println_int(30)
+    attempted += 1
+    Int64 shot30 = sourceShotForAngle(30)
+    println("spectroscopy target shot")
+    println_int(shot30)
+
+    handle buildCoupledObservation(config, calibration, shot30, 30, \\psi, \\Delta)
+    case CoupledObservation observation30
+        completed += 1
+        printCoupledObservation(observation30)
+        totalRelativeYieldMilli += observation30.expectedRelativeYieldMilli
+
+        ScatteringResultV2 scattering30 = observation30.scattering
+        Int64 momentumResidualEvC30 = scattering30.electronMomentumResidualEvC
+        Int64 wavelengthResidualFm30 = scattering30.photonWavelengthResidualFm
+
+        maximumMomentumResidualEvC = updateMaximum(maximumMomentumResidualEvC, momentumResidualEvC30)
+        maximumWavelengthResidualFm = updateMaximum(maximumWavelengthResidualFm, wavelengthResidualFm30)
+
+        if observation30.coupledAccepted
+            accepted += 1
+        else
+            rejected += 1
+        end
+    case String! error30
+        stringErrors += 1
+        println("coupled campaign String error")
+        println(error30)
+    case Bool!
+        boolErrors += 1
+        println("coupled campaign Bool error")
+    end
+
+    println("----------------------------------------------------------------")
+    println("unrolled coupled campaign angle [deg]")
+    println_int(60)
+    attempted += 1
+    Int64 shot60 = sourceShotForAngle(60)
+    println("spectroscopy target shot")
+    println_int(shot60)
+
+    handle buildCoupledObservation(config, calibration, shot60, 60, \\psi, \\Delta)
+    case CoupledObservation observation60
+        completed += 1
+        printCoupledObservation(observation60)
+        totalRelativeYieldMilli += observation60.expectedRelativeYieldMilli
+
+        ScatteringResultV2 scattering60 = observation60.scattering
+        Int64 momentumResidualEvC60 = scattering60.electronMomentumResidualEvC
+        Int64 wavelengthResidualFm60 = scattering60.photonWavelengthResidualFm
+
+        maximumMomentumResidualEvC = updateMaximum(maximumMomentumResidualEvC, momentumResidualEvC60)
+        maximumWavelengthResidualFm = updateMaximum(maximumWavelengthResidualFm, wavelengthResidualFm60)
+
+        if observation60.coupledAccepted
+            accepted += 1
+        else
+            rejected += 1
+        end
+    case String! error60
+        stringErrors += 1
+        println("coupled campaign String error")
+        println(error60)
+    case Bool!
+        boolErrors += 1
+        println("coupled campaign Bool error")
+    end
+
+    println("----------------------------------------------------------------")
+    println("unrolled coupled campaign angle [deg]")
+    println_int(90)
+    attempted += 1
+    Int64 shot90 = sourceShotForAngle(90)
+    println("spectroscopy target shot")
+    println_int(shot90)
+
+    handle buildCoupledObservation(config, calibration, shot90, 90, \\psi, \\Delta)
+    case CoupledObservation observation90
+        completed += 1
+        printCoupledObservation(observation90)
+        totalRelativeYieldMilli += observation90.expectedRelativeYieldMilli
+
+        ScatteringResultV2 scattering90 = observation90.scattering
+        Int64 momentumResidualEvC90 = scattering90.electronMomentumResidualEvC
+        Int64 wavelengthResidualFm90 = scattering90.photonWavelengthResidualFm
+
+        maximumMomentumResidualEvC = updateMaximum(maximumMomentumResidualEvC, momentumResidualEvC90)
+        maximumWavelengthResidualFm = updateMaximum(maximumWavelengthResidualFm, wavelengthResidualFm90)
+
+        if observation90.coupledAccepted
+            accepted += 1
+        else
+            rejected += 1
+        end
+    case String! error90
+        stringErrors += 1
+        println("coupled campaign String error")
+        println(error90)
+    case Bool!
+        boolErrors += 1
+        println("coupled campaign Bool error")
+    end
+
+    println("----------------------------------------------------------------")
+    println("unrolled coupled campaign angle [deg]")
+    println_int(120)
+    attempted += 1
+    Int64 shot120 = sourceShotForAngle(120)
+    println("spectroscopy target shot")
+    println_int(shot120)
+
+    handle buildCoupledObservation(config, calibration, shot120, 120, \\psi, \\Delta)
+    case CoupledObservation observation120
+        completed += 1
+        printCoupledObservation(observation120)
+        totalRelativeYieldMilli += observation120.expectedRelativeYieldMilli
+
+        ScatteringResultV2 scattering120 = observation120.scattering
+        Int64 momentumResidualEvC120 = scattering120.electronMomentumResidualEvC
+        Int64 wavelengthResidualFm120 = scattering120.photonWavelengthResidualFm
+
+        maximumMomentumResidualEvC = updateMaximum(maximumMomentumResidualEvC, momentumResidualEvC120)
+        maximumWavelengthResidualFm = updateMaximum(maximumWavelengthResidualFm, wavelengthResidualFm120)
+
+        if observation120.coupledAccepted
+            accepted += 1
+        else
+            rejected += 1
+        end
+    case String! error120
+        stringErrors += 1
+        println("coupled campaign String error")
+        println(error120)
+    case Bool!
+        boolErrors += 1
+        println("coupled campaign Bool error")
+    end
+
+    println("----------------------------------------------------------------")
+    println("unrolled coupled campaign angle [deg]")
+    println_int(150)
+    attempted += 1
+    Int64 shot150 = sourceShotForAngle(150)
+    println("spectroscopy target shot")
+    println_int(shot150)
+
+    handle buildCoupledObservation(config, calibration, shot150, 150, \\psi, \\Delta)
+    case CoupledObservation observation150
+        completed += 1
+        printCoupledObservation(observation150)
+        totalRelativeYieldMilli += observation150.expectedRelativeYieldMilli
+
+        ScatteringResultV2 scattering150 = observation150.scattering
+        Int64 momentumResidualEvC150 = scattering150.electronMomentumResidualEvC
+        Int64 wavelengthResidualFm150 = scattering150.photonWavelengthResidualFm
+
+        maximumMomentumResidualEvC = updateMaximum(maximumMomentumResidualEvC, momentumResidualEvC150)
+        maximumWavelengthResidualFm = updateMaximum(maximumWavelengthResidualFm, wavelengthResidualFm150)
+
+        if observation150.coupledAccepted
+            accepted += 1
+        else
+            rejected += 1
+        end
+    case String! error150
+        stringErrors += 1
+        println("coupled campaign String error")
+        println(error150)
+    case Bool!
+        boolErrors += 1
+        println("coupled campaign Bool error")
+    end
+
+    println("----------------------------------------------------------------")
+    println("unrolled coupled campaign angle [deg]")
+    println_int(180)
+    attempted += 1
+    Int64 shot180 = sourceShotForAngle(180)
+    println("spectroscopy target shot")
+    println_int(shot180)
+
+    handle buildCoupledObservation(config, calibration, shot180, 180, \\psi, \\Delta)
+    case CoupledObservation observation180
+        completed += 1
+        printCoupledObservation(observation180)
+        totalRelativeYieldMilli += observation180.expectedRelativeYieldMilli
+
+        ScatteringResultV2 scattering180 = observation180.scattering
+        Int64 momentumResidualEvC180 = scattering180.electronMomentumResidualEvC
+        Int64 wavelengthResidualFm180 = scattering180.photonWavelengthResidualFm
+
+        maximumMomentumResidualEvC = updateMaximum(maximumMomentumResidualEvC, momentumResidualEvC180)
+        maximumWavelengthResidualFm = updateMaximum(maximumWavelengthResidualFm, wavelengthResidualFm180)
+
+        if observation180.coupledAccepted
+            accepted += 1
+        else
+            rejected += 1
+        end
+    case String! error180
+        stringErrors += 1
+        println("coupled campaign String error")
+        println(error180)
+    case Bool!
+        boolErrors += 1
+        println("coupled campaign Bool error")
+    end
+
+    emitCoupledCampaignSummary(attempted, completed, accepted, rejected, stringErrors, boolErrors, totalRelativeYieldMilli, maximumMomentumResidualEvC, maximumWavelengthResidualFm)
+    ()
+end
+
+function printTargetQualificationProbe(ExperimentConfig config, Calibration calibration, Int64 shot, Float64 \\psi, Float64 \\Delta) -> Unit
+    println("target qualification probe")
+    println("shot")
+    println_int(shot)
+
+    handle runShot(config, calibration, shot, \\psi, \\Delta)
+    case Measurement measurement
+        printMeasurementSummary(measurement)
+        println("quality weight x 1000000")
+        println_int(targetQualityWeightMicro(measurement))
+        println("broadening class")
+        println_int(targetBroadeningClass(measurement))
+    case String! error
+        println(error)
+    case Bool!
+        println("target qualification Bool error")
+    end
+end
+
+function runTargetQualificationSweep(ExperimentConfig config, Calibration calibration, Float64 \\psi, Float64 \\Delta) -> Unit
+    println("================================================================")
+    println("TARGET QUALITY COUPLING PROBES")
+    println("================================================================")
+    printTargetQualificationProbe(config, calibration, 1, \\psi, \\Delta)
+    printTargetQualificationProbe(config, calibration, 3, \\psi, \\Delta)
+    printTargetQualificationProbe(config, calibration, 8, \\psi, \\Delta)
+    printTargetQualificationProbe(config, calibration, 11, \\psi, \\Delta)
+end
+
+function runCoupledFaultProbes(ExperimentConfig config, Calibration calibration, Float64 \\psi, Float64 \\Delta) -> Unit
+    println("================================================================")
+    println("COUPLED FAULT-PROPAGATION PROBES")
+    println("================================================================")
+
+    println("Probe A: spectroscopy String error from shot 4")
+    handle buildCoupledObservation(config, calibration, 4, 90, \\psi, \\Delta)
+    case CoupledObservation observation
+        println("unexpected coupled success")
+        printCoupledObservation(observation)
+    case String! error
+        println("expected String error propagated through coupling")
+        println(error)
+    case Bool!
+        println("unexpected Bool error")
+    end
+
+    println("Probe B: spectroscopy Bool error from shot 9")
+    handle buildCoupledObservation(config, calibration, 9, 90, \\psi, \\Delta)
+    case CoupledObservation observation
+        println("unexpected coupled success")
+        printCoupledObservation(observation)
+    case String! error
+        println("unexpected String error")
+        println(error)
+    case Bool!
+        println("expected Bool error propagated through coupling")
+    end
+
+    println("Probe C: unsupported Compton angle")
+    handle buildCoupledObservation(config, calibration, 1, 45, \\psi, \\Delta)
+    case CoupledObservation observation
+        println("unexpected coupled success")
+        printCoupledObservation(observation)
+    case String! error
+        println("expected Compton-domain String error propagated through coupling")
+        println(error)
+    case Bool!
+        println("unexpected Bool error")
+    end
+end
+
+function printCalibrationCouplingProbe(Calibration calibration) -> Unit
+    println("================================================================")
+    println("CALIBRATION COUPLING PROBE")
+    println("================================================================")
+    println("verified calibration weight x 1000000")
+    println_int(calibrationWeightMicro(calibration))
+
+    Calibration medium = Calibration(offset=0.0,gain=1.0,confidence=0.70,usable=true)
+    Calibration low = Calibration(offset=0.0,gain=1.0,confidence=0.40,usable=true)
+    Calibration disabled = Calibration(offset=0.0,gain=1.0,confidence=0.90,usable=false)
+
+    println("medium-confidence calibration weight x 1000000")
+    println_int(calibrationWeightMicro(medium))
+    println("low-confidence calibration weight x 1000000")
+    println_int(calibrationWeightMicro(low))
+    println("disabled calibration weight x 1000000")
+    println_int(calibrationWeightMicro(disabled))
+end
+
+function runCoupledIntegrationLayer() -> Unit
+    ExperimentConfig config = buildConfig()
+    Float64 \\psi = 0.25
+    Float64 \\Delta = 0.15
+    Float64 \\omega = 2.0
+
+    printCouplingArchitecture()
+
+    handle obtainCalibration(1.0, \\omega)
+    case Calibration calibration
+        printCalibrationCouplingProbe(calibration)
+        runTargetQualificationSweep(config, calibration, \\psi, \\Delta)
+
+        runCoupledCampaign(config, calibration, \\psi, \\Delta)
+        runCoupledFaultProbes(config, calibration, \\psi, \\Delta)
+    case String! error
+        println("coupled integration calibration String error")
+        println(error)
+    case Bool!
+        println("coupled integration calibration Bool error")
+    end
+end
+
+# ============================================================================
+# SINGLE PROGRAM ENTRYPOINT
+# ============================================================================
+
+function main() -> Unit
+    println("================================================================")
+    println("DualJ Coupled Spectroscopy + Compton Experiment v3.9")
+    println("Large deterministic scientific integration program")
+    println("================================================================")
+
+    println("PHASE A: independent spectroscopy subsystem baseline")
+    runSpectroscopyReferenceSubsystem()
+
+    println("PHASE B: independent Compton subsystem baseline")
+    runComptonReferenceSubsystem()
+
+    println("PHASE C: coupled target + scattering campaign")
+    runCoupledIntegrationLayer()
+
+    println("================================================================")
+    println("Coupled spectroscopy + Compton experiment v3.9 complete.")
+    println("================================================================")
+end

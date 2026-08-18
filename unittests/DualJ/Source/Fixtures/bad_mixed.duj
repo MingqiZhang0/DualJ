@@ -1,4 +1,4 @@
-function bad_mixed()
+function bad_mixed() -> Int64
     return 1
     discard 2
 end

@@ -19,6 +19,7 @@ std::size_t aliasPairCertificates = 0;
 std::size_t generatedThreeParameterCases = 0;
 std::size_t consumeAtomicityCases = 0;
 std::size_t aliasExpiryCases = 0;
+std::size_t noCurrentExpiryCases = 0;
 std::size_t resultRelationCases = 0;
 std::size_t temporaryCases = 0;
 std::size_t completionCases = 0;
@@ -327,6 +328,72 @@ bool aliasExpiryAndResultRoots() {
   return true;
 }
 
+// REPAIR-C REG-C2/C3: absence is not an imprecise current root.  A binding
+// with no current ValueInstance is outside alias-expiry eligibility, while an
+// initialized Unknown-root binding remains conservatively maybe-aliasing and
+// a real exact alias remains expired by aliasExpiryAndResultRoots above.
+bool noCurrentBindingIsNotAnAliasCandidate() {
+  const std::array consumeMode{Mode::Consume};
+  auto owner = state(31, 410);
+  auto noCurrent = state(32, 420, false);
+  noCurrent.init = InitState::Uninitialized;
+  noCurrent.value = IdentityState::none();
+  noCurrent.lifetimeRoot = IdentityState::none();
+  noCurrent.ownership = CallArgumentOwnership::Unknown;
+  noCurrent.ownsCleanupResponsibility = false;
+  const std::array actual{argument(owner)};
+  const std::array caller{owner, noCurrent};
+  const auto applied = applyCanonicalCallSite(
+      resolved(contract(consumeMode)), actual, caller, span(63));
+  ++noCurrentExpiryCases;
+  if (!expect(applied.application.has_value() &&
+              applied.application->postCallerState[0].init ==
+                  InitState::Uninitialized &&
+              applied.application->postCallerState[1] == noCurrent &&
+              applied.application->aliasExpirations.empty()))
+    return false;
+
+  auto unknownCurrent = state(33, 430, false);
+  unknownCurrent.value = IdentityState::unknown();
+  unknownCurrent.lifetimeRoot = IdentityState::unknown();
+  const std::array unknownCaller{owner, unknownCurrent};
+  const auto conservative = applyCanonicalCallSite(
+      resolved(contract(consumeMode)), actual, unknownCaller, span(64));
+  ++noCurrentExpiryCases;
+  if (!expect(conservative.application.has_value() &&
+              conservative.application->postCallerState[1]
+                      .capabilityValidity ==
+                  CallCapabilityValidity::MaybeExpiredConsumedRoot &&
+              conservative.application->aliasExpirations.size() == 1))
+    return false;
+
+  // A current value whose root authority is absent is not the no-value case:
+  // it must continue through the same conservative fail-closed alias rule.
+  auto rootlessCurrent = state(34, 440, false);
+  rootlessCurrent.lifetimeRoot = IdentityState::none();
+  const std::array rootlessCaller{owner, rootlessCurrent};
+  const auto rootlessConservative = applyCanonicalCallSite(
+      resolved(contract(consumeMode)), actual, rootlessCaller, span(65));
+  ++noCurrentExpiryCases;
+  if (!expect(rootlessConservative.application.has_value() &&
+              rootlessConservative.application->postCallerState[1]
+                      .capabilityValidity ==
+                  CallCapabilityValidity::MaybeExpiredConsumedRoot &&
+              rootlessConservative.application->aliasExpirations.size() == 1))
+    return false;
+
+  auto realAlias = state(35, 450, false, 410);
+  const std::array aliasCaller{owner, realAlias};
+  const auto exactAliasExpiry = applyCanonicalCallSite(
+      resolved(contract(consumeMode)), actual, aliasCaller, span(66));
+  ++noCurrentExpiryCases;
+  return expect(exactAliasExpiry.application.has_value() &&
+                exactAliasExpiry.application->postCallerState[1]
+                        .capabilityValidity ==
+                    CallCapabilityValidity::ExpiredConsumedRoot &&
+                exactAliasExpiry.application->aliasExpirations.size() == 1);
+}
+
 bool temporariesAndCompletion() {
   for (const auto mode : {Mode::Read, Mode::Mutate, Mode::Consume}) {
     const std::array one{mode};
@@ -597,15 +664,15 @@ bool equivalenceAndSource() {
   } iteration;
   const SourceSemanticAuthorities authorities{legacy, discard, iteration,
                                                declarations};
-  constexpr std::string_view source = R"duj(function call_pipeline(v: VectorFloat64)
+  constexpr std::string_view source = R"duj(function call_pipeline(VectorFloat64 v) -> Unit
   inspect(v)
   inspect(v)
   x = make_vector()
-  take(x)
+  take(consuming x)
   ()
 end
 )duj";
-  const auto analysis = analyzeDualJSourceResults(source, authorities);
+  const auto analysis = analyzeDualJSourceResultsIntrinsicOnly(source, authorities);
   ++realSourceFixtures;
   if (!expect(analysis.syntaxDiagnostics.empty() &&
               analysis.functions.size() == 1 &&
@@ -615,10 +682,10 @@ end
     return false;
 
   constexpr std::string_view internalSource = R"duj(
-function local_read(v: VectorFloat64)
+function local_read(VectorFloat64 v) -> Unit
   ()
 end
-function local_caller(v: VectorFloat64)
+function local_caller(VectorFloat64 v) -> Unit
   local_read(v)
   ()
 end
@@ -639,7 +706,7 @@ end
   const SourceSemanticAuthorities internalAuthorities{
       legacy, discard, iteration, declarations, internalSourceEvidence};
   const auto internalSourceAnalysis =
-      analyzeDualJSourceResults(internalSource, internalAuthorities);
+      analyzeDualJSourceResultsIntrinsicOnly(internalSource, internalAuthorities);
   ++realSourceFixtures;
   if (!expect(internalSourceAnalysis.syntaxDiagnostics.empty() &&
               internalSourceAnalysis.functions.size() == 2 &&
@@ -650,14 +717,14 @@ end
                   .diagnostics.empty()))
     return false;
 
-  constexpr std::string_view loopSource = R"duj(function call_loop(v: VectorFloat64)
+  constexpr std::string_view loopSource = R"duj(function call_loop(VectorFloat64 v) -> Unit
   while condition(v)
     inspect(v)
   end
   ()
 end
 )duj";
-  const auto loop = analyzeDualJSourceResults(loopSource, authorities);
+  const auto loop = analyzeDualJSourceResultsIntrinsicOnly(loopSource, authorities);
   ++realSourceFixtures;
   ++loopFixedPointCertificates;
   ++controlFlowCallCases;
@@ -668,7 +735,7 @@ end
     return false;
 
   constexpr std::string_view branchAndIterableSource = R"duj(
-function call_if(v: VectorFloat64)
+function call_if(VectorFloat64 v) -> Unit
   if condition(v)
     inspect(v)
   else
@@ -676,7 +743,7 @@ function call_if(v: VectorFloat64)
   end
   ()
 end
-function call_iterable(v: VectorFloat64)
+function call_iterable(VectorFloat64 v) -> Unit
   for element in iterable(v)
     inspect(v)
   end
@@ -684,7 +751,7 @@ function call_iterable(v: VectorFloat64)
 end
 )duj";
   const auto branchAndIterable =
-      analyzeDualJSourceResults(branchAndIterableSource, authorities);
+      analyzeDualJSourceResultsIntrinsicOnly(branchAndIterableSource, authorities);
   ++realSourceFixtures;
   controlFlowCallCases += 2;
   if (!expect(branchAndIterable.syntaxDiagnostics.empty() &&
@@ -696,27 +763,27 @@ end
               branchAndIterable.controlFlow.functions[1].diagnostics.empty()))
     return false;
 
-  constexpr std::string_view temporarySource = R"duj(function read_temp()
+  constexpr std::string_view temporarySource = R"duj(function read_temp() -> Unit
   inspect(make_vector())
   ()
 end
-function mutate_temporary()
+function mutate_temporary() -> Unit
   mutate_temp(make_vector())
   ()
 end
-function consume_temp()
+function consume_temp() -> Unit
   take(make_vector())
   ()
 end
 function temp_then_diverge() -> Unit
   inspect(make_vector(), panic())
 end
-function borrow_temp()
+function borrow_temp() -> VectorFloat64
   view(make_vector())
 end
 )duj";
   const auto temporaries =
-      analyzeDualJSourceResults(temporarySource, authorities);
+      analyzeDualJSourceResultsIntrinsicOnly(temporarySource, authorities);
   ++realSourceFixtures;
   temporaryCases += 5;
   if (!expect(temporaries.functions.size() == 5 &&
@@ -727,14 +794,14 @@ end
               !temporaries.functions[4].diagnostics.empty()))
     return false;
 
-  constexpr std::string_view passThroughSource = R"duj(function pass_through()
+  constexpr std::string_view passThroughSource = R"duj(function pass_through() -> VectorFloat64
   x = make_vector()
-  r = take_return(x)
+  r = take_return(consuming x)
   r
 end
 )duj";
   const auto passThroughAnalysis =
-      analyzeDualJSourceResults(passThroughSource, authorities);
+      analyzeDualJSourceResultsIntrinsicOnly(passThroughSource, authorities);
   ++realSourceFixtures;
   ++resultRelationCases;
   if (!expect(passThroughAnalysis.functions.size() == 1 &&
@@ -742,14 +809,14 @@ end
               passThroughAnalysis.functions[0].observations.size() == 1 &&
               passThroughAnalysis.functions[0]
                       .observations[0]
-                      .step230.relation->kind ==
+                      .exitObservation.relation->kind ==
                   FunctionResultRelationKind::SameValueInstanceAs))
     return false;
 
   // Step-234 spelling bytes: the source contains two ASCII backslashes.
   constexpr std::string_view quantitySource =
-      "function q(\\\\psi: VectorFloat64)\n  inspect(\\\\psi)\n  ()\nend\n";
-  const auto quantity = analyzeDualJSourceResults(quantitySource, authorities);
+      "function q(VectorFloat64 \\\\psi) -> Unit\n  inspect(\\\\psi)\n  ()\nend\n";
+  const auto quantity = analyzeDualJSourceResultsIntrinsicOnly(quantitySource, authorities);
   ++quantityCases;
   ++realSourceFixtures;
   if (!expect(quantitySource.find("\\\\psi") != std::string_view::npos &&
@@ -761,14 +828,14 @@ end
   std::string allQuantities;
   std::size_t ordinal = 0;
   for (const auto &entry : quantitySymbolCatalog()) {
-    allQuantities += "function q" + std::to_string(ordinal++) + "(\\\\" +
+    allQuantities += "function q" + std::to_string(ordinal++) + "(VectorFloat64 \\\\" +
                      std::string{entry.sourceCommand} +
-                     ": VectorFloat64)\n  inspect(\\\\" +
+                     ") -> Unit\n  inspect(\\\\" +
                      std::string{entry.sourceCommand} + ")\n  ()\nend\n";
     ++quantityCases;
   }
   const auto allQuantityAnalysis =
-      analyzeDualJSourceResults(allQuantities, authorities);
+      analyzeDualJSourceResultsIntrinsicOnly(allQuantities, authorities);
   ++realSourceFixtures;
   if (!expect(quantitySymbolCatalog().size() == 41 &&
               allQuantityAnalysis.syntaxDiagnostics.empty() &&
@@ -782,18 +849,18 @@ end
       "x", "\\\\psi", "\\\\Sigma", "\\\\pi", "\\\\hbar"};
   std::string quantityEffects;
   for (std::size_t i = 0; i < effectNames.size(); ++i) {
-    quantityEffects += "function qm" + std::to_string(i) + "()\n  " +
+    quantityEffects += "function qm" + std::to_string(i) + "() -> Unit\n  " +
                        effectNames[i] +
                        " = make_vector()\n  mutate_temp(" + effectNames[i] +
                        ")\n  ()\nend\n";
-    quantityEffects += "function qc" + std::to_string(i) + "()\n  " +
-                       effectNames[i] + " = make_vector()\n  take(" +
+    quantityEffects += "function qc" + std::to_string(i) + "() -> Unit\n  " +
+                       effectNames[i] + " = make_vector()\n  take(consuming " +
                        effectNames[i] + ")\n  ()\nend\n";
     if (i != 0)
       quantityCases += 2;
   }
   const auto quantityEffectAnalysis =
-      analyzeDualJSourceResults(quantityEffects, authorities);
+      analyzeDualJSourceResultsIntrinsicOnly(quantityEffects, authorities);
   ++realSourceFixtures;
   if (!expect(quantityEffectAnalysis.syntaxDiagnostics.empty() &&
               quantityEffectAnalysis.functions.size() == 10))
@@ -802,13 +869,13 @@ end
     if (!expect(function.diagnostics.empty()))
       return false;
 
-  std::string stress = "function stress(v: VectorFloat64)\n";
+  std::string stress = "function stress(VectorFloat64 v) -> Unit\n";
   for (int i = 0; i < 300; ++i) {
     stress += "  inspect(v)\n";
     ++largeStressCalls;
   }
   stress += "  ()\nend\n";
-  const auto stressed = analyzeDualJSourceResults(stress, authorities);
+  const auto stressed = analyzeDualJSourceResultsIntrinsicOnly(stress, authorities);
   ++realSourceFixtures;
   if (!expect(stressed.functions.size() == 1 &&
               stressed.functions[0].diagnostics.empty()))
@@ -827,6 +894,7 @@ end
 
 int main() {
   if (!atomicAndAliasMatrix() || !aliasExpiryAndResultRoots() ||
+      !noCurrentBindingIsNotAnAliasCandidate() ||
       !temporariesAndCompletion() || !generatedCases() ||
       !equivalenceAndSource())
     return 1;
@@ -837,6 +905,7 @@ int main() {
             << generatedThreeParameterCases
             << " consume_atomicity_cases=" << consumeAtomicityCases
             << " alias_expiry_cases=" << aliasExpiryCases
+            << " no_current_expiry_cases=" << noCurrentExpiryCases
             << " result_relation_cases=" << resultRelationCases
             << " temporary_cases=" << temporaryCases
             << " completion_cases=" << completionCases

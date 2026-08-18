@@ -1,0 +1,14 @@
+function printUntil(Int64 limit) -> Unit
+    while Int64 i = 0; i < 10
+        if i == limit
+            return
+        end
+
+        println_int(i)
+        i++
+    end
+end
+
+function main() -> Unit
+    printUntil(3)
+end

@@ -48,6 +48,10 @@ enum class SourceContractFormationDiagnosticKind : std::uint8_t {
   RecursiveContractRequired,
   RecursiveContractMismatch,
   CallableStructureUnavailable,
+  // DualJ PARAM-BOUNDARY-SURFACE: an explicit `consuming` source
+  // modifier contradicts an explicitly supplied declared contract that
+  // keeps caller ownership of the same slot.
+  BoundaryOwnershipDeclarationMismatch,
 };
 
 struct SourceContractFormationDiagnostic {
@@ -98,13 +102,33 @@ struct SourceCallableContractFormationResult {
 // conformance (public clause / recursive provisional path). The exact source
 // spelling of such declarations remains a frozen-research YELLOW; this API
 // is the semantic representation only.
+//
+// Phase 5B.2-R1: the construction resolution and program type context must
+// come from the SAME parse/lexical/type lineage the caller formed them from.
+// TD-01 closure: a production construction-aware caller MUST pass both, and
+// the type context is a required reference so the context-owning pipeline
+// can never silently fall back to intrinsic-only semantics. The explicitly
+// named IntrinsicOnly form exists only for construction-free compatibility
+// callers and builtin-only tests.
 [[nodiscard]] SourceCallableContractFormationResult formSourceCallableContracts(
     const SourceParseResult &parsed,
     const SourceLexicalResolutionResult &lexical,
     const SourceSemanticAuthorities &authorities,
     std::span<const std::pair<CallableSymbolId,
                               semantics::CanonicalCallableContract>>
-        declaredContracts = {});
+        declaredContracts,
+    const SourceNominalConstructionResolution *constructions,
+    const SourceProgramTypeContext &typeContext);
+
+[[nodiscard]] SourceCallableContractFormationResult
+formSourceCallableContractsIntrinsicOnly(
+    const SourceParseResult &parsed,
+    const SourceLexicalResolutionResult &lexical,
+    const SourceSemanticAuthorities &authorities,
+    std::span<const std::pair<CallableSymbolId,
+                              semantics::CanonicalCallableContract>>
+        declaredContracts = {},
+    const SourceNominalConstructionResolution *constructions = nullptr);
 
 struct SourceProgramContractAnalysis {
   // The semantic type authority of this program: owns the one

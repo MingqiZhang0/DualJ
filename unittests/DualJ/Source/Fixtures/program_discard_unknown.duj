@@ -3,7 +3,7 @@ function main() -> Unit
 end
 
 function helper() -> Unit
-    x : Int64
+    Int64 x
     x = 1
     discard x
     ()

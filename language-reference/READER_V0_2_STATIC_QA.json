@@ -1,0 +1,29 @@
+{
+  "reader_version": "v0.2",
+  "dualj_version": "0.0.1",
+  "pages": 36,
+  "count_authority": "language-reference/tools/build_content.py NAV navigation manifest",
+  "checks": {
+    "pages_match_navigation_authority": true,
+    "nav_entries_match_navigation_authority": true,
+    "search_handle_keyword": true,
+    "search_result_ordinary_identifier": true,
+    "no_legacy_result_handler_spelling": true,
+    "search_strict_informational_arguments": true,
+    "search_where": true,
+    "search_terse_unknown_command": true,
+    "search_etu": true,
+    "search_log": true,
+    "search_exit10": true,
+    "search_diag_hygiene": true,
+    "html_etu_heading": true,
+    "html_where_heading": true,
+    "html_bare_invocation_heading": true,
+    "html_welcome": true,
+    "html_log_heading": true,
+    "no_step_numbers": true,
+    "source_matches_dlr": true
+  },
+  "all_pass": true,
+  "network_dependencies": 0
+}

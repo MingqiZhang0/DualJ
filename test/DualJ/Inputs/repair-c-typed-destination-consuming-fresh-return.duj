@@ -1,0 +1,14 @@
+struct Box
+    Int64 value
+end
+
+function rebuild(consuming Box input) -> Box
+    Box(value=input.value)
+end
+
+function main() -> Unit
+    Box first = Box(value=41)
+    Box next = rebuild(consuming first)
+    Box final = rebuild(consuming next)
+    println_int(final.value)
+end

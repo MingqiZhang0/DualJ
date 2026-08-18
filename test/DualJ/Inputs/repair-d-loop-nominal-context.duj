@@ -1,0 +1,65 @@
+struct Config
+    Int64 requestedShots
+end
+
+function unused_nominal(Config config) -> Unit
+    while false
+        ()
+    end
+end
+
+function nominal_field_plain(Config config) -> Unit
+    Int64 shot = 1
+    while shot <= config.requestedShots
+        shot++
+    end
+end
+
+function nominal_field_initialized(Config config) -> Unit
+    while Int64 shot = 1; shot <= config.requestedShots
+        shot++
+    end
+end
+
+function field_derived_local(Config config) -> Unit
+    Int64 requestedShots = config.requestedShots
+    Int64 shot = 1
+    while shot <= requestedShots
+        shot++
+    end
+end
+
+function scalar_parameter(Int64 requestedShots) -> Unit
+    Int64 shot = 1
+    while shot <= requestedShots
+        shot++
+    end
+end
+
+function scalar_parameter_copy(Int64 requestedShots) -> Unit
+    Int64 bound = requestedShots
+    Int64 shot = 1
+    while shot <= bound
+        shot++
+    end
+end
+
+function non_loop_nominal_condition(Config config) -> Unit
+    if config.requestedShots <= 2
+        ()
+    else
+        ()
+    end
+end
+
+function main() -> Unit
+    Config config = Config(requestedShots=2)
+    unused_nominal(config)
+    nominal_field_plain(config)
+    nominal_field_initialized(config)
+    field_derived_local(config)
+    scalar_parameter(config.requestedShots)
+    scalar_parameter_copy(config.requestedShots)
+    non_loop_nominal_condition(config)
+    println_int(42)
+end

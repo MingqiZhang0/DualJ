@@ -1,0 +1,31 @@
+struct Box
+    Int64 result
+end
+
+function identity(Int64 result) -> Int64
+    result
+end
+
+function choose(Bool fail) -> Box ? String!
+    if fail
+        "failed"
+    else
+        Box(result=42)
+    end
+end
+
+function main() -> Unit
+    Int64 result = 41
+    result = 42
+    handle choose(false)
+    case Box value
+        handle choose(true)
+        case Box nested
+            println_int(nested.result)
+        case String!
+            println_int(identity(value.result))
+        end
+    case String! error
+        println(error)
+    end
+end

@@ -1,5 +1,5 @@
-function control_flow_move(flag: Bool)
-  x: VectorFloat64
+function control_flow_move(Bool flag) -> VectorFloat64
+  VectorFloat64 x
   if flag
     x = make_vector()
   else

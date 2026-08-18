@@ -1,4 +1,4 @@
-function loop_unit()
+function loop_unit() -> Unit
     for i in 1
         i
         continue

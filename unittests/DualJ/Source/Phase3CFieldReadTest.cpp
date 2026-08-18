@@ -77,29 +77,29 @@ expect(bool condition,
 // (Outer), a Move struct (M), and a nested-Move struct (OuterM).
 [[nodiscard]] std::unique_ptr<SourceProgramTypeContext> formedContext() {
   const auto parsed = parseDualJSource(R"duj(struct A
-  x: Float64
-  y: Int64
+  Float64 x
+  Int64 y
 end
 
 struct B
-  x: Float64
+  Float64 x
 end
 
 struct Outer
-  a: A
+  A a
 end
 
 struct M
-  v: VectorFloat64
+  VectorFloat64 v
 end
 
 struct P
-  u: Float64
-  v: Float64
+  Float64 u
+  Float64 v
 end
 
 struct OuterM
-  m: M
+  M m
 end
 )duj");
   auto context = std::make_unique<SourceProgramTypeContext>();

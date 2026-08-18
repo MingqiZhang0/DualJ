@@ -1,0 +1,12 @@
+struct Rectangle
+    Int64 width, height
+end
+
+function area(consuming Rectangle rect) -> Int64
+    rect.width * rect.height
+end
+
+function main() -> Unit
+    Rectangle rect = Rectangle(width = 6, height = 7)
+    println_int(area(consuming rect))
+end

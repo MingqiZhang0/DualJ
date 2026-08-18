@@ -103,9 +103,9 @@ Consumed without modification from the frozen Phase 4 slice and prior freezes:
    unauthorized." Its signature takes the parent id **as a call-time
    parameter** — it does not require the parent id to have existed earlier.
 10. **Side-effect non-rollback** — frozen in
-    `docs/research/STEP_236_CALLABLE_INVOCATION_ARGUMENT_EFFECT_CONSTITUTION.md`
+    `docs/research/CALLABLE_INVOCATION_ARGUMENT_EFFECT_CONSTITUTION.md`
     ("mutation-before-divergence is observable ... and is not rolled back")
-    and `docs/research/STEP_239_REFERENCE_EXECUTION_RUNTIME_VALUE_MODEL_CONSTITUTION.md`
+    and `docs/research/REFERENCE_EXECUTION_RUNTIME_VALUE_MODEL_CONSTITUTION.md`
     ("no rollback — mutation and Consume survive divergence").
 11. **Consume non-resurrection** — frozen in STEP_239: Consume is atomic
     ownership transfer at a boundary; "expired aliases never revive; a
@@ -1235,7 +1235,7 @@ semantics can never arrive as three detached inputs.
    requirement, not new semantics.
 3. **Failure-fact payload minimalism**: exactly how much diagnostic fact
    (field ordinal? failing kernel identity?) belongs in the v0 failure
-   result is left to the implementation review; enum + `FieldId` +
+   handle is left to the implementation review; enum + `FieldId` +
    cleanup-completed evidence is the proposed floor.
 4. **Zero-field regression guard**: trivially satisfied by the machine,
    but adversarial tests should include it to prevent an "empty means

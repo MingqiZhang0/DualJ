@@ -43,21 +43,21 @@ expect(bool condition,
 }
 
 constexpr std::string_view kSource = R"duj(struct A
-  a: Float64
+  Float64 a
 end
 
 struct B
-  x: Float64
-  y: Int64
+  Float64 x
+  Int64 y
 end
 
 struct M
-  v: VectorFloat64
+  VectorFloat64 v
 end
 
 struct N
-  s: A
-  z: Float64
+  A s
+  Float64 z
 end
 )duj";
 

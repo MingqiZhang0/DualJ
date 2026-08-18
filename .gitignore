@@ -1,1 +1,17 @@
-build/
+# In-repository build trees.
+# Normal DualJ development should use out-of-tree builds under ~/dev/builds/.
+/build/
+/build-*/
+
+# Python cache artifacts.
+__pycache__/
+*.py[cod]
+
+# Root-level temporary audit/test logs.
+/*.log
+
+# Common patch/editor temporary files.
+*.bak
+*.orig
+*.rej
+*.tmp

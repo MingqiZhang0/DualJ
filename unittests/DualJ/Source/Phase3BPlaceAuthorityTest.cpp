@@ -87,16 +87,16 @@ expect(bool condition,
 // Minimal formed schema for projection validation.
 [[nodiscard]] std::unique_ptr<SourceProgramTypeContext> formedContext() {
   const auto parsed = parseDualJSource(R"duj(struct A
-  x: Float64
-  y: Int64
+  Float64 x
+  Int64 y
 end
 
 struct B
-  x: Float64
+  Float64 x
 end
 
 struct Outer
-  a: A
+  A a
 end
 )duj");
   auto context = std::make_unique<SourceProgramTypeContext>();
@@ -586,7 +586,7 @@ bool emptyPathDoesNotCertifyMembership() {
 
   const auto parsedForeign =
       parseDualJSource(R"duj(struct B
-  x: Float64
+  Float64 x
 end
 )duj");
   SourceProgramTypeContext foreign;

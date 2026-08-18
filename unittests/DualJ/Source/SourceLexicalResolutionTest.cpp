@@ -328,12 +328,12 @@ resolutions(const SourceLexicalResolutionResult& result,
 }
 
 [[nodiscard]] bool focusedLawTestsHold() {
-  constexpr std::string_view source = R"duj(function laws(flag: Bool)
+  constexpr std::string_view source = R"duj(function laws(Bool flag) -> Int64
   before
   before = 1
-  u: Int64
+  Int64 u
   u
-  shared: Int64
+  Int64 shared
   if flag
     shared = 1
   else
@@ -345,19 +345,19 @@ resolutions(const SourceLexicalResolutionResult& result,
   local
 end
 
-function shadow_chain(flag: Bool)
+function shadow_chain(Bool flag) -> Int64
   x = 1
   if flag
-    x: Int64 = x
+    Int64 x = x
     while flag
-      x: Int64 = x
+      Int64 x = x
       x
     end
     x
   end
   x
 end
-function external_mask()
+function external_mask() -> Int64
   touch = 1
   touch()
 end
@@ -450,11 +450,11 @@ graphSignature(const SourceLexicalResolutionResult& result) {
     const bool childShadow = (certificate & 1U) != 0;
     const bool grandchildShadow = (certificate & 2U) != 0;
     std::string source =
-        "function certificate(flag: Bool)\n  " + name + " = 1\n  if flag\n    ";
-    source += childShadow ? name + ": Int64 = " + name : name + " = " + name;
+        "function certificate(Bool flag) -> Int64\n  " + name + " = 1\n  if flag\n    ";
+    source += childShadow ? "Int64 " + name + " = " + name : name + " = " + name;
     source += "\n    while flag\n      ";
     source +=
-        grandchildShadow ? name + ": Int64 = " + name : name + " = " + name;
+        grandchildShadow ? "Int64 " + name + " = " + name : name + " = " + name;
     source += "\n      " + name + "\n    end\n    " + name + "\n  end\n  " +
               name + "\nend\n";
     const auto first = analyzeDualJSourceLexically(source);

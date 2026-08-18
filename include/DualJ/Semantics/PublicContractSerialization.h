@@ -26,7 +26,7 @@ namespace dualj::semantics {
 // golden canonical bytes and fingerprints; after that freeze, semantic-field
 // changes require a schema-version bump and deterministic-byte-layout
 // changes require an encoding-version bump.  See
-// docs/research/STEP_236B_PRE_FREEZE_CONTRACT_SCHEMA_FINALIZATION.md.
+// docs/research/PRE_FREEZE_CONTRACT_SCHEMA_FINALIZATION.md.
 inline constexpr std::uint32_t
     CanonicalContractCoreEncodingVersionV0 = 0;
 

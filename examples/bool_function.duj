@@ -1,0 +1,11 @@
+function isSmall(Int64 value) -> Bool
+    value <= 10
+end
+
+function main() -> Unit
+    if isSmall(7)
+        println("true")
+    else
+        println("false")
+    end
+end

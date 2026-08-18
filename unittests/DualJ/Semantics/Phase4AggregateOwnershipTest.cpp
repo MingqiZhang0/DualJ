@@ -80,6 +80,7 @@ struct Fixture {
   TypeDeclarationId declM = universe.declareNominalType();
   TypeDeclarationId declN = universe.declareNominalType();
   TypeDeclarationId declNM = universe.declareNominalType();
+  TypeDeclarationId declDeep = universe.declareNominalType();
 
   SemanticType typeE =
       SemanticType::nominal(*universe.canonicalInstance(declE));
@@ -91,6 +92,8 @@ struct Fixture {
       SemanticType::nominal(*universe.canonicalInstance(declN));
   SemanticType typeNM =
       SemanticType::nominal(*universe.canonicalInstance(declNM));
+  SemanticType typeDeep =
+      SemanticType::nominal(*universe.canonicalInstance(declDeep));
 
   TypeSemantics semE =
       *universe.finalizeNominalType(*typeE.asNominal(), {});
@@ -107,6 +110,9 @@ struct Fixture {
   TypeSemantics semNM =
       *universe.finalizeNominalType(*typeNM.asNominal(),
                                     std::array{typeM});
+  TypeSemantics semDeep =
+      *universe.finalizeNominalType(*typeDeep.asNominal(),
+                                    std::array{typeN});
 
   [[nodiscard]] std::vector<AggregateFieldSchema> schemaS() const {
     return {{FieldId{declS, FieldOrdinal{0}},
@@ -132,6 +138,10 @@ struct Fixture {
 
   [[nodiscard]] std::vector<AggregateFieldSchema> schemaNM() const {
     return {{FieldId{declNM, FieldOrdinal{0}}, typeM, semM}};
+  }
+
+  [[nodiscard]] std::vector<AggregateFieldSchema> schemaDeep() const {
+    return {{FieldId{declDeep, FieldOrdinal{0}}, typeN, semN}};
   }
 
   // The authoritative TypeSemantics resolver for L0 kernels: the
@@ -1163,6 +1173,202 @@ bool moveUnaffectedByUnrelatedValues() {
   return ok;
 }
 
+
+// P4-NESTED-COPY-DELTA-01: the frozen whole-aggregate Copy law is
+// "exactly one ValueRecord delta per fresh identity". For a NESTED
+// aggregate a fresh intermediate appears both as a child of its owner
+// record and as the parent of its own record — createdValues must emit
+// it exactly once, never twice.
+bool nestedCopyDeltaUniqueness() {
+  Fixture f;
+  const std::array innerChildren{ValueInstanceId{42},
+                                 ValueInstanceId{43}};
+  const auto inner = detail::formAggregateValue(f.schemaS(), f.typeS,
+                                        ValueInstanceId{41},
+                                        innerChildren);
+  const std::array outerChildren{ValueInstanceId{41},
+                                 ValueInstanceId{44}};
+  const auto outer = detail::formAggregateValue(f.schemaN(), f.typeN,
+                                        ValueInstanceId{40},
+                                        outerChildren);
+  if (!expect(inner.has_value() && outer.has_value()))
+    return false;
+
+  const std::array registry{outer->record, inner->record};
+  const std::array values{
+      ValueRecord{ValueInstanceId{40}, f.typeN, std::nullopt},
+      ValueRecord{ValueInstanceId{41}, f.typeS, std::nullopt},
+      ValueRecord{ValueInstanceId{42},
+                  SemanticType::builtin(BuiltinTypeKind::Float64),
+                  std::nullopt},
+      ValueRecord{ValueInstanceId{43},
+                  SemanticType::builtin(BuiltinTypeKind::Int64),
+                  std::nullopt},
+      ValueRecord{ValueInstanceId{44},
+                  SemanticType::builtin(BuiltinTypeKind::Float64),
+                  std::nullopt}};
+  Mint mint{51};
+  const auto copy = detail::copyAggregateValue(
+      values, registry, f.semanticsOf(), ValueInstanceId{40},
+      ValueInstanceId{50}, mint);
+  if (!expect(copy.has_value()))
+    return false;
+  bool ok = true;
+
+  // Every identity appearing anywhere in the copied subtree has
+  // exactly ONE ValueRecord in createdValues; no duplicates at all.
+  std::vector<ValueInstanceId> identities;
+  const auto collect = [&identities](ValueInstanceId value) {
+    for (const auto existing : identities)
+      if (existing == value)
+        return;
+    identities.push_back(value);
+  };
+  for (const auto &record : copy->records) {
+    collect(record.value);
+    for (const auto &child : record.children)
+      collect(child.value);
+  }
+  for (const auto identity : identities) {
+    std::size_t occurrences = 0;
+    for (const auto &record : copy->createdValues)
+      if (record.value == identity)
+        ++occurrences;
+    ok &= expect(occurrences == 1);
+  }
+  ok &= expect(copy->createdValues.size() == identities.size());
+  // The nested intermediate is NOT emitted once-as-child plus
+  // once-as-parent.
+  const auto freshInner = copy->records[0].children[0].value;
+  std::size_t freshInnerOccurrences = 0;
+  for (const auto &record : copy->createdValues)
+    if (record.value == freshInner)
+      ++freshInnerOccurrences;
+  ok &= expect(freshInnerOccurrences == 1);
+  // Exactly one AggregateValueRecord per copied parent.
+  ok &= expect(copy->records.size() == 2);
+  ok &= expect(copy->records[0].value != copy->records[1].value);
+  // All destination identities fresh against the source world.
+  for (const auto identity : identities) {
+    ok &= expect(isFreshValueInstanceId(values, identity));
+    ok &= expect(detail::isFreshInAggregateGraph(registry, identity));
+  }
+  // The combined world is well-formed and coherent.
+  std::vector<ValueRecord> combinedValues(values.begin(), values.end());
+  combinedValues.insert(combinedValues.end(), copy->createdValues.begin(),
+                        copy->createdValues.end());
+  std::vector<AggregateValueRecord> combinedGraph(registry.begin(),
+                                                  registry.end());
+  combinedGraph.insert(combinedGraph.end(), copy->records.begin(),
+                       copy->records.end());
+  ok &= expect(isValueRegistryWellFormed(combinedValues));
+  ok &= expect(isAggregateRegistryWellFormed(combinedGraph));
+  ok &= expect(isAggregateRegistryTypeCoherent(combinedGraph));
+  ok &= expect(isAggregateValueRegistryCoherent(combinedValues,
+                                                combinedGraph));
+  // Authoritative types and storage law preserved for every created
+  // identity.
+  for (const auto &record : copy->createdValues) {
+    ok &= expect(record.type.isNominal() || record.type.isBuiltin());
+    ok &= expect(!record.storage.has_value());
+  }
+  ok &= expect(copy->records[0].type == f.typeN);
+  ok &= expect(copy->records[1].type == f.typeS);
+  // Cleanup-free: no fake obligations.
+  ok &= expect(copy->childObligations.empty());
+  // Source graph untouched.
+  ok &= expect(registry[0].value == ValueInstanceId{40});
+  ok &= expect(registry[1].value == ValueInstanceId{41});
+  return ok;
+}
+
+// P4-NESTED-COPY-DELTA-02: three levels deep (Deep -> N -> S) — the
+// uniqueness law holds recursively.
+bool nestedCopyDeltaUniquenessThreeLevels() {
+  Fixture f;
+  const std::array sChildren{ValueInstanceId{72},
+                             ValueInstanceId{73}};
+  const auto sRecord = detail::formAggregateValue(f.schemaS(), f.typeS,
+                                          ValueInstanceId{71},
+                                          sChildren);
+  const std::array nChildren{ValueInstanceId{71},
+                             ValueInstanceId{74}};
+  const auto nRecord = detail::formAggregateValue(f.schemaN(), f.typeN,
+                                          ValueInstanceId{70},
+                                          nChildren);
+  const std::array deepChildren{ValueInstanceId{70}};
+  const auto deepRecord = detail::formAggregateValue(
+      f.schemaDeep(), f.typeDeep, ValueInstanceId{69}, deepChildren);
+  if (!expect(sRecord.has_value() && nRecord.has_value() &&
+              deepRecord.has_value()))
+    return false;
+
+  const std::array registry{deepRecord->record, nRecord->record,
+                            sRecord->record};
+  const std::array values{
+      ValueRecord{ValueInstanceId{69}, f.typeDeep, std::nullopt},
+      ValueRecord{ValueInstanceId{70}, f.typeN, std::nullopt},
+      ValueRecord{ValueInstanceId{71}, f.typeS, std::nullopt},
+      ValueRecord{ValueInstanceId{72},
+                  SemanticType::builtin(BuiltinTypeKind::Float64),
+                  std::nullopt},
+      ValueRecord{ValueInstanceId{73},
+                  SemanticType::builtin(BuiltinTypeKind::Int64),
+                  std::nullopt},
+      ValueRecord{ValueInstanceId{74},
+                  SemanticType::builtin(BuiltinTypeKind::Float64),
+                  std::nullopt}};
+  Mint mint{81};
+  const auto copy = detail::copyAggregateValue(
+      values, registry, f.semanticsOf(), ValueInstanceId{69},
+      ValueInstanceId{80}, mint);
+  if (!expect(copy.has_value()))
+    return false;
+  bool ok = true;
+
+  std::vector<ValueInstanceId> identities;
+  const auto collect = [&identities](ValueInstanceId value) {
+    for (const auto existing : identities)
+      if (existing == value)
+        return;
+    identities.push_back(value);
+  };
+  for (const auto &record : copy->records) {
+    collect(record.value);
+    for (const auto &child : record.children)
+      collect(child.value);
+  }
+  // 3 parents + 3 scalar children = 6 fresh identities.
+  ok &= expect(identities.size() == 6);
+  ok &= expect(copy->createdValues.size() == identities.size());
+  for (const auto identity : identities) {
+    std::size_t occurrences = 0;
+    for (const auto &record : copy->createdValues)
+      if (record.value == identity)
+        ++occurrences;
+    ok &= expect(occurrences == 1);
+    ok &= expect(isFreshValueInstanceId(values, identity));
+    ok &= expect(detail::isFreshInAggregateGraph(registry, identity));
+  }
+  ok &= expect(copy->records.size() == 3);
+  // Deepest level: the fresh S parent appears once and its record is
+  // type-correct.
+  std::vector<ValueRecord> combinedValues(values.begin(), values.end());
+  combinedValues.insert(combinedValues.end(), copy->createdValues.begin(),
+                        copy->createdValues.end());
+  std::vector<AggregateValueRecord> combinedGraph(registry.begin(),
+                                                  registry.end());
+  combinedGraph.insert(combinedGraph.end(), copy->records.begin(),
+                       copy->records.end());
+  ok &= expect(isValueRegistryWellFormed(combinedValues));
+  ok &= expect(isAggregateRegistryWellFormed(combinedGraph));
+  ok &= expect(isAggregateRegistryTypeCoherent(combinedGraph));
+  ok &= expect(isAggregateValueRegistryCoherent(combinedValues,
+                                                combinedGraph));
+  ok &= expect(copy->childObligations.empty());
+  return ok;
+}
+
 } // namespace
 
 int main() {
@@ -1194,6 +1400,8 @@ int main() {
   ok &= globallyFreshCopySucceeds();
   ok &= storageIrrelevantToFreshness();
   ok &= moveUnaffectedByUnrelatedValues();
+  ok &= nestedCopyDeltaUniqueness();
+  ok &= nestedCopyDeltaUniquenessThreeLevels();
 
   if (!ok || failureCount != 0) {
     std::cerr << "PHASE4_AGGREGATE_OWNERSHIP_FAIL assertions="

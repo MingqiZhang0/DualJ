@@ -1,4 +1,4 @@
-function require_positive(n : Int64) -> Int64
+function require_positive(Int64 n) -> Int64
     if n < 0
         panic()
     else

@@ -1,0 +1,50 @@
+struct Measurement
+    Int64 value
+end
+
+function ordinary() -> Int64
+    42
+end
+
+function multi(Bool fail) -> Int64 ? String!
+    if fail
+        "failed"
+    else
+        42
+    end
+end
+
+function triple(Int64 mode) -> Measurement ? String! ? Bool!
+    if mode == 0
+        Measurement(value=7)
+    else
+        if mode == 1
+            "failed"
+        else
+            false
+        end
+    end
+end
+
+function via_try() -> Int64
+    try ordinary()
+end
+
+function main() -> Unit
+    println_int(ordinary())
+    println_int(via_try())
+    handle multi(false)
+    case Int64 value
+        println_int(value)
+    case String! error
+        println(error)
+    end
+    handle triple(0)
+    case Measurement measurement
+        println_int(measurement.value)
+    case String! error
+        println(error)
+    case Bool!
+        println("flag")
+    end
+end

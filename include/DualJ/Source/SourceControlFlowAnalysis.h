@@ -134,6 +134,9 @@ struct SourceAbruptFlow {
   std::optional<SourceLoopTargetId> loopTarget;
   SourceFlowEnvironment environment;
   SourceSpan span;
+  // Present for result-dependent exits. This is semantic alternative
+  // identity and role, never a physical runtime tag.
+  std::optional<semantics::FunctionResultAlternative> resultAlternative;
 };
 
 enum class SourceFlowCompleteness : std::uint8_t {
@@ -166,8 +169,29 @@ enum class SourceControlFlowDiagnosticKind : std::uint8_t {
   LifetimeViolation,
   AliasConsumeConflict,
   UseAfterConsume,
+  // DualJ STEP236-AFRESH: the evaluated argument's semantic authority
+  // expired before the outer boundary (consumed/retired/replaced by a
+  // later argument expression).
+  ArgumentAuthorityExpired,
   ResultRelationUnavailable,
+  // Phase 5B.1-A: a Call-shaped S() classified as zero-field nominal
+  // construction (or as ambiguous) must NOT enter call flow — fail
+  // closed with these kinds until construction evaluation exists.
+  ConstructionEvaluationUnavailable,
+  AmbiguousCallConstructionHead,
+  // Struct v0 Closure S2: field projection failures (non-Binding root,
+  // non-nominal root, unknown field, invalid nested projection). The
+  // flow owns these canonical diagnostics; the result producer never
+  // re-emits them.
+  FieldProjectionUnavailable,
   AnalysisIncomplete,
+  // DualJ PARAM-BOUNDARY-SURFACE: the call site consumes a caller-
+  // visible named source without the required `consuming`
+  // acknowledgement (emitted only after every independent blocker was
+  // cleared by the kernel) / the call site acknowledges a transfer for
+  // a slot whose canonical contract does not transfer ownership.
+  MissingOwnershipTransferAcknowledgement,
+  UnexpectedOwnershipTransferAcknowledgement,
 };
 
 struct SourceControlFlowDiagnostic {
@@ -212,6 +236,18 @@ sourceCleanupGuardSatisfied(SourceCleanupGuardKind guard,
   return false;
 }
 
+// Struct v0 Closure S4: cleanup-guard classification over the supplied
+// authoritative TypeSemantics (resolved by the caller from the shared
+// program type context). Unavailable semantics classify as no guard —
+// never a guessed cleanup-free one.
+[[nodiscard]] std::optional<SourceCleanupGuardKind>
+classifySourceOwnedCurrentCleanupGuard(
+    const SourceBindingFlowFact &binding,
+    std::optional<semantics::TypeSemantics> semantics);
+
+// Legacy builtin-only convenience overload: intrinsic TypeSemantics,
+// then the SAME classification above. Nominal callers supply
+// authoritative semantics through the two-argument form.
 [[nodiscard]] std::optional<SourceCleanupGuardKind>
 classifySourceOwnedCurrentCleanupGuard(const SourceBindingFlowFact &binding);
 
@@ -276,20 +312,67 @@ struct SourceControlFlowAnalysisResult {
   findFunction(LexicalCallableId callable) const;
 };
 
+class SourceProgramTypeContext;
+
+// Struct v0 Closure S4: environment well-formedness resolves per-binding
+// TypeSemantics through the shared program type context (builtin intrinsic
+// + finalized nominal). TD-01 closure: the program type context is a
+// REQUIRED reference on every context-sensitive production entry point, so
+// a context-owning caller can never silently select the intrinsic-only
+// mode by omitting an argument (the historical BUG D seam). Tests that
+// deliberately exercise builtin-only semantics must call the explicitly
+// named ...IntrinsicOnly forms; those keep nominal facts fail-closed.
 [[nodiscard]] bool
-isSourceFlowEnvironmentWellFormed(const SourceFlowEnvironment &environment);
+isSourceFlowEnvironmentWellFormed(
+    const SourceFlowEnvironment &environment,
+    const SourceProgramTypeContext &typeContext);
+
+[[nodiscard]] bool
+isSourceFlowEnvironmentWellFormedIntrinsicOnly(
+    const SourceFlowEnvironment &environment);
 
 [[nodiscard]] std::optional<SourceFlowEnvironment>
-joinSourceFlowEnvironments(const SourceFlowEnvironment &lhs,
-                           const SourceFlowEnvironment &rhs);
+joinSourceFlowEnvironments(
+    const SourceFlowEnvironment &lhs, const SourceFlowEnvironment &rhs,
+    const SourceProgramTypeContext &typeContext);
+
+[[nodiscard]] std::optional<SourceFlowEnvironment>
+joinSourceFlowEnvironmentsIntrinsicOnly(
+    const SourceFlowEnvironment &lhs, const SourceFlowEnvironment &rhs);
 
 [[nodiscard]] SourceNormalFlow
-joinSourceNormalFlows(const SourceNormalFlow &lhs, const SourceNormalFlow &rhs);
+joinSourceNormalFlows(const SourceNormalFlow &lhs, const SourceNormalFlow &rhs,
+                      const SourceProgramTypeContext &typeContext);
+
+[[nodiscard]] SourceNormalFlow
+joinSourceNormalFlowsIntrinsicOnly(const SourceNormalFlow &lhs,
+                                   const SourceNormalFlow &rhs);
+
+struct SourceNominalConstructionResolution;
+
+// The optional construction resolution (Phase 5B.1-A) is the ONE
+// shared zero-clause classification consumed by call flow: a
+// Call-shaped S() classified ZeroFieldConstruction or Ambiguous
+// fails closed here and never enters ordinary call semantics.
+// Phase 5B.2-R: the type context supplies authoritative
+// nominal TypeSemantics (Copy/Move/cleanup) to the abstract solver;
+// the ...IntrinsicOnly forms keep nominal semantics conservatively
+// unknown and never grant a guessed permission. The abstract solver
+// never allocates concrete ValueInstanceIds.
+[[nodiscard]] SourceControlFlowAnalysisResult
+analyzeSourceControlFlow(
+    const SourceParseResult &syntax,
+    const SourceLexicalResolutionResult &lexical,
+    const SourceControlFlowAuthority &authority,
+    const SourceNominalConstructionResolution *constructions,
+    const SourceProgramTypeContext &typeContext);
 
 [[nodiscard]] SourceControlFlowAnalysisResult
-analyzeSourceControlFlow(const SourceParseResult &syntax,
-                         const SourceLexicalResolutionResult &lexical,
-                         const SourceControlFlowAuthority &authority);
+analyzeSourceControlFlowIntrinsicOnly(
+    const SourceParseResult &syntax,
+    const SourceLexicalResolutionResult &lexical,
+    const SourceControlFlowAuthority &authority,
+    const SourceNominalConstructionResolution *constructions = nullptr);
 
 // Declared-contract-aware whole-program analysis: a declared/formed
 // canonical contract supplies the entry ownership semantics (Borrow versus
@@ -302,7 +385,19 @@ analyzeSourceControlFlow(
     const SourceControlFlowAuthority &authority,
     std::span<const std::pair<CallableSymbolId,
                               semantics::CanonicalCallableContract>>
-        declaredContracts);
+        declaredContracts,
+    const SourceNominalConstructionResolution *constructions,
+    const SourceProgramTypeContext &typeContext);
+
+[[nodiscard]] SourceControlFlowAnalysisResult
+analyzeSourceControlFlowIntrinsicOnly(
+    const SourceParseResult &syntax,
+    const SourceLexicalResolutionResult &lexical,
+    const SourceControlFlowAuthority &authority,
+    std::span<const std::pair<CallableSymbolId,
+                              semantics::CanonicalCallableContract>>
+        declaredContracts,
+    const SourceNominalConstructionResolution *constructions = nullptr);
 
 // Analyzes one function body as an independent callable. The whole-program
 // driver above analyzes only top-level roots; contract formation uses this
@@ -316,7 +411,48 @@ analyzeSourceFunctionControlFlow(
     const SourceSyntaxNode &function,
     const SourceLexicalResolutionResult &lexical,
     const SourceControlFlowAuthority &authority,
-    const semantics::CanonicalCallableContract *declared = nullptr);
+    const semantics::CanonicalCallableContract *declared,
+    const SourceNominalConstructionResolution *constructions,
+    const SourceProgramTypeContext &typeContext);
+
+[[nodiscard]] std::optional<SourceControlFlowFunctionResult>
+analyzeSourceFunctionControlFlowIntrinsicOnly(
+    const SourceSyntaxNode &function,
+    const SourceLexicalResolutionResult &lexical,
+    const SourceControlFlowAuthority &authority,
+    const semantics::CanonicalCallableContract *declared = nullptr,
+    const SourceNominalConstructionResolution *constructions = nullptr);
+
+namespace detail {
+
+// Cross-translation-unit implementation entries used by the analysis
+// machinery itself (callable-contract formation drives per-function flow
+// and result analysis; whole-program result analysis drives whole-program
+// flow). A null typeContext selects intrinsic-only mode. These exist so
+// the internal machinery can forward a mode it already validated at the
+// public boundary; new public callers must use the reference-taking or
+// ...IntrinsicOnly forms above, never these pointers.
+[[nodiscard]] SourceControlFlowAnalysisResult
+analyzeSourceControlFlowImpl(
+    const SourceParseResult &syntax,
+    const SourceLexicalResolutionResult &lexical,
+    const SourceControlFlowAuthority &authority,
+    std::span<const std::pair<CallableSymbolId,
+                              semantics::CanonicalCallableContract>>
+        declaredContracts,
+    const SourceNominalConstructionResolution *constructions,
+    const SourceProgramTypeContext *typeContext);
+
+[[nodiscard]] std::optional<SourceControlFlowFunctionResult>
+analyzeSourceFunctionControlFlowImpl(
+    const SourceSyntaxNode &function,
+    const SourceLexicalResolutionResult &lexical,
+    const SourceControlFlowAuthority &authority,
+    const semantics::CanonicalCallableContract *declared,
+    const SourceNominalConstructionResolution *constructions,
+    const SourceProgramTypeContext *typeContext);
+
+} // namespace detail
 
 } // namespace dualj::source
 

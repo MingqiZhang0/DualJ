@@ -1,0 +1,10 @@
+function main() -> Unit
+    while Int64 row = 1; row <= 9
+        while Int64 column = 1; column <= row
+            println_int(column * row)
+            column++
+        end
+
+        row++
+    end
+end

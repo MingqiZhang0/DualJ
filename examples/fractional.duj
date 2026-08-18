@@ -1,0 +1,13 @@
+function average(Float64 a, Float64 b) -> Float64
+    (a + b) / 2.0
+end
+
+function main() -> Unit
+    Float64 value = average(1.0, 2.0)
+
+    if value == 1.5
+        println("fractional arithmetic OK")
+    else
+        println("fractional arithmetic failed")
+    end
+end

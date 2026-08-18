@@ -1,0 +1,15 @@
+function main() -> Unit
+    while Int64 i = 0; i < 10
+        i++
+
+        if i == 3
+            continue
+        end
+
+        if i == 8
+            break
+        end
+
+        println_int(i)
+    end
+end

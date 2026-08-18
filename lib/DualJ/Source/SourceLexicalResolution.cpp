@@ -331,6 +331,57 @@ private:
     result_.resolutions.push_back(std::move(record));
   }
 
+  // TYPE-FIRST 0.0.1 mutation sugar target: the SAME assignment-target
+  // resolution surface as ordinary assignment, but NEVER
+  // implicit-first-binding. An unknown spelling stays Unresolved (the
+  // result layer reports it as a source defect); a known non-assignable
+  // or capture-crossing declaration is reported exactly like ordinary
+  // assignment. One resolution record = one resolved target identity.
+  void recordStrictMutationTarget(const SourceSyntaxNode& node,
+                                  LexicalScopeId scope) {
+    const auto key = node.quantityOccurrence.has_value()
+                         ? quantityVariableKey(*node.quantityOccurrence)
+                         : LexicalNameKey::ordinary(node.text);
+    const auto found = lookup(scope, key);
+    SourceLexicalResolutionRecord record{
+        SourceLexicalUseKind::AssignmentTarget,
+        SourceLexicalResolutionKind::Unresolved,
+        key,
+        node.text,
+        node.nameSpan.value_or(node.span),
+        scope,
+        scopeState(scope).record.callableOwner,
+        std::nullopt,
+        std::nullopt,
+        std::nullopt,
+        found.callableBoundaryCrossed,
+        false};
+    if (found.declaration != nullptr) {
+      record.declaration = found.declaration->id;
+      record.binding = found.declaration->binding;
+      record.symbol = found.declaration->symbol;
+      if (found.declaration->binding.has_value() &&
+          found.callableBoundaryCrossed) {
+        record.kind = SourceLexicalResolutionKind::CaptureCandidate;
+        result_.diagnostics.push_back(SourceLexicalDiagnostic{
+            SourceLexicalDiagnosticKind::CaptureSemanticsUnavailable,
+            record.span,
+            "mutation of an outer runtime binding requires unavailable "
+            "capture semantics",
+            record.callableOwner, found.declaration->id});
+      } else if (found.declaration->assignable) {
+        record.kind = SourceLexicalResolutionKind::LocalBinding;
+      } else {
+        record.kind = SourceLexicalResolutionKind::InvalidAssignmentTarget;
+        result_.diagnostics.push_back(SourceLexicalDiagnostic{
+            SourceLexicalDiagnosticKind::AssignmentTargetResolutionError,
+            record.span, "nearest lexical declaration is not assignable",
+            record.callableOwner, found.declaration->id});
+      }
+    }
+    result_.resolutions.push_back(std::move(record));
+  }
+
   void recordAssignment(std::string_view name,
                         const LexicalNameKey& nameKey,
                         SourceSpan span,
@@ -451,6 +502,27 @@ private:
         visitNode(*node.children.front(), scope);
       }
       return;
+    case SourceSyntaxKind::ResultHandler:
+      if (!node.children.empty())
+        visitNode(*node.children.front(), scope);
+      for (std::size_t index = 1; index < node.children.size(); ++index) {
+        const auto &branch = *node.children[index];
+        const auto branchScope = createScope(
+            SourceLexicalScopeKind::ResultCase, branch.span, scope,
+            scopeState(scope).record.callableOwner, false);
+        if (branch.nameSpan.has_value())
+          static_cast<void>(declareName(
+              branchScope, LexicalNameKey::ordinary(branch.text), branch.text,
+              SourceLexicalDeclarationKind::ResultCaseBinder,
+              *branch.nameSpan, true));
+        if (!branch.children.empty())
+          visitNode(*branch.children.front(), branchScope);
+      }
+      return;
+    case SourceSyntaxKind::ResultCase:
+      // ResultCase nodes are entered only through ResultHandler so their
+      // dedicated binder scope is established exactly once.
+      return;
     case SourceSyntaxKind::Assignment:
       if (!node.children.empty()) visitNode(*node.children.front(), scope);
       if (node.quantityOccurrence.has_value()) {
@@ -472,21 +544,48 @@ private:
       }
       return;
     case SourceSyntaxKind::VariableDeclaration:
+      // TYPE-FIRST 0.0.1 multi-declarator: every declarator is an
+      // INDEPENDENT declaration event. Left-to-right order is frozen:
+      // a declarator's initializer resolves BEFORE the declarator's own
+      // name is declared, so earlier declarators are visible to later
+      // initializers and a same-statement duplicate is a duplicate
+      // declaration (never a silent overwrite).
+      for (const auto& declarator : node.declarators) {
+        if (declarator.initializer)
+          visitNode(*declarator.initializer, scope);
+        if (declarator.quantityOccurrence.has_value()) {
+          auto& declaration = declareName(
+              scope, quantityVariableKey(*declarator.quantityOccurrence),
+              declarator.name, SourceLexicalDeclarationKind::ExplicitVariable,
+              declarator.nameSpan, true);
+          recordPresentation(*declarator.quantityOccurrence,
+                             declarator.nameSpan, declarator.name,
+                             declaration.binding, std::nullopt);
+        } else {
+          static_cast<void>(declareName(
+              scope, LexicalNameKey::ordinary(declarator.name),
+              declarator.name, SourceLexicalDeclarationKind::ExplicitVariable,
+              declarator.nameSpan, true));
+        }
+      }
+      return;
+    case SourceSyntaxKind::CompoundAssignment:
+      // One resolved target identity; the RHS is an ordinary expression.
+      // NEVER implicit-first-binding: an unknown target stays
+      // Unresolved and the result layer reports it as a source defect.
       if (!node.children.empty()) visitNode(*node.children.front(), scope);
-      if (node.quantityOccurrence.has_value()) {
-        auto& declaration = declareName(
-            scope, quantityVariableKey(*node.quantityOccurrence), node.text,
-            SourceLexicalDeclarationKind::ExplicitVariable,
-            node.nameSpan.value_or(node.span), true);
+      recordStrictMutationTarget(node, scope);
+      if (node.quantityOccurrence.has_value())
         recordPresentation(*node.quantityOccurrence,
                            node.nameSpan.value_or(node.span), node.text,
-                           declaration.binding, std::nullopt);
-      } else {
-        static_cast<void>(declareName(
-            scope, LexicalNameKey::ordinary(node.text), node.text,
-            SourceLexicalDeclarationKind::ExplicitVariable,
-            node.nameSpan.value_or(node.span), true));
-      }
+                           std::nullopt, std::nullopt);
+      return;
+    case SourceSyntaxKind::IncrementStatement:
+      recordStrictMutationTarget(node, scope);
+      if (node.quantityOccurrence.has_value())
+        recordPresentation(*node.quantityOccurrence,
+                           node.nameSpan.value_or(node.span), node.text,
+                           std::nullopt, std::nullopt);
       return;
     case SourceSyntaxKind::For: {
       visitNode(*node.children.front(), scope);
@@ -511,10 +610,24 @@ private:
       return;
     }
     case SourceSyntaxKind::While: {
-      visitNode(*node.children.front(), scope);
+      // Two-clause form: the initializer is visited FIRST in a fresh
+      // header scope, so a first-binding header assignment declares
+      // before the condition resolves it, and the body resolves the
+      // SAME authoritative BindingId through the parent chain. The
+      // ordinary single-clause form keeps the frozen layout exactly
+      // (condition in the enclosing scope, body in a child scope).
+      LexicalScopeId headerScope = scope;
+      if (node.whileInitializer) {
+        headerScope = createScope(
+            SourceLexicalScopeKind::WhileHeader, node.span, scope,
+            scopeState(scope).record.callableOwner, false);
+        visitNode(*node.whileInitializer, headerScope);
+      }
+      visitNode(*node.children.front(), headerScope);
       const auto bodyScope =
           createScope(SourceLexicalScopeKind::WhileBody, node.children[1]->span,
-                      scope, scopeState(scope).record.callableOwner, false);
+                      headerScope,
+                      scopeState(headerScope).record.callableOwner, false);
       visitNode(*node.children[1], bodyScope);
       return;
     }
@@ -541,7 +654,14 @@ private:
       for (const auto& child : node.children)
         visitNode(*child, scope);
       return;
+    case SourceSyntaxKind::Try:
+      if (!node.children.empty())
+        visitNode(*node.children.front(), scope);
+      return;
     case SourceSyntaxKind::Binary:
+    case SourceSyntaxKind::FieldAccess:
+      // FieldAccess: only the BASE expression is a source expression;
+      // the field name is a field designator (never a lexical binding).
       for (const auto& child : node.children)
         visitNode(*child, scope);
       return;
@@ -550,8 +670,18 @@ private:
     case SourceSyntaxKind::IntegerLiteral:
     case SourceSyntaxKind::FloatLiteral:
     case SourceSyntaxKind::BoolLiteral:
+    case SourceSyntaxKind::StringLiteral:
     case SourceSyntaxKind::UnitLiteral:
     case SourceSyntaxKind::Error: return;
+    // Nominal construction: the head is an explicit TYPE name and is
+    // resolved by the construction semantic layer against the program
+    // type context (never recorded as a callable use); the initializer
+    // RHS expressions are ordinary expressions, visited exactly like
+    // call arguments.
+    case SourceSyntaxKind::NominalConstruction:
+      for (const auto& child : node.children)
+        visitNode(*child, scope);
+      return;
     // Nominal struct declarations introduce no value bindings: type names
     // live in the separate program type namespace owned by the program
     // type context, never in this value/callable lexical namespace. A

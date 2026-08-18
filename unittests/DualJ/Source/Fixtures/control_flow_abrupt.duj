@@ -1,5 +1,5 @@
-function control_flow_abrupt(flag: Bool)
-  x: Int64
+function control_flow_abrupt(Bool flag) -> Unit
+  Int64 x
   if flag
     return 1
   else

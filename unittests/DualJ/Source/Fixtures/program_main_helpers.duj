@@ -2,7 +2,7 @@ function used() -> Unit
     ()
 end
 
-function unused(x : Float64) -> Float64
+function unused(Float64 x) -> Float64
     x * x
 end
 

@@ -1,0 +1,11 @@
+function maximum(Int64 a, Int64 b) -> Int64
+    if a <= b
+        b
+    else
+        a
+    end
+end
+
+function main() -> Unit
+    println_int(maximum(7, 9))
+end

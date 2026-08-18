@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "DualJ/Source/SourceControlFlowAnalysis.h"
+#include "DualJ/Source/SourceProgramTypeContext.h"
 
 using namespace dualj::semantics;
 using namespace dualj::source;
@@ -139,7 +140,7 @@ struct Analysis {
   result.syntax = parseDualJSource(source);
   result.lexical = resolveSourceSyntaxLexically(result.syntax);
   result.flow =
-      analyzeSourceControlFlow(result.syntax, result.lexical, authority);
+      analyzeSourceControlFlowIntrinsicOnly(result.syntax, result.lexical, authority);
   return result;
 }
 
@@ -238,8 +239,8 @@ binding(const SourceFlowEnvironment &environment,
 
 [[nodiscard]] bool branchCasesHold() {
   constexpr std::string_view source = R"duj(
-function both(flag: Bool)
-  x: Int64
+function both(Bool flag) -> Int64
+  Int64 x
   if flag
     x = 1
   else
@@ -247,15 +248,15 @@ function both(flag: Bool)
   end
   touch(x)
 end
-function one(flag: Bool)
-  x: Int64
+function one(Bool flag) -> Int64
+  Int64 x
   if flag
     x = 1
   end
   touch(x)
 end
-function returned(flag: Bool)
-  x: Int64
+function returned(Bool flag) -> Int64
+  Int64 x
   if flag
     return 1
   else
@@ -263,14 +264,14 @@ function returned(flag: Bool)
   end
   touch(x)
 end
-function all_return(flag: Bool)
+function all_return(Bool flag) -> Int64
   if flag
     return 1
   else
     return 2
   end
 end
-function local(flag: Bool)
+function local(Bool flag) -> Unit
   if flag
     x = 1
   else
@@ -339,21 +340,21 @@ end
       env(InitState::MaybeInitialized, IdentityState::choice(), never | moved),
       env(InitState::MaybeInitialized, IdentityState::unknown(), moved)};
   for (const auto &lhs : states) {
-    if (!expect(isSourceFlowEnvironmentWellFormed(lhs)))
+    if (!expect(isSourceFlowEnvironmentWellFormedIntrinsicOnly(lhs)))
       return false;
-    const auto idempotent = joinSourceFlowEnvironments(lhs, lhs);
+    const auto idempotent = joinSourceFlowEnvironmentsIntrinsicOnly(lhs, lhs);
     if (!expect(idempotent.has_value() && *idempotent == lhs))
       return false;
     for (const auto &rhs : states) {
-      const auto forward = joinSourceFlowEnvironments(lhs, rhs);
-      const auto reverse = joinSourceFlowEnvironments(rhs, lhs);
+      const auto forward = joinSourceFlowEnvironmentsIntrinsicOnly(lhs, rhs);
+      const auto reverse = joinSourceFlowEnvironmentsIntrinsicOnly(rhs, lhs);
       if (!expect(forward.has_value() && reverse.has_value() &&
                   *forward == *reverse))
         return false;
       for (const auto &third : states) {
-        const auto left = joinSourceFlowEnvironments(*forward, third);
-        const auto rightPair = joinSourceFlowEnvironments(rhs, third);
-        const auto right = joinSourceFlowEnvironments(lhs, *rightPair);
+        const auto left = joinSourceFlowEnvironmentsIntrinsicOnly(*forward, third);
+        const auto rightPair = joinSourceFlowEnvironmentsIntrinsicOnly(rhs, third);
+        const auto right = joinSourceFlowEnvironmentsIntrinsicOnly(lhs, *rightPair);
         ++joinLawCertificates;
         if (!expect(left.has_value() && right.has_value() && *left == *right))
           return false;
@@ -362,18 +363,18 @@ end
   }
   const auto reachable = SourceNormalFlow::reachable(states.front());
   const auto bottom = SourceNormalFlow::noNormalFlow();
-  if (!expect(joinSourceNormalFlows(bottom, reachable).environment ==
+  if (!expect(joinSourceNormalFlowsIntrinsicOnly(bottom, reachable).environment ==
               reachable.environment) ||
-      !expect(joinSourceNormalFlows(reachable, bottom).environment ==
+      !expect(joinSourceNormalFlowsIntrinsicOnly(reachable, bottom).environment ==
               reachable.environment))
     return false;
   auto missing = states.front();
   missing.bindings.clear();
   auto wrongType = states.front();
   wrongType.bindings.front().core.type = MvmTypeKind::Int64;
-  return expect(!joinSourceFlowEnvironments(states.front(), missing)
+  return expect(!joinSourceFlowEnvironmentsIntrinsicOnly(states.front(), missing)
                      .has_value()) &&
-         expect(!joinSourceFlowEnvironments(states.front(), wrongType)
+         expect(!joinSourceFlowEnvironmentsIntrinsicOnly(states.front(), wrongType)
                      .has_value());
 }
 
@@ -394,8 +395,8 @@ end
     const std::string name =
         std::string{"\\\\"} + std::string{entry.sourceCommand};
     const auto source =
-        std::string{"function catalog_q(flag: Bool, cond: Bool)\n  "} + name +
-        ": Int64\n  if flag\n    " + name + " = 1\n  else\n    " + name +
+        std::string{"function catalog_q(Bool flag, Bool cond) -> Int64\n  Int64 "} + name +
+        "\n  if flag\n    " + name + " = 1\n  else\n    " + name +
         " = 2\n  end\n  while cond\n    " + name +
         " = 3\n    break\n  end\n  touch(" + name + ")\nend\n";
     const auto analysis = analyze(source);
@@ -410,8 +411,8 @@ end
 
 [[nodiscard]] bool postJoinAndCleanupCasesHold() {
   constexpr std::string_view source = R"duj(
-function move_after(flag: Bool)
-  x: VectorFloat64
+function move_after(Bool flag) -> VectorFloat64
+  VectorFloat64 x
   if flag
     x = make_vector()
   else
@@ -420,16 +421,16 @@ function move_after(flag: Bool)
   y = x
   y
 end
-function maybe_overwrite(flag: Bool)
-  x: VectorFloat64
+function maybe_overwrite(Bool flag) -> VectorFloat64
+  VectorFloat64 x
   if flag
     x = make_vector()
   end
   x = make_vector()
   x
 end
-function branch_return(flag: Bool)
-  x: VectorFloat64
+function branch_return(Bool flag) -> VectorFloat64
+  VectorFloat64 x
   if flag
     x = make_vector()
   else
@@ -437,21 +438,21 @@ function branch_return(flag: Bool)
   end
   return x
 end
-function one_arm_owned(flag: Bool)
-  x: VectorFloat64
+function one_arm_owned(Bool flag) -> Unit
+  VectorFloat64 x
   if flag
     x = make_vector()
   end
   ()
 end
-function one_arm_move(flag: Bool)
+function one_arm_move(Bool flag) -> Unit
   v = make_vector()
   if flag
     y = v
   end
   ()
 end
-function branch_local_owned(flag: Bool)
+function branch_local_owned(Bool flag) -> Unit
   if flag
     local = make_vector()
   else
@@ -459,15 +460,15 @@ function branch_local_owned(flag: Bool)
   end
   ()
 end
-function loop_owned(cond: Bool)
-  x: VectorFloat64
+function loop_owned(Bool cond) -> Unit
+  VectorFloat64 x
   while cond
     x = make_vector()
   end
   ()
 end
-function both_arm_owned(flag: Bool)
-  x: VectorFloat64
+function both_arm_owned(Bool flag) -> Unit
+  VectorFloat64 x
   if flag
     x = make_vector()
   else
@@ -475,16 +476,16 @@ function both_arm_owned(flag: Bool)
   end
   ()
 end
-function loop_reinitialize(cond: Bool)
+function loop_reinitialize(Bool cond) -> Unit
   v = make_vector()
   while cond
-    consume(v)
+    consume(consuming v)
     v = make_vector()
   end
   ()
 end
-function scalar_copy(flag: Bool)
-  x: Int64
+function scalar_copy(Bool flag) -> Int64
+  Int64 x
   if flag
     x = 1
   else
@@ -493,32 +494,32 @@ function scalar_copy(flag: Bool)
   y = x
   touch(y)
 end
-function parameter_rebind(x: VectorFloat64, flag: Bool)
+function parameter_rebind(VectorFloat64 x, Bool flag) -> Bool
   if flag
     x = make_vector()
   end
   read_vector(x)
 end
-function parameter_return(x: VectorFloat64, flag: Bool)
+function parameter_return(VectorFloat64 x, Bool flag) -> VectorFloat64
   if flag
     x = make_vector()
   end
   return x
 end
-function parameter_tail(x: VectorFloat64, flag: Bool)
+function parameter_tail(VectorFloat64 x, Bool flag) -> VectorFloat64
   if flag
     x = make_vector()
   end
   x
 end
-function parameter_overwrite(x: VectorFloat64, flag: Bool)
+function parameter_overwrite(VectorFloat64 x, Bool flag) -> Unit
   if flag
     x = make_vector()
   end
   x = make_vector()
   ()
 end
-function parameter_branch_exit(x: VectorFloat64, outer: Bool, flag: Bool)
+function parameter_branch_exit(VectorFloat64 x, Bool outer, Bool flag) -> Unit
   if outer
     if flag
       x = make_vector()
@@ -529,7 +530,7 @@ function parameter_branch_exit(x: VectorFloat64, outer: Bool, flag: Bool)
   end
   ()
 end
-function parameter_loop_exit(x: VectorFloat64, cond: Bool)
+function parameter_loop_exit(VectorFloat64 x, Bool cond) -> Unit
   while cond
     x = make_vector()
     break
@@ -537,7 +538,7 @@ function parameter_loop_exit(x: VectorFloat64, cond: Bool)
   read_vector(x)
   ()
 end
-function borrowed_parameter_cleanup(x: VectorFloat64)
+function borrowed_parameter_cleanup(VectorFloat64 x) -> Unit
   read_vector(x)
   ()
 end
@@ -699,28 +700,28 @@ end
 
 [[nodiscard]] bool loopCasesHold() {
   constexpr std::string_view source = R"duj(
-function zero(cond: Bool)
-  x: Int64
+function zero(Bool cond) -> Int64
+  Int64 x
   while cond
     x = 1
   end
   touch(x)
 end
-function carried(cond: Bool)
+function carried(Bool cond) -> Unit
   v = make_vector()
   while cond
-    consume(v)
+    consume(consuming v)
   end
 end
-function repaired(cond: Bool)
+function repaired(Bool cond) -> VectorFloat64
   v = make_vector()
   while cond
-    consume(v)
+    consume(consuming v)
     v = make_vector()
   end
   touch(v)
 end
-function targets(outer: Bool, inner: Bool)
+function targets(Bool outer, Bool inner) -> Int64
   x = 0
   while outer
     while inner
@@ -731,7 +732,7 @@ function targets(outer: Bool, inner: Bool)
   end
   x
 end
-function loop_local_cleanup(cond: Bool)
+function loop_local_cleanup(Bool cond) -> Unit
   while cond
     local = make_vector()
   end
@@ -774,41 +775,190 @@ end
          expect(hasBackedgeDischarge);
 }
 
+// Repair-D: the loop fixed-point join must use the same program type
+// authority that formed nominal parameter facts.  The binding is unused and
+// unchanged, so the fixed point is idempotent and converges in one iteration.
+// The public join remains fail-closed when that required authority is absent.
+[[nodiscard]] bool nominalLoopContextCasesHold() {
+  constexpr std::string_view source = R"duj(
+struct Config
+  Int64 requestedShots
+end
+
+function unused(Config config) -> Unit
+  while false
+    ()
+  end
+end
+)duj";
+  const auto syntax = parseDualJSource(source);
+  SourceProgramTypeContext context;
+  context.formNominalTypes(syntax);
+  const auto lexical = resolveSourceSyntaxLexically(syntax);
+  const auto flow = analyzeSourceControlFlow(syntax, lexical, authority,
+                                             nullptr, context);
+  const auto *unused = [&]() -> const SourceControlFlowFunctionResult * {
+    for (const auto &callable : lexical.callables)
+      if (callable.name == "unused")
+        return flow.findFunction(callable.id);
+    return nullptr;
+  }();
+  if (!expect(syntax.complete()) ||
+      !expect(context.nominalFormationSucceeded()) ||
+      !expect(unused != nullptr && unused->diagnostics.empty()) ||
+      !expect(unused->loops.size() == 1 &&
+              unused->loops.front().iterations == 1))
+    return false;
+
+  const auto &head = unused->loops.front().head;
+  const auto *config = binding(head, lexical, "config");
+  if (!expect(config != nullptr) ||
+      !expect(config->core.init == InitState::Initialized) ||
+      !expect(config->core.identity == IdentityState::unknown()) ||
+      !expect(config->lifetimeRoot == IdentityState::unknown()) ||
+      !expect(config->ownership ==
+              SourceOwnershipFlowState::NotApplicable) ||
+      !expect(config->capabilityValidity == CallCapabilityValidity::Valid))
+    return false;
+
+  const auto withContext =
+      joinSourceFlowEnvironments(head, head, context);
+  const auto withoutContext = joinSourceFlowEnvironmentsIntrinsicOnly(head, head);
+  return expect(withContext.has_value() && *withContext == head) &&
+         expect(!withoutContext.has_value());
+}
+
+// TD-03 closure: cleanup-bearing nominal binding × loop fixed point. A
+// nominal with a String field derives Move + requiresCleanup TypeSemantics
+// through the program type context. The certificates below pin the
+// combination the Repair-D fixture does not reach (its Config is Int64-only):
+//  - the cleanup-bearing loop-invariant parameter fact survives the
+//    fixed-point join unconsumed and undisplaced (Borrowed: the caller owns
+//    cleanup, so NotApplicable would mean the authority was lost);
+//  - the fixed point still converges (idempotent for the unused binding);
+//  - no cleanup action targets the loop-invariant binding on any edge — in
+//    particular no LoopBackedge discharge pseudo-consumes it;
+//  - the with-context self-join is an identity certificate while the
+//    intrinsic-only join keeps failing closed.
+[[nodiscard]] bool cleanupBearingNominalLoopCasesHold() {
+  constexpr std::string_view source = R"duj(
+struct Holder
+  String label
+  Int64 requestedShots
+end
+
+function unused(Holder holder) -> Unit
+  while false
+    ()
+  end
+end
+
+function condition(Holder holder) -> Int64
+  Int64 shots
+  shots = 0
+  while shots < holder.requestedShots
+    shots = shots + 1
+  end
+  shots
+end
+)duj";
+  const auto syntax = parseDualJSource(source);
+  SourceProgramTypeContext context;
+  context.formNominalTypes(syntax);
+  const auto lexical = resolveSourceSyntaxLexically(syntax);
+  const auto flow = analyzeSourceControlFlow(syntax, lexical, authority,
+                                             nullptr, context);
+  const auto findFn = [&](std::string_view name)
+      -> const SourceControlFlowFunctionResult * {
+    for (const auto &callable : lexical.callables)
+      if (callable.name == name)
+        return flow.findFunction(callable.id);
+    return nullptr;
+  };
+  const auto *unused = findFn("unused");
+  const auto *condition = findFn("condition");
+  if (!expect(syntax.complete()) ||
+      !expect(context.nominalFormationSucceeded()) ||
+      !expect(unused != nullptr && condition != nullptr) ||
+      !expect(unused->diagnostics.empty() && condition->diagnostics.empty()) ||
+      !expect(unused->loops.size() == 1 &&
+              unused->loops.front().iterations == 1) ||
+      !expect(condition->loops.size() == 1 &&
+              condition->loops.front().iterations >= 1 &&
+              condition->loops.front().iterations <=
+                  condition->loops.front().iterationBudget))
+    return false;
+  fixedPointCertificates += 2;
+
+  // The cleanup-bearing loop-invariant fact: Borrowed ownership (never
+  // NotApplicable — the context-derived requiresCleanup authority must be
+  // applied), initialized, capability-valid.
+  for (const auto *fn : {unused, condition}) {
+    const auto &head = fn->loops.front().head;
+    const auto *holder = binding(head, lexical, "holder");
+    if (!expect(holder != nullptr) ||
+        !expect(holder->core.init == InitState::Initialized) ||
+        !expect(holder->ownership == SourceOwnershipFlowState::Borrowed) ||
+        !expect(holder->capabilityValidity == CallCapabilityValidity::Valid))
+      return false;
+    ++cleanupGuardCertificates;
+
+    // No cleanup action targets the loop-invariant binding on ANY edge: a
+    // Borrowed parameter's cleanup belongs to the caller, and a backedge
+    // discharge here would be pseudo-consumption of the invariant.
+    const auto *holderFn = fn;
+    bool targeted = false;
+    for (const auto &action : holderFn->cleanup)
+      targeted = targeted || action.binding == holder->core.binding;
+    if (!expect(!targeted))
+      return false;
+    ++cleanupCases;
+  }
+
+  // Idempotent with-context self-join; intrinsic-only join fails closed.
+  const auto &head = condition->loops.front().head;
+  const auto withContext = joinSourceFlowEnvironments(head, head, context);
+  const auto withoutContext =
+      joinSourceFlowEnvironmentsIntrinsicOnly(head, head);
+  return expect(withContext.has_value() && *withContext == head) &&
+         expect(!withoutContext.has_value());
+}
+
 [[nodiscard]] bool conditionAndIterableCasesHold() {
   constexpr std::string_view source = R"duj(
-function diverging_condition()
+function diverging_condition() -> Int64
   if panic()
     1
   else
     2
   end
 end
-function unavailable_condition(x: Bool)
+function unavailable_condition(Bool x) -> Int64
   if unknown_effect(x)
     1
   else
     2
   end
 end
-function iterable_before_binder(xs: Int64)
+function iterable_before_binder(Int64 xs) -> Unit
   for x in xs
     touch(x)
   end
 end
-function unavailable_iterable(xs: VectorFloat64)
+function unavailable_iterable(VectorFloat64 xs) -> Unit
   for x in xs
     touch(x)
   end
 end
-function condition_transfer()
+function condition_transfer() -> Unit
   v = make_vector()
-  while consume_condition(v)
+  while consume_condition(consuming v)
     v = make_vector()
   end
 end
-function iterable_transfer()
+function iterable_transfer() -> Unit
   v = make_vector()
-  for x in consume_iterable(v)
+  for x in consume_iterable(consuming v)
     touch(x)
   end
 end
@@ -857,8 +1007,8 @@ end
   constexpr std::string_view names[] = {"x", R"(\\psi)", R"(\\Sigma)",
                                         R"(\\pi)", R"(\\hbar)"};
   for (const auto name : names) {
-    const auto source = std::string{"function q(flag: Bool)\n  "} +
-                        std::string{name} + ": Int64\n  if flag\n    " +
+    const auto source = std::string{"function q(Bool flag) -> Int64\n  Int64 "} +
+                        std::string{name} + "\n  if flag\n    " +
                         std::string{name} + " = 1\n  else\n    " +
                         std::string{name} + " = 2\n  end\n  touch(" +
                         std::string{name} + ")\nend\n";
@@ -878,8 +1028,8 @@ end
     const bool elseAssign = (mask & 2) != 0;
     const bool missingElse = (mask & 4) != 0;
     const bool vector = (mask & 8) != 0;
-    std::string source = "function generated(flag: Bool)\n  x: ";
-    source += vector ? "VectorFloat64\n" : "Int64\n";
+    std::string source = "function generated(Bool flag) -> Unit\n  ";
+    source += vector ? "VectorFloat64 x\n" : "Int64 x\n";
     source += "  if flag\n";
     if (thenAssign)
       source += vector ? "    x = make_vector()\n" : "    x = 1\n";
@@ -905,7 +1055,7 @@ end
     const bool useContinue = (mask & 2) != 0;
     const bool useBreak = (mask & 4) != 0;
     std::string source =
-        "function generated_loop(cond: Bool)\n  x: Int64\n  while cond\n";
+        "function generated_loop(Bool cond) -> Unit\n  Int64 x\n  while cond\n";
     if (initialize)
       source += "    x = 1\n";
     if (useContinue)
@@ -928,7 +1078,7 @@ end
 
 [[nodiscard]] bool largeStressHolds(double &elapsedMs, std::size_t &sourceBytes,
                                     std::size_t &maximumLoopIterations) {
-  std::string source = "function stress(flag: Bool, cond: Bool)\n  x = 0\n";
+  std::string source = "function stress(Bool flag, Bool cond) -> Int64\n  x = 0\n";
   constexpr std::size_t constructs = 400;
   for (std::size_t index = 0; index < constructs; ++index) {
     source += "  if flag\n    x = 1\n  else\n    x = 2\n  end\n";
@@ -964,6 +1114,8 @@ int main() {
   if (!sourceEnvironmentLawsHold() || !cleanupGuardLawsHold() ||
       !fixtureCasesHold() || !branchCasesHold() ||
       !postJoinAndCleanupCasesHold() || !loopCasesHold() ||
+      !nominalLoopContextCasesHold() ||
+      !cleanupBearingNominalLoopCasesHold() ||
       !conditionAndIterableCasesHold() || !quantityCasesHold() ||
       !generatedCasesHold() ||
       !largeStressHolds(largeMs, largeSourceBytes, largeMaximumLoopIterations))

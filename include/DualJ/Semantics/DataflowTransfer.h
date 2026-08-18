@@ -7,11 +7,21 @@
 
 namespace dualj::semantics {
 
+// The ONE canonical abstract Copy/Move assignment transition. The
+// caller supplies ALREADY-AUTHORITATIVE TypeSemantics (intrinsically
+// derived for builtins by the legacy convenience overload below, or
+// resolved through the authoritative program type context / TypeUniverse
+// for nominal types). This kernel owns the whole assignment state
+// machine (source/destination InitState and IdentityState transitions,
+// self-assignment law, Move identity preservation, Copy freshness
+// abstraction); callers route evidence, they never re-implement the
+// transition.
 [[nodiscard]] constexpr std::optional<DataflowEnvironment>
 transferDataflowAssignment(
     const DataflowEnvironment& before,
     BindingId sourceBinding,
-    BindingId destinationBinding) {
+    BindingId destinationBinding,
+    TypeSemantics sourceSemantics) {
   if (!isDataflowEnvironmentWellFormed(before))
     return std::nullopt;
 
@@ -37,17 +47,8 @@ transferDataflowAssignment(
   if (source->init != InitState::Initialized)
     return std::nullopt;
 
-  // Nominal types carry no intrinsic semantics; without a TypeUniverse
-  // their assignment mode is unavailable and the transfer cannot be
-  // decided. Unavailable is never guessed as Copy or Move.
-  const auto sourceSemantics =
-      intrinsicTypeSemantics(source->type);
-
-  if (!sourceSemantics.has_value())
-    return std::nullopt;
-
   const AssignmentMode mode =
-      sourceSemantics->assignmentMode;
+      sourceSemantics.assignmentMode;
 
   DataflowEnvironment after = before;
 
@@ -115,6 +116,28 @@ transferDataflowAssignment(
     return std::nullopt;
 
   return after;
+}
+
+// Legacy convenience overload (builtin-only): derives intrinsic
+// TypeSemantics and delegates to the SAME canonical core above. Nominal
+// types carry no intrinsic semantics, so this overload fails closed for
+// them exactly as before; nominal callers must supply authoritative
+// semantics through the parameterized core.
+[[nodiscard]] constexpr std::optional<DataflowEnvironment>
+transferDataflowAssignment(
+    const DataflowEnvironment& before,
+    BindingId sourceBinding,
+    BindingId destinationBinding) {
+  const DataflowBindingFact* source =
+      findDataflowBindingFact(before, sourceBinding);
+  if (source == nullptr)
+    return std::nullopt;
+  const auto sourceSemantics =
+      intrinsicTypeSemantics(source->type);
+  if (!sourceSemantics.has_value())
+    return std::nullopt;
+  return transferDataflowAssignment(before, sourceBinding,
+                                    destinationBinding, *sourceSemantics);
 }
 
 } // namespace dualj::semantics

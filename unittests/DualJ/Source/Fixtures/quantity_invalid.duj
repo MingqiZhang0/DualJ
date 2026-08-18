@@ -1,4 +1,4 @@
-function quantity_invalid()
+function quantity_invalid() -> Int64
   x = 1
   \\sum
   \\sqrt_[0]

@@ -111,6 +111,18 @@ SourceProgramTypeContext::findNominalType(std::string_view name) const {
   return &descriptors_[it->second];
 }
 
+std::optional<semantics::SemanticType>
+SourceProgramTypeContext::resolveTypeSpelling(std::string_view name) const {
+  if (const auto builtin = resolveBuiltinTypeSpelling(name);
+      builtin.has_value())
+    return semantics::SemanticType::builtin(*builtin);
+  const auto* descriptor = findNominalType(name);
+  if (descriptor == nullptr ||
+      descriptor->state != SourceNominalFormationState::Finalized)
+    return std::nullopt;
+  return semantics::SemanticType::nominal(descriptor->instance);
+}
+
 void SourceProgramTypeContext::formNominalTypes(
     const SourceParseResult& parsed) {
   // One-shot: a context forms the nominal types of exactly one program.

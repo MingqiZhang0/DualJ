@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "DualJ/Semantics/AggregateValueSemantics.h"
 #include "DualJ/Semantics/FunctionResultEvidence.h"
 #include "DualJ/Semantics/FunctionResultLifetimeProvenance.h"
 #include "DualJ/Semantics/FunctionResultTypeChecking.h"
@@ -16,6 +17,7 @@
 #include "DualJ/Semantics/SemanticState.h"
 #include "DualJ/Source/SourceControlFlowAnalysis.h"
 #include "DualJ/Source/SourceLexicalResolution.h"
+#include "DualJ/Source/SourceNominalConstruction.h"
 #include "DualJ/Source/SourceSyntax.h"
 
 namespace dualj::source {
@@ -74,8 +76,45 @@ enum class SourceDiagnosticKind : std::uint8_t {
   LifetimeViolation,
   AliasConsumeConflict,
   UseAfterConsume,
+  // DualJ STEP236-AFRESH: the evaluated argument's semantic authority
+  // expired before the outer boundary (consumed/retired/replaced by a
+  // later argument expression).
+  ArgumentAuthorityExpired,
   ResultRelationUnavailable,
+  // Phase 5B.1-A: a Call-shaped S() classified as zero-field nominal
+  // construction (or ambiguous) must NOT run ordinary call result
+  // semantics — fail closed with these kinds instead.
+  ConstructionEvaluationUnavailable,
+  AmbiguousCallConstructionHead,
+  // Phase 5B.2: the front-end construction resolution rejected the
+  // source (unknown/duplicate/missing/out-of-order field, unknown
+  // nominal head). The resolution layer owns this diagnostic; the
+  // evaluator never duplicates it.
+  InvalidConstruction,
+  // Struct v0 Closure S2: field projection failures (non-Binding root,
+  // non-nominal root, unknown field, invalid nested projection). The
+  // flow owns this diagnostic; the evaluator never duplicates it.
+  FieldProjectionUnavailable,
   AnalysisIncomplete,
+  // DualJ PARAM-BOUNDARY-SURFACE: the call site consumes a caller-
+  // visible named source without the required `consuming`
+  // acknowledgement (emitted only after every independent blocker was
+  // cleared by the kernel) / the call site acknowledges a transfer for
+  // a slot whose canonical contract does not transfer ownership.
+  MissingOwnershipTransferAcknowledgement,
+  UnexpectedOwnershipTransferAcknowledgement,
+  DuplicateResultAlternative,
+  ResultAlternativeTypeMismatch,
+  UnresolvedResultAlternatives,
+  TryRequiresOneNormalAlternative,
+  MissingErrorPropagationTarget,
+  ResultHandlerMissingCase,
+  ResultHandlerExtraCase,
+  ResultHandlerDuplicateCase,
+  ResultHandlerRoleMismatch,
+  ResultHandlerTrivialOrdinaryCall,
+  UnitResultBinder,
+  DirectResultForwardingMismatch,
 };
 
 struct SourceDiagnostic {
@@ -283,7 +322,7 @@ struct SourceAppliedCallEffect {
 struct SourceResultObservation {
   SourceResultOrigin origin;
   SourceSpan span;
-  semantics::FunctionResultExitObservation step230;
+  semantics::FunctionResultExitObservation exitObservation;
   // Concrete on straight-line paths; CurrentBinding after an abstract join.
   // The latter is a lowering carrier fact, never a ValueInstanceId alias.
   enum class CarrierKind : std::uint8_t { None, ConcreteValue, CurrentBinding };
@@ -292,6 +331,8 @@ struct SourceResultObservation {
   CarrierTransfer carrierTransfer = CarrierTransfer::None;
   std::optional<semantics::ValueInstanceId> concreteValue;
   std::optional<semantics::BindingId> currentBinding;
+  semantics::FunctionResultAlternativeRole role =
+      semantics::FunctionResultAlternativeRole::Normal;
 };
 
 struct SourceCallableDiscipline {
@@ -321,6 +362,18 @@ struct SourceFunctionResultAnalysis {
   std::optional<semantics::FunctionResultExpectationCheck> expectationCheck;
   std::vector<SourceDiagnostic> diagnostics;
   std::vector<SourceBindingStateSnapshot> finalBindings;
+  // Phase 5B.2: the staged executions of every real source
+  // construction expression evaluated in this function (source order).
+  std::vector<SourceNominalConstructionExecution> constructions;
+  // Phase 5B.2-R: the Frame-owned aggregate graph state of the
+  // concrete evaluator world (ValueInstanceId-based, authoritative for
+  // this function's evaluation, separate from lexical/source
+  // identity), plus the final external cleanup registry — audit
+  // evidence of the published world, never a second authority.
+  std::vector<semantics::AggregateValueRecord> finalAggregateGraph;
+  std::vector<semantics::AggregateChildCleanupObligation>
+      finalAggregateChildCleanup;
+  std::vector<semantics::CleanupObligation> finalCleanupObligations;
   std::size_t activeCleanupCount = 0;
   std::size_t retiredCleanupCount = 0;
   std::size_t semanticValueCount = 0;
@@ -329,6 +382,8 @@ struct SourceFunctionResultAnalysis {
   std::vector<semantics::ValueLifetimeProvenance> provenance;
   std::vector<SourceAppliedCallEffect> callEffects;
 };
+
+struct SourceNominalConstructionResolution;
 
 struct SourceProgramResultAnalysis {
   std::vector<SourceSyntaxDiagnostic> syntaxDiagnostics;
@@ -341,22 +396,54 @@ struct SourceProgramResultAnalysis {
   [[nodiscard]] bool successful() const;
 };
 
+// The optional construction resolution (Phase 5B.1-A) is the ONE shared
+// zero-clause classification consumed by call RESULT semantics: a
+// Call-shaped S() classified ZeroFieldConstruction or Ambiguous fails
+// closed here and never enters ordinary call resolution/effects.
+// Phase 5B.2: construction-aware production paths pass the SAME
+// lineage's construction resolution AND the program type context; the
+// evaluator's real construction path fails closed without them.
+// TD-01 closure: the type context is a required reference on the
+// production forms; builtin-only tests use the explicitly named
+// ...IntrinsicOnly forms (nominal facts stay fail-closed there).
 [[nodiscard]] SourceProgramResultAnalysis
-analyzeDualJSourceResults(std::string_view source,
-                          const SourceSemanticAuthorities &authorities);
+analyzeDualJSourceResults(
+    std::string_view source, const SourceSemanticAuthorities &authorities,
+    const SourceNominalConstructionResolution *constructions,
+    const SourceProgramTypeContext &typeContext);
+
+[[nodiscard]] SourceProgramResultAnalysis
+analyzeDualJSourceResultsIntrinsicOnly(
+    std::string_view source, const SourceSemanticAuthorities &authorities,
+    const SourceNominalConstructionResolution *constructions = nullptr);
 
 // Whole-program result analysis over an already-parsed/resolved program.
 // Contract formation uses this to avoid re-parsing shared input.
 [[nodiscard]] SourceProgramResultAnalysis
-analyzeDualJSourceResults(const SourceParseResult &parsed,
-                          SourceLexicalResolutionResult lexical,
-                          const SourceSemanticAuthorities &authorities);
+analyzeDualJSourceResults(
+    const SourceParseResult &parsed,
+    SourceLexicalResolutionResult lexical,
+    const SourceSemanticAuthorities &authorities,
+    const SourceNominalConstructionResolution *constructions,
+    const SourceProgramTypeContext &typeContext);
 
-// Resolves a source type reference against the closed v0 semantic type set.
-// This is the only parameter/result type evidence authority; there is no
-// inference and no fallback for unknown spellings.
+[[nodiscard]] SourceProgramResultAnalysis
+analyzeDualJSourceResultsIntrinsicOnly(
+    const SourceParseResult &parsed,
+    SourceLexicalResolutionResult lexical,
+    const SourceSemanticAuthorities &authorities,
+    const SourceNominalConstructionResolution *constructions = nullptr);
+
+// Struct v0 Closure S4: resolves a source type reference through the ONE
+// authoritative shared type-spelling route (builtin table OR finalized
+// nominal namespace of the supplied program type context). This is the
+// only parameter/result/variable type evidence authority; there is no
+// inference and no fallback for unknown spellings. A null context keeps
+// the legacy builtin-only evidence path (nominal spellings then resolve
+// to nothing and the signature fails closed).
 [[nodiscard]] std::optional<semantics::FunctionResultValueType>
-resolveSourceSemanticType(const SourceTypeReferenceSyntax &type);
+resolveSourceSemanticType(const SourceTypeReferenceSyntax &type,
+                          const SourceProgramTypeContext *typeContext);
 
 // The production flow authority used by result analysis: internal contracts
 // come from the internal span, externals from canonical declarations with
@@ -395,7 +482,47 @@ private:
     const SourceLexicalResolutionResult &lexical,
     const SourceControlFlowAnalysisResult &controlFlow,
     const SourceSyntaxNode &function, bool syntaxComplete,
-    const semantics::CanonicalCallableContract *declared = nullptr);
+    const semantics::CanonicalCallableContract *declared,
+    const SourceNominalConstructionResolution *constructions,
+    const SourceProgramTypeContext &typeContext);
+
+[[nodiscard]] SourceFunctionResultAnalysis
+analyzeDualJSourceFunctionResultIntrinsicOnly(
+    const SourceSemanticAuthorities &authorities,
+    const SourceControlFlowAuthority &callAuthority,
+    const SourceLexicalResolutionResult &lexical,
+    const SourceControlFlowAnalysisResult &controlFlow,
+    const SourceSyntaxNode &function, bool syntaxComplete,
+    const semantics::CanonicalCallableContract *declared = nullptr,
+    const SourceNominalConstructionResolution *constructions = nullptr);
+
+namespace detail {
+
+// Cross-translation-unit implementation entries used by the analysis
+// machinery itself (callable-contract formation drives per-function result
+// analysis with the mode it already validated at the public boundary).
+// A null typeContext selects intrinsic-only mode. New public callers must
+// use the reference-taking or ...IntrinsicOnly forms above, never these.
+[[nodiscard]] SourceProgramResultAnalysis
+analyzeDualJSourceResultsImpl(
+    const SourceParseResult &parsed,
+    SourceLexicalResolutionResult lexical,
+    const SourceSemanticAuthorities &authorities,
+    const SourceNominalConstructionResolution *constructions,
+    const SourceProgramTypeContext *typeContext);
+
+[[nodiscard]] SourceFunctionResultAnalysis
+analyzeDualJSourceFunctionResultImpl(
+    const SourceSemanticAuthorities &authorities,
+    const SourceControlFlowAuthority &callAuthority,
+    const SourceLexicalResolutionResult &lexical,
+    const SourceControlFlowAnalysisResult &controlFlow,
+    const SourceSyntaxNode &function, bool syntaxComplete,
+    const semantics::CanonicalCallableContract *declared,
+    const SourceNominalConstructionResolution *constructions,
+    const SourceProgramTypeContext *typeContext);
+
+} // namespace detail
 
 } // namespace dualj::source
 

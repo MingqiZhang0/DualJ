@@ -1,0 +1,21 @@
+{
+  "reader_version": "v0.2",
+  "dualj_version": "0.0.1",
+  "source_root": "source/docs",
+  "pages": 36,
+  "navigation_entries": 36,
+  "default_doc": "language-reference/README.md",
+  "offline": true,
+  "network_dependencies": 0,
+  "tool_reference_update": [
+    "strict top-level informational arguments",
+    "--where",
+    "bare-invocation welcome",
+    "terse unknown-command diagnostics",
+    "etu=<unit>",
+    "-log",
+    "exit code 10",
+    "public diagnostic hygiene",
+    "handle keyword and ordinary result identifier"
+  ]
+}

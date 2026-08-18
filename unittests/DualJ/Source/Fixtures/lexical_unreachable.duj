@@ -1,22 +1,22 @@
-function unreachable_duplicate()
+function unreachable_duplicate() -> Int64
   return 1
-  x: Int64 = 2
-  x: Int64 = 3
+  Int64 x = 2
+  Int64 x = 3
 end
 
-function parameter_rules(x: Int64)
+function parameter_rules(Int64 x) -> Int64
   x = 2
   x
 end
 
-function parameter_duplicate(x: Int64)
-  x: Int64 = 2
+function parameter_duplicate(Int64 x) -> Unit
+  Int64 x = 2
 end
 
-function initializer_before_declaration(flag: Bool)
+function initializer_before_declaration(Bool flag) -> Int64
   x = 1
   if flag
-    x: Int64 = x
+    Int64 x = x
     x
   end
   x

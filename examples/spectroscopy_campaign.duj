@@ -1,0 +1,605 @@
+# DualJ 0.0.1 integration example:
+# deterministic spectroscopy-campaign controller.
+#
+# The numerical model is intentionally simple. The purpose of this file is to
+# exercise a realistic combination of current DualJ language features without
+# depending on arrays, modules, file I/O, string formatting, or future syntax.
+
+struct ExperimentConfig
+    Int64 requestedShots
+    Float64 targetTemperature
+    Float64 maximumDetuning
+    Float64 basePulseDuration
+    Float64 basePulseAmplitude
+    Bool compensationEnabled
+end
+
+struct PulsePlan
+    Float64 duration
+    Float64 amplitude
+    Float64 detuning
+    Int64 stages
+end
+
+struct AtomSample
+    Int64 atomCount
+    Float64 temperature
+    Float64 coherence
+    Float64 population
+    Bool prepared
+end
+
+struct Measurement
+    Int64 detectedAtoms
+    Float64 fluorescence
+    Float64 temperatureEstimate
+    Float64 coherenceEstimate
+    Bool accepted
+end
+
+struct Calibration
+    Float64 offset
+    Float64 gain
+    Float64 confidence
+    Bool usable
+end
+
+function absFloat(Float64 value) -> Float64
+    if value < 0.0
+        0.0 - value
+    else
+        value
+    end
+end
+
+function clampZero(Float64 value) -> Float64
+    if value < 0.0
+        0.0
+    else
+        value
+    end
+end
+
+function clampUnit(Float64 value) -> Float64
+    if value < 0.0
+        0.0
+    else
+        if 1.0 < value
+            1.0
+        else
+            value
+        end
+    end
+end
+
+function average(Float64 a, Float64 b) -> Float64
+    (a + b) / 2.0
+end
+
+function withinLimit(Float64 value, Float64 limit) -> Bool
+    Float64 magnitude = absFloat(value)
+    magnitude <= limit
+end
+
+function temperatureAcceptable(Float64 value, Float64 target) -> Bool
+    value <= target
+end
+
+function coherenceAcceptable(Float64 value) -> Bool
+    0.35 <= value
+end
+
+function enoughAtoms(Int64 atoms) -> Bool
+    120 <= atoms
+end
+
+function buildConfig() -> ExperimentConfig
+    ExperimentConfig(requestedShots=12,targetTemperature=2.5,maximumDetuning=1.0,basePulseDuration=1.5,basePulseAmplitude=2.0,compensationEnabled=true)
+end
+
+function calibrationFromReference(Float64 reference, Float64 \\omega) -> Calibration ? String! ? Bool!
+    if reference < 0.0
+        "negative calibration reference"
+    else
+        if \\omega < 0.0
+            true
+        else
+            Float64 offset = reference * 0.05
+            Float64 gain = 1.0 + \\omega * 0.02
+            Float64 confidence = 0.90
+            Calibration(offset=offset,gain=gain,confidence=confidence,usable=true)
+        end
+    end
+end
+
+function verifyCalibration(Calibration calibration) -> Calibration ? String! ? Bool!
+    if calibration.usable
+        if calibration.confidence < 0.50
+            true
+        else
+            calibration
+        end
+    else
+        "calibration marked unusable"
+    end
+end
+
+function obtainCalibration(Float64 reference, Float64 \\omega) -> Calibration ? String! ? Bool!
+    Calibration raw = try calibrationFromReference(reference, \\omega)
+    verifyCalibration(raw)
+end
+
+function buildPulsePlan(ExperimentConfig config, Calibration calibration, Int64 shot, Float64 \\Delta) -> PulsePlan
+    Float64 duration = config.basePulseDuration
+    Float64 amplitude = config.basePulseAmplitude
+    Float64 detuning = \\Delta + calibration.offset
+    Int64 stages = 2
+
+    if shot == 3
+        amplitude += 0.25
+    end
+
+    if shot == 5
+        duration += 0.50
+    end
+
+    if shot == 7
+        detuning += 0.20
+    end
+
+    if shot == 10
+        amplitude -= 0.15
+    end
+
+    if config.compensationEnabled
+        detuning -= calibration.offset * 0.50
+    end
+
+    PulsePlan(duration=duration,amplitude=amplitude,detuning=detuning,stages=stages)
+end
+
+function validatePulse(PulsePlan pulse, ExperimentConfig config) -> PulsePlan ? String! ? Bool!
+    if pulse.duration < 0.0
+        "pulse duration is negative"
+    else
+        if pulse.amplitude < 0.0
+            "pulse amplitude is negative"
+        else
+            if withinLimit(pulse.detuning, config.maximumDetuning)
+                pulse
+            else
+                true
+            end
+        end
+    end
+end
+
+function atomCountForShot(Int64 shot) -> Int64
+    Int64 atoms = 220
+
+    if shot == 2
+        atoms = 205
+    end
+
+    if shot == 3
+        atoms = 190
+    end
+
+    if shot == 6
+        atoms = 175
+    end
+
+    if shot == 8
+        atoms = 150
+    end
+
+    if shot == 11
+        atoms = 135
+    end
+
+    atoms
+end
+
+function initialTemperatureForShot(Int64 shot) -> Float64
+    Float64 temperature = 5.0
+
+    if shot == 2
+        temperature = 4.8
+    end
+
+    if shot == 3
+        temperature = 5.4
+    end
+
+    if shot == 6
+        temperature = 5.8
+    end
+
+    if shot == 8
+        temperature = 6.2
+    end
+
+    if shot == 11
+        temperature = 6.8
+    end
+
+    temperature
+end
+
+function initialCoherenceForShot(Int64 shot) -> Float64
+    Float64 coherence = 0.72
+
+    if shot == 3
+        coherence = 0.66
+    end
+
+    if shot == 6
+        coherence = 0.58
+    end
+
+    if shot == 8
+        coherence = 0.48
+    end
+
+    if shot == 11
+        coherence = 0.38
+    end
+
+    coherence
+end
+
+function loadSample(Int64 shot, Float64 \\psi) -> AtomSample ? String! ? Bool!
+    if shot == 4
+        "vacuum interlock interrupted loading"
+    else
+        if shot == 9
+            true
+        else
+            Int64 atoms = atomCountForShot(shot)
+            Float64 temperature = initialTemperatureForShot(shot) + \\psi * 0.10
+            Float64 coherence = initialCoherenceForShot(shot)
+            Float64 population = 0.82
+            AtomSample(atomCount=atoms,temperature=temperature,coherence=coherence,population=population,prepared=false)
+        end
+    end
+end
+
+function prepareSample(consuming AtomSample sample, ExperimentConfig config) -> AtomSample ? String! ? Bool!
+    if enoughAtoms(sample.atomCount)
+        Float64 correctedTemperature = sample.temperature
+
+        if config.compensationEnabled
+            correctedTemperature -= 0.20
+        end
+
+        Float64 correctedCoherence = clampUnit(sample.coherence + 0.03)
+        AtomSample(atomCount=sample.atomCount,temperature=correctedTemperature,coherence=correctedCoherence,population=sample.population,prepared=true)
+    else
+        "insufficient atom count"
+    end
+end
+
+function pulseCoolingAmount(PulsePlan pulse) -> Float64
+    Float64 durationContribution = pulse.duration * 0.18
+    Float64 amplitudeContribution = pulse.amplitude * 0.22
+    durationContribution + amplitudeContribution
+end
+
+function pulseCoherencePenalty(PulsePlan pulse) -> Float64
+    Float64 detuningMagnitude = absFloat(pulse.detuning)
+    detuningMagnitude * 0.08
+end
+
+function applyPulse(consuming AtomSample sample, PulsePlan pulse) -> AtomSample ? String! ? Bool!
+    if sample.prepared
+        Float64 cooling = pulseCoolingAmount(pulse)
+        Float64 penalty = pulseCoherencePenalty(pulse)
+        Float64 newTemperature = clampZero(sample.temperature - cooling)
+        Float64 newCoherence = clampUnit(sample.coherence - penalty + 0.02)
+        Float64 newPopulation = clampUnit(sample.population - 0.01)
+        AtomSample(atomCount=sample.atomCount,temperature=newTemperature,coherence=newCoherence,population=newPopulation,prepared=true)
+    else
+        true
+    end
+end
+
+function applySecondStage(consuming AtomSample sample, PulsePlan pulse) -> AtomSample ? String! ? Bool!
+    if pulse.stages == 2
+        Float64 extraCooling = pulse.amplitude * 0.12
+        Float64 newTemperature = clampZero(sample.temperature - extraCooling)
+        Float64 newCoherence = clampUnit(sample.coherence + 0.01)
+        AtomSample(atomCount=sample.atomCount,temperature=newTemperature,coherence=newCoherence,population=sample.population,prepared=true)
+    else
+        sample
+    end
+end
+
+function detectionLoss(Int64 atoms, Int64 shot) -> Int64
+    Int64 loss = 8
+
+    if shot == 3
+        loss = 12
+    end
+
+    if shot == 6
+        loss = 16
+    end
+
+    if shot == 8
+        loss = 20
+    end
+
+    if shot == 11
+        loss = 24
+    end
+
+    if atoms < loss
+        atoms
+    else
+        loss
+    end
+end
+
+function measureSample(consuming AtomSample sample, ExperimentConfig config, Int64 shot) -> Measurement ? String! ? Bool!
+    if sample.prepared
+        Int64 loss = detectionLoss(sample.atomCount, shot)
+        Int64 detected = sample.atomCount - loss
+        Float64 fluorescence = sample.population * 100.0
+        Float64 estimate = average(sample.temperature, config.targetTemperature)
+        Float64 coherenceEstimate = clampUnit(sample.coherence * 0.98)
+
+        Bool accepted = false
+
+        if enoughAtoms(detected)
+            if temperatureAcceptable(estimate, 4.0)
+                if coherenceAcceptable(coherenceEstimate)
+                    accepted = true
+                end
+            end
+        end
+
+        Measurement(detectedAtoms=detected,fluorescence=fluorescence,temperatureEstimate=estimate,coherenceEstimate=coherenceEstimate,accepted=accepted)
+    else
+        "measurement received an unprepared sample"
+    end
+end
+
+function runShot(ExperimentConfig config, Calibration calibration, Int64 shot, Float64 \\psi, Float64 \\Delta) -> Measurement ? String! ? Bool!
+    AtomSample loaded = try loadSample(shot, \\psi)
+    AtomSample prepared = try prepareSample(consuming loaded, config)
+    PulsePlan proposed = buildPulsePlan(config, calibration, shot, \\Delta)
+    PulsePlan pulse = try validatePulse(proposed, config)
+    AtomSample firstStage = try applyPulse(consuming prepared, pulse)
+    AtomSample secondStage = try applySecondStage(consuming firstStage, pulse)
+    return measureSample(consuming secondStage, config, shot)
+end
+
+function integerQualityScore(Measurement measurement) -> Int64
+    Int64 score = 50
+
+    if 0.60 <= measurement.coherenceEstimate
+        score += 20
+    end
+
+    if measurement.temperatureEstimate <= 3.0
+        score += 20
+    end
+
+    if 180 <= measurement.detectedAtoms
+        score += 10
+    end
+
+    score
+end
+
+function floatingDiagnosticScore(Measurement measurement, Float64 \\Delta) -> Float64
+    Float64 atomTerm = 0.50
+    Float64 coherenceTerm = measurement.coherenceEstimate * 0.30
+    Float64 detuningTerm = absFloat(\\Delta) * 0.20
+    atomTerm + coherenceTerm - detuningTerm
+end
+
+function classifyMeasurement(consuming Measurement measurement, Float64 \\Delta) -> Int64 ? String! ? Bool! ? Float64
+    if measurement.accepted
+        if measurement.temperatureEstimate <= 3.0
+            integerQualityScore(measurement)
+        else
+            floatingDiagnosticScore(measurement, \\Delta)
+        end
+    else
+        if measurement.coherenceEstimate < 0.30
+            true
+        else
+            "measurement rejected by quality gate"
+        end
+    end
+end
+
+function printMeasurementSummary(Measurement measurement) -> Unit
+    println("measurement")
+    println_int(measurement.detectedAtoms)
+
+    if measurement.accepted
+        println("accepted")
+    else
+        println("rejected")
+    end
+end
+
+function printClassification(consuming Measurement measurement, Float64 \\Delta) -> Unit
+    handle classifyMeasurement(consuming measurement, \\Delta)
+    case Int64 score
+        println("integer quality score")
+        println_int(score)
+    case String! error
+        println(error)
+    case Bool!
+        println("classification warning")
+    case Float64
+        println("floating diagnostic score")
+    end
+end
+
+function discardClassification(consuming Measurement measurement, Float64 \\Delta) -> Unit
+    discard classifyMeasurement(consuming measurement, \\Delta)
+    ()
+end
+
+function calibrationProbe(Float64 reference, Float64 \\omega) -> Unit
+    handle obtainCalibration(reference, \\omega)
+    case Calibration calibration
+        println("calibration ready")
+    case String! error
+        println(error)
+    case Bool!
+        println("calibration warning")
+    end
+end
+
+function deterministicSelfCheck() -> Unit
+    println("self check")
+
+    if absFloat(0.0 - 3.5) == 3.5
+        println("abs OK")
+    else
+        println("abs failed")
+    end
+
+    if clampUnit(1.5) == 1.0
+        println("clamp OK")
+    else
+        println("clamp failed")
+    end
+
+    if withinLimit(0.25, 0.50)
+        println("limit OK")
+    else
+        println("limit failed")
+    end
+
+    ()
+end
+
+function campaignBanner(ExperimentConfig config) -> Unit
+    println("DualJ spectroscopy campaign")
+    println("requested shots")
+    println_int(config.requestedShots)
+
+    if config.compensationEnabled
+        println("compensation enabled")
+    else
+        println("compensation disabled")
+    end
+end
+
+function runCampaign(ExperimentConfig config, Calibration calibration, Float64 \\psi, Float64 \\Delta) -> Unit
+    Int64 completed = 0
+    Int64 accepted = 0
+    Int64 rejected = 0
+    Int64 errors = 0
+
+    while Int64 shot = 1; shot <= config.requestedShots
+        println("shot")
+        println_int(shot)
+
+        handle runShot(config, calibration, shot, \\psi, \\Delta)
+        case Measurement measurement
+            completed += 1
+            printMeasurementSummary(measurement)
+
+            if measurement.accepted
+                accepted += 1
+
+                handle classifyMeasurement(consuming measurement, \\Delta)
+                case Int64 score
+                    println("quality")
+                    println_int(score)
+                case String! error
+                    rejected += 1
+                    println(error)
+                case Bool!
+                    rejected += 1
+                    println("classification warning")
+                case Float64
+                    println("quality represented as Float64")
+                end
+            else
+                rejected += 1
+                printClassification(consuming measurement, \\Delta)
+            end
+        case String! error
+            errors += 1
+            println(error)
+        case Bool!
+            errors += 1
+            println("shot produced Bool error")
+        end
+
+        shot++
+    end
+
+    println("campaign complete")
+    println("completed")
+    println_int(completed)
+    println("accepted")
+    println_int(accepted)
+    println("rejected")
+    println_int(rejected)
+    println("errors")
+    println_int(errors)
+
+    ()
+end
+
+function runDiscardProbe(ExperimentConfig config, Calibration calibration, Float64 \\psi, Float64 \\Delta) -> Unit
+    handle runShot(config, calibration, 1, \\psi, \\Delta)
+    case Measurement measurement
+        discardClassification(consuming measurement, \\Delta)
+        println("discard probe complete")
+    case String! error
+        println(error)
+    case Bool!
+        println("discard probe warning")
+    end
+end
+
+function runDirectForwardingProbe(ExperimentConfig config, Calibration calibration, Float64 \\psi, Float64 \\Delta) -> Measurement ? String! ? Bool!
+    return runShot(config, calibration, 2, \\psi, \\Delta)
+end
+
+function inspectDirectForwardingProbe(ExperimentConfig config, Calibration calibration, Float64 \\psi, Float64 \\Delta) -> Unit
+    handle runDirectForwardingProbe(config, calibration, \\psi, \\Delta)
+    case Measurement measurement
+        println("forwarding probe")
+        println_int(measurement.detectedAtoms)
+    case String! error
+        println(error)
+    case Bool!
+        println("forwarding probe warning")
+    end
+end
+
+function main() -> Unit
+    ExperimentConfig config = buildConfig()
+
+    Float64 \\psi = 0.25
+    Float64 \\Delta = 0.15
+    Float64 \\omega = 2.0
+
+    deterministicSelfCheck()
+    campaignBanner(config)
+    calibrationProbe(1.0, \\omega)
+
+    handle obtainCalibration(1.0, \\omega)
+    case Calibration calibration
+        inspectDirectForwardingProbe(config, calibration, \\psi, \\Delta)
+        runDiscardProbe(config, calibration, \\psi, \\Delta)
+        runCampaign(config, calibration, \\psi, \\Delta)
+    case String! error
+        println(error)
+    case Bool!
+        println("main calibration warning")
+    end
+
+    ()
+end

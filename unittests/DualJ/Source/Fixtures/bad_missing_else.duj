@@ -1,4 +1,4 @@
-function bad_missing_else(flag: Bool)
+function bad_missing_else(Bool flag) -> Int64
     if flag
         1
     end

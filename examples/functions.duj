@@ -1,0 +1,11 @@
+function add(Int64 a, Int64 b) -> Int64
+    a + b
+end
+
+function square(Int64 value) -> Int64
+    value * value
+end
+
+function main() -> Unit
+    println_int(square(add(3, 4)))
+end

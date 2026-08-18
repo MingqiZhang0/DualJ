@@ -472,12 +472,29 @@ copyAggregateValue(std::span<const ValueRecord> valueRegistry,
   // the (already authority-verified) graph carriers. No payload, no
   // storage allocation -- exactly the existing Copy kernel's
   // createdValue convention.
+  //
+  // NESTED-COPY DELTA CORRECTION (Struct v0 Closure S1): for a nested
+  // aggregate a fresh identity appears once as the parent of its own
+  // record AND once as a child of its owner record. The documented law
+  // is ONE ValueRecord delta per fresh identity; emitting both
+  // occurrences would publish a duplicate ValueRecord and violate
+  // isValueRegistryWellFormed. Each identity is therefore emitted
+  // exactly once (first occurrence); flat aggregate outputs are
+  // unchanged.
+  std::vector<ValueInstanceId> emitted;
+  const auto emitValueRecord =
+      [&result, &emitted](ValueInstanceId value, SemanticType type) {
+        for (const auto& existing : emitted)
+          if (existing == value)
+            return;
+        emitted.push_back(value);
+        result.createdValues.push_back(
+            ValueRecord{value, type, std::nullopt});
+      };
   for (const auto& record : result.records) {
-    result.createdValues.push_back(
-        ValueRecord{record.value, record.type, std::nullopt});
+    emitValueRecord(record.value, record.type);
     for (const auto& child : record.children)
-      result.createdValues.push_back(
-          ValueRecord{child.value, child.type, std::nullopt});
+      emitValueRecord(child.value, child.type);
   }
   return result;
 }

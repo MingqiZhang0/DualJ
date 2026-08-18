@@ -1,0 +1,17 @@
+function triangleArea(Float64 x1, Float64 y1, Float64 x2, Float64 y2, Float64 x3, Float64 y3) -> Float64
+    Float64 term1 = x1 * (y2 - y3)
+    Float64 term2 = x2 * (y3 - y1)
+    Float64 term3 = x3 * (y1 - y2)
+    Float64 twiceArea = term1 + term2 + term3
+
+    if twiceArea < 0.0
+        (0.0 - twiceArea) / 2.0
+    else
+        twiceArea / 2.0
+    end
+end
+
+function main() -> Unit
+    triangleArea(0.0, 0.0, 4.0, 0.0, 0.0, 3.0)
+    ()
+end

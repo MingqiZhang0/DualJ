@@ -32,7 +32,13 @@ enum class SourceLexicalScopeKind : std::uint8_t {
   IfElse,
   ForBody,
   WhileBody,
+  // Header scope of the two-clause while (`while i = 0; i < 10`):
+  // holds the initializer's bindings and the condition; the body is a
+  // child scope, so header bindings obey normal loop-scope lifetime and
+  // die at loop exit exactly like body bindings.
+  WhileHeader,
   DiscardBlock,
+  ResultCase,
 };
 
 enum class SourceLexicalDeclarationKind : std::uint8_t {
@@ -40,6 +46,7 @@ enum class SourceLexicalDeclarationKind : std::uint8_t {
   ImplicitVariable,
   ExplicitVariable,
   LoopBinder,
+  ResultCaseBinder,
   FunctionSymbol,
 };
 

@@ -176,7 +176,7 @@ callable(const SourceLexicalResolutionResult &result, std::string_view name) {
 
 [[nodiscard]] bool syntaxBoundaryAndRecoveryHold() {
   constexpr std::string_view operators =
-      R"duj(function operators(A: Int64, b: Int64, \\psi: Int64)
+      R"duj(function operators(Int64 A, Int64 b, Int64 \\psi) -> Int64
   A \ b
   A \ \\psi
 end
@@ -195,7 +195,7 @@ end
               SourceSyntaxKind::MathematicalVariable))
     return false;
 
-  constexpr std::string_view comments = R"duj(function comments()
+  constexpr std::string_view comments = R"duj(function comments() -> Int64
   # \\psi
   x = 1 # \\sum
   x
@@ -206,7 +206,7 @@ end
       !expect(commentAnalysis.lexical.mathematicalOccurrences.empty()))
     return false;
 
-  constexpr std::string_view recovery = R"duj(function recovery()
+  constexpr std::string_view recovery = R"duj(function recovery() -> Int64
   x = 1
   \\sum
   y = 2
@@ -225,7 +225,7 @@ end
     return false;
 
   const auto unsupportedFunction =
-      parseDualJSource("function \\\\psi()\n  1\nend\n");
+      parseDualJSource("function \\\\psi() -> Int64\n  1\nend\n");
   if (!expect(hasSyntaxDiagnostic(
           unsupportedFunction,
           SourceSyntaxDiagnosticKind::QuantityFunctionDeclarationUnsupported)))
@@ -240,13 +240,13 @@ end
   }
 
   const auto crlf = analyzeDualJSourceLexically(
-      "function crlf()\r\n  \\\\psi = 1\r\n  \\\\psi\r\nend\r\n");
+      "function crlf() -> Int64\r\n  \\\\psi = 1\r\n  \\\\psi\r\nend\r\n");
   return expect(crlf.syntaxDiagnostics.empty()) &&
          expect(crlf.lexical.mathematicalOccurrences.size() == 2);
 }
 
 [[nodiscard]] bool catalogWideCorpusHolds() {
-  std::string source = "function catalog_wide()\n";
+  std::string source = "function catalog_wide() -> Int64\n";
   for (const auto &entry : quantitySymbolCatalog()) {
     const std::string base = "\\\\" + std::string{entry.sourceCommand};
     source += "  " + base + " = 1\n";
@@ -288,7 +288,7 @@ end
   constexpr std::string_view suffixes[] = {"", "_{0}", "_[0]", "_(0)"};
   for (const auto name : invalid) {
     for (const auto suffix : suffixes) {
-      const std::string source = "function invalid()\n  \\\\" +
+      const std::string source = "function invalid() -> Int64\n  \\\\" +
                                  std::string{name} + std::string{suffix} +
                                  "\nend\n";
       const auto analysis = analyzeDualJSourceLexically(source);
@@ -311,7 +311,7 @@ end
   };
   for (const auto suffix : malformed) {
     const std::string source =
-        "function malformed()\n  \\\\psi" + std::string{suffix} + "\nend\n";
+        "function malformed() -> Int64\n  \\\\psi" + std::string{suffix} + "\nend\n";
     const auto parsed = parseDualJSource(source);
     ++suffixMalformedCases;
     if (!expect(!parsed.diagnostics.empty()))
@@ -323,13 +323,13 @@ end
 
   const std::string hugeCommand(4096, 'a');
   const auto hugeInvalid = analyzeDualJSourceLexically(
-      "function huge()\n  \\\\" + hugeCommand + "\nend\n");
+      "function huge() -> Int64\n  \\\\" + hugeCommand + "\nend\n");
   if (!expect(hugeInvalid.lexical.mathematicalOccurrences.empty()))
     return false;
   for (const auto suffix : {"_{999999999999999999999999999999}",
                             "_[999999999999999999999999999999]",
                             "_(999999999999999999999999999999)"}) {
-    const auto parsed = parseDualJSource("function huge_label()\n  \\\\psi" +
+    const auto parsed = parseDualJSource("function huge_label() -> Int64\n  \\\\psi" +
                                          std::string{suffix} + "\nend\n");
     if (!expect(parsed.complete()))
       return false;
@@ -358,7 +358,7 @@ end
   };
   for (const auto &test : cases) {
     const std::string source =
-        "function taxonomy()\n  " + std::string{test.occurrence} + "\nend\n";
+        "function taxonomy() -> Int64\n  " + std::string{test.occurrence} + "\nend\n";
     const auto parsed = parseDualJSource(source);
     bool found = false;
     for (const auto &diagnostic : parsed.diagnostics) {
@@ -394,7 +394,7 @@ end
                               {psi, DecimalQuantityLabel{"0"}}))))
     return false;
 
-  const std::string source = R"duj(function laws(psi: Int64, \\psi: Int64)
+  const std::string source = R"duj(function laws(Int64 psi, Int64 \\psi) -> Int64
   \\psi_{0} = 1
   \\psi_{1} = 2
   \\psi_[0]
@@ -430,18 +430,18 @@ end
 }
 
 [[nodiscard]] bool step233QuantityRulesHold() {
-  constexpr std::string_view source = R"duj(function plain_child(flag: Bool)
+  constexpr std::string_view source = R"duj(function plain_child(Bool flag) -> Int64
   \\psi = 1
   if flag
     \\psi = 2
   end
   \\psi
 end
-function duplicate()
+function duplicate() -> Unit
   \\psi = 1
-  \\psi: Int64 = 2
+  Int64 \\psi = 2
 end
-function siblings(flag: Bool)
+function siblings(Bool flag) -> Int64
   if flag
     \\psi = 1
   else
@@ -449,12 +449,12 @@ function siblings(flag: Bool)
   end
   \\psi
 end
-function unreachable()
+function unreachable() -> Int64
   return 1
-  \\psi: Int64 = 2
-  \\psi: Int64 = 3
+  Int64 \\psi = 2
+  Int64 \\psi = 3
 end
-function pi_hbar()
+function pi_hbar() -> Unit
   pi = 1
   \\pi = 2
   hbar = 3
@@ -526,7 +526,7 @@ end
 }
 
 [[nodiscard]] bool triadAndSourceRecoveryHold() {
-  constexpr std::string_view source = R"duj(function triad()
+  constexpr std::string_view source = R"duj(function triad() -> Unit
   \\psi = 1
   \\psi_{0} = 2
   \\psi_[0]
@@ -655,19 +655,19 @@ end
       for (unsigned mask = 0; mask < 16; ++mask) {
         const std::string base = "\\\\" + std::string{command};
         const std::string math = base + "_{" + std::to_string(label) + "}";
-        std::string signature = "flag: Bool";
+        std::string signature = "Bool flag";
         if (mask & 8U)
-          signature += ", " + math + ": Int64";
-        std::string source = "function certificate(" + signature + ")\n";
+          signature += ", Int64 " + math;
+        std::string source = "function certificate(" + signature + ") -> Int64\n";
         if (mask & 4U)
           source += "  " + std::string{command} + " = 0\n";
         source += "  " + math + " = 1\n  " + base + " = 2\n";
         source += "  if flag\n    ";
         source +=
-            (mask & 1U) ? math + ": Int64 = " + math : math + " = " + math;
+            (mask & 1U) ? "Int64 " + math + " = " + math : math + " = " + math;
         source += "\n    while flag\n      ";
         source +=
-            (mask & 2U) ? math + ": Int64 = " + math : math + " = " + math;
+            (mask & 2U) ? "Int64 " + math + " = " + math : math + " = " + math;
         source += "\n      " + math + "\n    end\n  end\n  " + math + "\nend\n";
         const auto first = analyzeDualJSourceLexically(source);
         const auto second = analyzeDualJSourceLexically(source);
@@ -710,36 +710,36 @@ public:
   };
   const SourceSemanticAuthorities authorities{callables, discardability,
                                               iteration};
-  const auto analysis = analyzeDualJSourceResults(R"duj(function variable()
+  const auto analysis = analyzeDualJSourceResultsIntrinsicOnly(R"duj(function variable() -> Int64
   \\psi = 1
   \\psi
 end
-function element_read()
+function element_read() -> Int64
   \\psi = 1
   \\psi_[0]
 end
-function element_write()
+function element_write() -> Unit
   \\psi = 1
   \\psi_[0] = 2
 end
-function iteration_read()
+function iteration_read() -> Int64
   \\psi = 1
   \\psi_(0)
 end
-function iteration_write()
+function iteration_write() -> Unit
   \\psi = 1
   \\psi_(0) = 2
 end
-function missing_base()
+function missing_base() -> Int64
   \\psi_[0]
 end
-function quantity_parameter(psi: Int64, \\psi: Int64)
+function quantity_parameter(Int64 psi, Int64 \\psi) -> Int64
   \\psi
 end
-function quantity_discard(\\psi: Int64)
+function quantity_discard(Int64 \\psi) -> Unit
   discard \\psi
 end
-function move_quantity()
+function move_quantity() -> Unit
   \\psi = make_vector()
   \\phi = \\psi
 end
@@ -813,7 +813,7 @@ end
 }
 
 [[nodiscard]] bool largeSourceSanityHolds(double &elapsedMilliseconds) {
-  std::string source = "function large_quantity_source()\n  \\\\psi = 0\n";
+  std::string source = "function large_quantity_source() -> Int64\n  \\\\psi = 0\n";
   for (std::size_t i = 0; i < largeSourceOccurrences; ++i)
     source += "  \\\\psi_{" + std::to_string(i + 1) + "} = 1\n";
   source += "  \\\\psi\nend\n";

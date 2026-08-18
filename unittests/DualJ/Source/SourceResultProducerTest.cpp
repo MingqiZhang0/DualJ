@@ -218,25 +218,25 @@ hasProgramDiagnostic(const SourceProgramResultAnalysis &program,
 
 [[nodiscard]] bool fixtureTestsHold() {
   const auto tail =
-      analyzeDualJSourceResults(fixture("tail_scalar.duj"), authorities);
+      analyzeDualJSourceResultsIntrinsicOnly(fixture("tail_scalar.duj"), authorities);
   const auto explicitResult =
-      analyzeDualJSourceResults(fixture("explicit_scalar.duj"), authorities);
+      analyzeDualJSourceResultsIntrinsicOnly(fixture("explicit_scalar.duj"), authorities);
   const auto discarded =
-      analyzeDualJSourceResults(fixture("discard_tail.duj"), authorities);
+      analyzeDualJSourceResultsIntrinsicOnly(fixture("discard_tail.duj"), authorities);
   const auto branch =
-      analyzeDualJSourceResults(fixture("branch.duj"), authorities);
+      analyzeDualJSourceResultsIntrinsicOnly(fixture("branch.duj"), authorities);
   const auto missing =
-      analyzeDualJSourceResults(fixture("bad_missing_else.duj"), authorities);
+      analyzeDualJSourceResultsIntrinsicOnly(fixture("bad_missing_else.duj"), authorities);
   const auto mixed =
-      analyzeDualJSourceResults(fixture("bad_mixed.duj"), authorities);
+      analyzeDualJSourceResultsIntrinsicOnly(fixture("bad_mixed.duj"), authorities);
   const auto loop =
-      analyzeDualJSourceResults(fixture("loop_unit.duj"), authorities);
+      analyzeDualJSourceResultsIntrinsicOnly(fixture("loop_unit.duj"), authorities);
   const auto nested =
-      analyzeDualJSourceResults(fixture("nested_frames.duj"), authorities);
+      analyzeDualJSourceResultsIntrinsicOnly(fixture("nested_frames.duj"), authorities);
   const auto ownership =
-      analyzeDualJSourceResults(fixture("ownership.duj"), authorities);
+      analyzeDualJSourceResultsIntrinsicOnly(fixture("ownership.duj"), authorities);
   const auto mismatch =
-      analyzeDualJSourceResults(fixture("exact_mismatch.duj"), authorities);
+      analyzeDualJSourceResultsIntrinsicOnly(fixture("exact_mismatch.duj"), authorities);
 
   const auto *tailFunction = findFunction(tail, "tail_scalar");
   const auto *explicitFunction =
@@ -303,20 +303,20 @@ hasProgramDiagnostic(const SourceProgramResultAnalysis &program,
   constexpr std::string_view source = R"duj(function resolve_unit() -> Unit
   ()
 end
-function resolve_int(x: Int64)
+function resolve_int(Int64 x) -> Int64
   x
 end
-function resolve_float(x: Float64)
+function resolve_float(Float64 x) -> Float64
   x
 end
-function resolve_bool(x: Bool)
+function resolve_bool(Bool x) -> Bool
   x
 end
-function resolve_vector(x: VectorFloat64)
+function resolve_vector(VectorFloat64 x) -> VectorFloat64
   x
 end
 )duj";
-  const auto analysis = analyzeDualJSourceResults(source, authorities);
+  const auto analysis = analyzeDualJSourceResultsIntrinsicOnly(source, authorities);
   const auto *unit = findFunction(analysis, "resolve_unit");
   const auto *integer = findFunction(analysis, "resolve_int");
   const auto *floating = findFunction(analysis, "resolve_float");
@@ -333,41 +333,41 @@ end
 }
 
 [[nodiscard]] bool tailAndReturnTestsHold() {
-  constexpr std::string_view source = R"duj(function tail_float()
+  constexpr std::string_view source = R"duj(function tail_float() -> Float64
   1.5
 end
-function tail_bool()
+function tail_bool() -> Bool
   true
 end
-function tail_unit()
+function tail_unit() -> Unit
 end
-function assignment_unit()
+function assignment_unit() -> Unit
   x = 1
 end
-function mutation_unit()
+function mutation_unit() -> Unit
   x = 1
   x = 2
 end
-function assigned_result()
+function assigned_result() -> Int64
   x = 1
   x
 end
-function bare_return()
+function bare_return() -> Unit
   return
 end
-function return_from_branch(flag: Bool)
+function return_from_branch(Bool flag) -> Int64
   if flag
     return 1
   else
     return 1
   end
 end
-function local_move()
+function local_move() -> VectorFloat64
   A = make_vector()
   A
 end
 )duj";
-  const auto analysis = analyzeDualJSourceResults(source, authorities);
+  const auto analysis = analyzeDualJSourceResultsIntrinsicOnly(source, authorities);
   const auto *tailFloat = findFunction(analysis, "tail_float");
   const auto *tailBool = findFunction(analysis, "tail_bool");
   const auto *tailUnit = findFunction(analysis, "tail_unit");
@@ -392,32 +392,32 @@ end
          expect(uniformType(*localMove, vectorType)) &&
          expect(localMove->evidence->ownership.witness ==
                 FunctionResultOwnership::Owned) &&
-         expect(localMove->observations[0].step230.relation->kind ==
+         expect(localMove->observations[0].exitObservation.relation->kind ==
                 FunctionResultRelationKind::SameValueInstanceAs);
 }
 
 [[nodiscard]] bool discardTestsHold() {
-  constexpr std::string_view source = R"duj(function block_discard()
+  constexpr std::string_view source = R"duj(function block_discard() -> Unit
   discard
     1
     2
   end
 end
-function non_tail_discard()
+function non_tail_discard() -> Int64
   discard touch(1)
   2
 end
-function forbidden_discard()
+function forbidden_discard() -> Unit
   discard true
 end
-function unknown_discard()
+function unknown_discard() -> Unit
   discard make_vector()
 end
-function divergent_discard()
+function divergent_discard() -> Int64
   discard panic()
 end
 )duj";
-  const auto analysis = analyzeDualJSourceResults(source, authorities);
+  const auto analysis = analyzeDualJSourceResultsIntrinsicOnly(source, authorities);
   const auto *block = findFunction(analysis, "block_discard");
   const auto *nonTail = findFunction(analysis, "non_tail_discard");
   const auto *forbidden = findFunction(analysis, "forbidden_discard");
@@ -426,8 +426,8 @@ end
   const ConservativeSourceDiscardabilityAuthority conservative;
   const SourceSemanticAuthorities conservativeAuthorities{
       callables, conservative, iteration};
-  const auto conservativeAnalysis = analyzeDualJSourceResults(
-      "function conservative_discard()\n  discard 1\nend\n",
+  const auto conservativeAnalysis = analyzeDualJSourceResultsIntrinsicOnly(
+      "function conservative_discard() -> Unit\n  discard 1\nend\n",
       conservativeAuthorities);
   const auto *conservativeFunction =
       findFunction(conservativeAnalysis, "conservative_discard");
@@ -451,67 +451,67 @@ end
 }
 
 [[nodiscard]] bool disciplineAndIfTestsHold() {
-  constexpr std::string_view source = R"duj(function neutral()
+  constexpr std::string_view source = R"duj(function neutral() -> Int64
   1
 end
-function return_only()
+function return_only() -> Int64
   return 1
 end
-function discard_only()
+function discard_only() -> Int64
   discard 1
   1
 end
-function outer_return()
+function outer_return() -> Int64
   return 1
-  function inner_discard()
+  function inner_discard() -> Unit
     discard 1
   end
 end
-function return_in_discard()
+function return_in_discard() -> Int64
   discard
     return 1
   end
 end
-function divergence_then_discard()
+function divergence_then_discard() -> Unit
   panic()
   discard 1
 end
-function declaration_tail()
-  function declared_value()
+function declaration_tail() -> Unit
+  function declared_value() -> Int64
     9
   end
 end
-function missing_unit(flag: Bool)
+function missing_unit(Bool flag) -> Unit
   if flag
     ()
   end
 end
-function missing_abrupt(flag: Bool)
+function missing_abrupt(Bool flag) -> Int64
   if flag
     return 1
   end
 end
-function non_tail_missing(flag: Bool)
+function non_tail_missing(Bool flag) -> Int64
   if flag
     1
   end
   2
 end
-function value_return(flag: Bool)
+function value_return(Bool flag) -> Int64
   if flag
     1
   else
     return 1
   end
 end
-function value_diverge(flag: Bool)
+function value_diverge(Bool flag) -> Int64
   if flag
     1
   else
     panic()
   end
 end
-function branch_conflict(flag: Bool)
+function branch_conflict(Bool flag) -> Int64
   if flag
     1
   else
@@ -519,7 +519,7 @@ function branch_conflict(flag: Bool)
   end
 end
 )duj";
-  const auto analysis = analyzeDualJSourceResults(source, authorities);
+  const auto analysis = analyzeDualJSourceResultsIntrinsicOnly(source, authorities);
   const auto *neutral = findFunction(analysis, "neutral");
   const auto *returnOnly = findFunction(analysis, "return_only");
   const auto *discardOnly = findFunction(analysis, "discard_only");
@@ -563,8 +563,9 @@ end
          expect(!hasDiagnostic(
              *missingAbrupt,
              SourceDiagnosticKind::MissingValueInDemandedIfBranch)) &&
-         expect(hasDiagnostic(*missingAbrupt,
-                              SourceDiagnosticKind::ResultTypeConflict)) &&
+         expect(hasDiagnostic(
+                    *missingAbrupt,
+                    SourceDiagnosticKind::ExplicitResultTypeMismatch)) &&
          expect(uniformType(*nonTailMissing, intType)) &&
          expect(!hasDiagnostic(
              *nonTailMissing,
@@ -573,45 +574,45 @@ end
          expect(valueReturn->observations.size() == 2) &&
          expect(uniformType(*valueDiverge, intType)) &&
          expect(valueDiverge->evidence->completion.observedDivergence) &&
-         expect(hasDiagnostic(*conflict,
-                              SourceDiagnosticKind::ResultTypeConflict));
+         expect(hasDiagnostic(
+             *conflict, SourceDiagnosticKind::ExplicitResultTypeMismatch));
 }
 
 [[nodiscard]] bool loopAndControlTestsHold() {
-  constexpr std::string_view source = R"duj(function body_value_ignored()
+  constexpr std::string_view source = R"duj(function body_value_ignored() -> Unit
   for i in 1
     99
   end
 end
-function return_from_loop()
+function return_from_loop() -> Int64
   for i in 1
     return 1
   end
 end
-function break_loop()
+function break_loop() -> Unit
   while true
     break
   end
 end
-function continue_loop()
+function continue_loop() -> Unit
   while true
     continue
   end
 end
-function loop_then_result()
+function loop_then_result() -> Int64
   for i in 1
     i
   end
   7
 end
-function bad_break()
+function bad_break() -> Unit
   break
 end
-function bad_continue()
+function bad_continue() -> Unit
   continue
 end
 )duj";
-  const auto analysis = analyzeDualJSourceResults(source, authorities);
+  const auto analysis = analyzeDualJSourceResultsIntrinsicOnly(source, authorities);
   const auto *body = findFunction(analysis, "body_value_ignored");
   const auto *returned = findFunction(analysis, "return_from_loop");
   const auto *broken = findFunction(analysis, "break_loop");
@@ -620,8 +621,9 @@ end
   const auto *badBreak = findFunction(analysis, "bad_break");
   const auto *badContinue = findFunction(analysis, "bad_continue");
   return expect(uniformType(*body, FunctionResultValueType::unit())) &&
-         expect(hasDiagnostic(*returned,
-                              SourceDiagnosticKind::ResultTypeConflict)) &&
+         expect(hasDiagnostic(
+                    *returned,
+                    SourceDiagnosticKind::ExplicitResultTypeMismatch)) &&
          expect(returned->observations.size() == 2) &&
          expect(uniformType(*broken, FunctionResultValueType::unit())) &&
          expect(uniformType(*continued, FunctionResultValueType::unit())) &&
@@ -634,39 +636,39 @@ end
 
 [[nodiscard]] bool ownershipAndCoverageTestsHold() {
   constexpr std::string_view source =
-      R"duj(function borrowed_view(A: VectorFloat64)
+      R"duj(function borrowed_view(VectorFloat64 A) -> VectorFloat64
   view(A)
 end
-function unknown_borrow()
+function unknown_borrow() -> VectorFloat64
   unknown_view()
 end
-function scalar_parameter(x: Int64)
+function scalar_parameter(Int64 x) -> Int64
   x
 end
-function order_a(flag: Bool)
+function order_a(Bool flag) -> Int64
   if flag
     1
   else
     2
   end
 end
-function order_b(flag: Bool)
+function order_b(Bool flag) -> Int64
   if flag
     2
   else
     1
   end
 end
-function sequence_a()
+function sequence_a() -> Int64
   1; 2; 3
 end
-function sequence_b()
+function sequence_b() -> Int64
   1
   2
   3
 end
 )duj";
-  const auto analysis = analyzeDualJSourceResults(source, authorities);
+  const auto analysis = analyzeDualJSourceResultsIntrinsicOnly(source, authorities);
   const auto *view = findFunction(analysis, "borrowed_view");
   const auto *unknown = findFunction(analysis, "unknown_borrow");
   const auto *scalar = findFunction(analysis, "scalar_parameter");
@@ -676,14 +678,14 @@ end
   const auto *sequenceB = findFunction(analysis, "sequence_b");
   return expect(view->evidence->ownership.witness ==
                 FunctionResultOwnership::Borrowed) &&
-         expect(view->observations[0].step230.relation->kind ==
+         expect(view->observations[0].exitObservation.relation->kind ==
                 FunctionResultRelationKind::ViewOf) &&
          expect(hasDiagnostic(
              *unknown, SourceDiagnosticKind::BorrowedResultLifetimeUnknown)) &&
          expect(unknown->coverage == FunctionExitCoverage::Incomplete) &&
          expect(scalar->evidence->ownership.witness ==
                 FunctionResultOwnership::Owned) &&
-         expect(scalar->observations[0].step230.relation->kind ==
+         expect(scalar->observations[0].exitObservation.relation->kind ==
                 FunctionResultRelationKind::SemanticallyIndependent) &&
          expect(orderA->evidence == orderB->evidence) &&
          expect(sequenceA->evidence == sequenceB->evidence) &&
@@ -692,29 +694,30 @@ end
 
 [[nodiscard]] bool iterationAuthorityTestsHold() {
   constexpr std::string_view knownSource =
-      R"duj(function iteration_element_type()
+      R"duj(function iteration_element_type() -> Float64
   for element in 1
     return element
   end
 end
 )duj";
-  const auto known = analyzeDualJSourceResults(knownSource, authorities);
+  const auto known = analyzeDualJSourceResultsIntrinsicOnly(knownSource, authorities);
   const auto *knownFunction = findFunction(known, "iteration_element_type");
   const auto *element = findBinding(*knownFunction, "element");
   const auto *explicitResult =
       findObservation(*knownFunction, SourceResultOrigin::ExplicitReturn);
   if (!expect(known.syntaxDiagnostics.empty()) ||
       !expect(element == nullptr && explicitResult != nullptr) ||
-      !expect(explicitResult->step230.completion.valueType == floatType) ||
+      !expect(explicitResult->exitObservation.completion.valueType == floatType) ||
       !expect(knownFunction->activeCleanupCount == 0) ||
-      !expect(hasDiagnostic(*knownFunction,
-                            SourceDiagnosticKind::ResultTypeConflict)))
+      !expect(hasDiagnostic(
+          *knownFunction,
+          SourceDiagnosticKind::ExplicitResultTypeMismatch)))
     return false;
 
   const ConservativeSourceIterationAuthority conservativeIteration;
   const SourceSemanticAuthorities unknownAuthorities{callables, discardability,
                                                      conservativeIteration};
-  constexpr std::string_view unknownSource = R"duj(function unknown_iteration()
+  constexpr std::string_view unknownSource = R"duj(function unknown_iteration() -> Unit
   for element in 1
     return element
     discard 1
@@ -722,10 +725,10 @@ end
 end
 )duj";
   const auto unknown =
-      analyzeDualJSourceResults(unknownSource, unknownAuthorities);
+      analyzeDualJSourceResultsIntrinsicOnly(unknownSource, unknownAuthorities);
   const auto *unknownFunction = findFunction(unknown, "unknown_iteration");
   constexpr std::string_view rejectedSource =
-      R"duj(function rejected_iteration()
+      R"duj(function rejected_iteration() -> Unit
   for element in 1
     ()
   end
@@ -740,9 +743,9 @@ end
   const SourceSemanticAuthorities invalidAuthorities{callables, discardability,
                                                      invalidIteration};
   const auto unsupported =
-      analyzeDualJSourceResults(rejectedSource, unsupportedAuthorities);
+      analyzeDualJSourceResultsIntrinsicOnly(rejectedSource, unsupportedAuthorities);
   const auto invalid =
-      analyzeDualJSourceResults(rejectedSource, invalidAuthorities);
+      analyzeDualJSourceResultsIntrinsicOnly(rejectedSource, invalidAuthorities);
   const auto *unsupportedFunction =
       findFunction(unsupported, "rejected_iteration");
   const auto *invalidFunction = findFunction(invalid, "rejected_iteration");
@@ -771,37 +774,37 @@ end
 
 [[nodiscard]] bool loopLexicalScopeTestsHold() {
   constexpr std::string_view scalarSource =
-      R"duj(function loop_local_not_final()
+      R"duj(function loop_local_not_final() -> Float64
   for x in 1
     return x
   end
   0.0
 end
-function loop_scope_leak()
+function loop_scope_leak() -> Unit
   for x in 1
     ()
   end
   x
 end
-function outer_collision()
+function outer_collision() -> Int64
   x = 1
   for x in 1
     ()
   end
   x
 end
-function outer_collision_control()
+function outer_collision_control() -> Int64
   x = 1
   x
 end
-function outer_owned_collision()
+function outer_owned_collision() -> VectorFloat64
   x = make_vector()
   for x in 1
     ()
   end
   x
 end
-function nested_outer_survives()
+function nested_outer_survives() -> Float64
   for x in 1
     for y in 1
       ()
@@ -810,7 +813,7 @@ function nested_outer_survives()
   end
   0.0
 end
-function nested_inner_does_not_leak()
+function nested_inner_does_not_leak() -> Unit
   for x in 1
     for y in 1
       ()
@@ -819,20 +822,20 @@ function nested_inner_does_not_leak()
   end
   ()
 end
-function loop_break_scope()
+function loop_break_scope() -> Unit
   for x in 1
     break
   end
   ()
 end
-function loop_continue_scope()
+function loop_continue_scope() -> Unit
   for x in 1
     continue
   end
   ()
 end
 )duj";
-  const auto scalar = analyzeDualJSourceResults(scalarSource, authorities);
+  const auto scalar = analyzeDualJSourceResultsIntrinsicOnly(scalarSource, authorities);
   const auto *local = findFunction(scalar, "loop_local_not_final");
   const auto *leak = findFunction(scalar, "loop_scope_leak");
   const auto *collision = findFunction(scalar, "outer_collision");
@@ -868,20 +871,20 @@ end
       SourceIterationResolution::knownFreshOwnedElement(vectorType)};
   const SourceSemanticAuthorities ownedAuthorities{callables, discardability,
                                                    ownedIteration};
-  constexpr std::string_view ownedSource = R"duj(function loop_owned_element()
+  constexpr std::string_view ownedSource = R"duj(function loop_owned_element() -> Unit
   for x in 1
     view(x)
   end
   ()
 end
-function loop_owned_return()
+function loop_owned_return() -> VectorFloat64
   for x in 1
     return x
   end
   make_vector()
 end
 )duj";
-  const auto owned = analyzeDualJSourceResults(ownedSource, ownedAuthorities);
+  const auto owned = analyzeDualJSourceResultsIntrinsicOnly(ownedSource, ownedAuthorities);
   const auto *ownedElement = findFunction(owned, "loop_owned_element");
   const auto *ownedReturn = findFunction(owned, "loop_owned_return");
   if (!expect(owned.syntaxDiagnostics.empty()) ||
@@ -893,8 +896,8 @@ end
       findObservation(*ownedReturn, SourceResultOrigin::NormalTail);
 
   return expect(local->observations.size() == 2) &&
-         expect(localReturn->step230.completion.valueType == floatType &&
-                localTail->step230.completion.valueType == floatType) &&
+         expect(localReturn->exitObservation.completion.valueType == floatType &&
+                localTail->exitObservation.completion.valueType == floatType) &&
          expect(uniformType(*local, floatType)) &&
          expect(findBinding(*local, "x") == nullptr) &&
          expect(local->activeCleanupCount == 0) &&
@@ -913,11 +916,11 @@ end
                 ownedCollisionBinding->init == InitState::Initialized &&
                 ownedCollisionBinding->ownsActiveCleanup) &&
          expect(ownedCollision->activeCleanupCount == 1 &&
-                ownedCollisionTail->step230.relation.has_value() &&
-                ownedCollisionTail->step230.relation->source ==
+                ownedCollisionTail->exitObservation.relation.has_value() &&
+                ownedCollisionTail->exitObservation.relation->source ==
                     ownedCollisionBinding->value) &&
          expect(nestedOuter->observations.size() == 2 &&
-                nestedReturn->step230.completion.valueType == floatType) &&
+                nestedReturn->exitObservation.completion.valueType == floatType) &&
          expect(findBinding(*nestedOuter, "x") == nullptr &&
                 findBinding(*nestedOuter, "y") == nullptr) &&
          expect(hasDiagnostic(*nestedLeak,
@@ -934,52 +937,52 @@ end
          expect(ownedElement->activeCleanupCount == 0 &&
                 ownedElement->retiredCleanupCount == 0) &&
          expect(ownedExplicit && ownedTail) &&
-         expect(ownedExplicit->step230.completion.valueType == vectorType &&
-                ownedTail->step230.completion.valueType == vectorType) &&
-         expect(ownedExplicit->step230.relation.has_value() &&
-                ownedTail->step230.relation.has_value()) &&
-         expect(ownedExplicit->step230.relation->source.has_value() &&
-                ownedTail->step230.relation->source.has_value() &&
-                ownedExplicit->step230.relation->source !=
-                    ownedTail->step230.relation->source) &&
+         expect(ownedExplicit->exitObservation.completion.valueType == vectorType &&
+                ownedTail->exitObservation.completion.valueType == vectorType) &&
+         expect(ownedExplicit->exitObservation.relation.has_value() &&
+                ownedTail->exitObservation.relation.has_value()) &&
+         expect(ownedExplicit->exitObservation.relation->source.has_value() &&
+                ownedTail->exitObservation.relation->source.has_value() &&
+                ownedExplicit->exitObservation.relation->source !=
+                    ownedTail->exitObservation.relation->source) &&
          expect(uniformType(*ownedReturn, vectorType)) &&
          expect(findBinding(*ownedReturn, "x") == nullptr) &&
          expect(ownedReturn->activeCleanupCount == 1);
 }
 
 [[nodiscard]] bool assignmentTransferTestsHold() {
-  constexpr std::string_view source = R"duj(function copy_chain()
+  constexpr std::string_view source = R"duj(function copy_chain() -> Int64
   x = 1
   y = x
   x
 end
-function move_use_after()
+function move_use_after() -> VectorFloat64
   A = make_vector()
   B = A
   A
 end
-function move_tail()
+function move_tail() -> VectorFloat64
   A = make_vector()
   B = A
   B
 end
-function move_overwrite()
+function move_overwrite() -> VectorFloat64
   A = make_vector()
   B = make_vector()
   B = A
   B
 end
-function move_reinitialize()
+function move_reinitialize() -> VectorFloat64
   A = make_vector()
   B = A
   A = make_vector()
   A
 end
-function borrowed_parameter_assignment(A: VectorFloat64)
+function borrowed_parameter_assignment(VectorFloat64 A) -> Unit
   B = A
   ()
 end
-function branch_assignment(flag: Bool)
+function branch_assignment(Bool flag) -> Unit
   if flag
     x = 1
   else
@@ -988,7 +991,7 @@ function branch_assignment(flag: Bool)
   ()
 end
 )duj";
-  const auto analysis = analyzeDualJSourceResults(source, authorities);
+  const auto analysis = analyzeDualJSourceResultsIntrinsicOnly(source, authorities);
   const auto *copy = findFunction(analysis, "copy_chain");
   const auto *useAfter = findFunction(analysis, "move_use_after");
   const auto *moveTail = findFunction(analysis, "move_tail");
@@ -1034,7 +1037,7 @@ end
                 movedB->value == movedA->lastMovedValue) &&
          expect(moveTail->activeCleanupCount == 1 &&
                 movedB->ownsActiveCleanup && !movedA->ownsActiveCleanup) &&
-         expect(movedTailObservation->step230.relation->source ==
+         expect(movedTailObservation->exitObservation.relation->source ==
                 movedB->value) &&
          expect(overwriteA->init == InitState::Uninitialized &&
                 overwriteB->value == overwriteA->lastMovedValue) &&
@@ -1059,7 +1062,7 @@ end
 
 [[nodiscard]] bool malformedAndTopLevelTestsHold() {
   constexpr std::string_view top = "return 1\nbreak\ncontinue\n";
-  const auto topAnalysis = analyzeDualJSourceResults(top, authorities);
+  const auto topAnalysis = analyzeDualJSourceResultsIntrinsicOnly(top, authorities);
   if (!expect(hasProgramDiagnostic(
           topAnalysis, SourceDiagnosticKind::ReturnOutsideCallable)) ||
       !expect(hasProgramDiagnostic(topAnalysis,
@@ -1069,15 +1072,15 @@ end
     return false;
 
   constexpr std::string_view unresolvedTypes =
-      R"duj(function unresolved(x: Mystery) -> UnknownResult
+      R"duj(function unresolved(Mystery x) -> UnknownResult
   ()
 end
-function unsupported_parameter(x: Unit)
+function unsupported_parameter(Unit x) -> Unit
   ()
 end
 )duj";
   const auto unresolvedAnalysis =
-      analyzeDualJSourceResults(unresolvedTypes, authorities);
+      analyzeDualJSourceResultsIntrinsicOnly(unresolvedTypes, authorities);
   const auto *unresolved = findFunction(unresolvedAnalysis, "unresolved");
   const auto *unsupported =
       findFunction(unresolvedAnalysis, "unsupported_parameter");
@@ -1091,14 +1094,14 @@ end
                             SourceDiagnosticKind::UnsupportedSourceType)))
     return false;
 
-  constexpr std::string_view malformed = R"duj(function malformed_return()
+  constexpr std::string_view malformed = R"duj(function malformed_return() -> Unit
   return +
 end
-function malformed_discard()
+function malformed_discard() -> Unit
   discard
     1
 )duj";
-  const auto analysis = analyzeDualJSourceResults(malformed, authorities);
+  const auto analysis = analyzeDualJSourceResultsIntrinsicOnly(malformed, authorities);
   const auto *malformedReturn = findFunction(analysis, "malformed_return");
   const auto *malformedDiscard = findFunction(analysis, "malformed_discard");
   return expect(!analysis.syntaxDiagnostics.empty()) &&
@@ -1110,16 +1113,16 @@ function malformed_discard()
 }
 
 [[nodiscard]] bool lexicalIntegrationTestsHold() {
-  constexpr std::string_view source = R"duj(function lexical_uninitialized()
-  x: Int64
+  constexpr std::string_view source = R"duj(function lexical_uninitialized() -> Int64
+  Int64 x
   x
 end
-function lexical_duplicate()
+function lexical_duplicate() -> Unit
   x = 1
-  x: Int64 = 2
+  Int64 x = 2
 end
-function lexical_branch(flag: Bool)
-  x: Int64
+function lexical_branch(Bool flag) -> Int64
+  Int64 x
   if flag
     x = 1
   else
@@ -1127,46 +1130,46 @@ function lexical_branch(flag: Bool)
   end
   x
 end
-function lexical_parameter(x: Int64)
+function lexical_parameter(Int64 x) -> Int64
   x = 2
   x
 end
-function lexical_parameter_duplicate(x: Int64)
-  x: Int64 = 2
+function lexical_parameter_duplicate(Int64 x) -> Unit
+  Int64 x = 2
 end
-function lexical_capture()
+function lexical_capture() -> Unit
   x = 1
-  function lexical_inner_capture()
+  function lexical_inner_capture() -> Int64
     x
   end
 end
-function lexical_capture_assignment()
+function lexical_capture_assignment() -> Unit
   x = 1
-  function lexical_inner_capture_assignment()
+  function lexical_inner_capture_assignment() -> Unit
     x = 2
   end
 end
-function lexical_unreachable_duplicate()
+function lexical_unreachable_duplicate() -> Int64
   return 1
-  x: Int64 = 2
-  x: Int64 = 3
+  Int64 x = 2
+  Int64 x = 3
 end
-function lexical_discard_scope()
+function lexical_discard_scope() -> Unit
   discard
     x = 1
   end
   x
 end
-function lexical_direct_recursion()
+function lexical_direct_recursion() -> Unit
   lexical_direct_recursion()
 end
-function lexical_no_prehoist()
+function lexical_no_prehoist() -> Unit
   later()
-  function later()
+  function later() -> Unit
     ()
   end
 end
-function lexical_same_frame_discipline(flag: Bool)
+function lexical_same_frame_discipline(Bool flag) -> Int64
   if flag
     return 1
   else
@@ -1179,7 +1182,7 @@ function lexical_same_frame_discipline(flag: Bool)
   end
 end
 )duj";
-  const auto analysis = analyzeDualJSourceResults(source, authorities);
+  const auto analysis = analyzeDualJSourceResultsIntrinsicOnly(source, authorities);
   const auto *uninitialized = findFunction(analysis, "lexical_uninitialized");
   const auto *duplicate = findFunction(analysis, "lexical_duplicate");
   const auto *branch = findFunction(analysis, "lexical_branch");
@@ -1274,14 +1277,14 @@ end
       const auto makeSource = [](std::string_view first,
                                  std::string_view second) {
         return std::string{
-                   "function certificate(flag: Bool)\n  if flag\n    "} +
+                   "function certificate(Bool flag) -> Int64\n  if flag\n    "} +
                std::string{first} + "\n  else\n    " + std::string{second} +
                "\n  end\nend\n";
       };
       const auto forward =
-          analyzeDualJSourceResults(makeSource(lhs, rhs), authorities);
+          analyzeDualJSourceResultsIntrinsicOnly(makeSource(lhs, rhs), authorities);
       const auto reverse =
-          analyzeDualJSourceResults(makeSource(rhs, lhs), authorities);
+          analyzeDualJSourceResultsIntrinsicOnly(makeSource(rhs, lhs), authorities);
       const auto *forwardFunction = findFunction(forward, "certificate");
       const auto *reverseFunction = findFunction(reverse, "certificate");
       if (!expect(forwardFunction != nullptr && reverseFunction != nullptr) ||
@@ -1301,8 +1304,8 @@ end
 
 [[nodiscard]] bool productionControlFlowIntegrationHolds() {
   constexpr std::string_view source = R"duj(
-function both_initialized(flag: Bool)
-  x: Int64
+function both_initialized(Bool flag) -> Unit
+  Int64 x
   if flag
     x = 1
   else
@@ -1310,15 +1313,15 @@ function both_initialized(flag: Bool)
   end
   touch(x)
 end
-function maybe_initialized(flag: Bool)
-  x: Int64
+function maybe_initialized(Bool flag) -> Unit
+  Int64 x
   if flag
     x = 1
   end
   touch(x)
 end
-function joined_move(flag: Bool)
-  x: VectorFloat64
+function joined_move(Bool flag) -> VectorFloat64
+  VectorFloat64 x
   if flag
     x = make_vector()
   else
@@ -1327,8 +1330,8 @@ function joined_move(flag: Bool)
   y = x
   y
 end
-function joined_return(flag: Bool)
-  x: VectorFloat64
+function joined_return(Bool flag) -> VectorFloat64
+  VectorFloat64 x
   if flag
     x = make_vector()
   else
@@ -1336,36 +1339,36 @@ function joined_return(flag: Bool)
   end
   return x
 end
-function conditional_overwrite(flag: Bool)
-  x: VectorFloat64
+function conditional_overwrite(Bool flag) -> VectorFloat64
+  VectorFloat64 x
   if flag
     x = make_vector()
   end
   x = make_vector()
   x
 end
-function zero_iteration(cond: Bool)
-  x: Int64
+function zero_iteration(Bool cond) -> Unit
+  Int64 x
   while cond
     x = 1
   end
   touch(x)
 end
-function parameter_rebind(x: VectorFloat64, flag: Bool)
+function parameter_rebind(VectorFloat64 x, Bool flag) -> Unit
   if flag
     x = make_vector()
   end
   read_vector(x)
   ()
 end
-function parameter_rebind_return(x: VectorFloat64, flag: Bool)
+function parameter_rebind_return(VectorFloat64 x, Bool flag) -> VectorFloat64
   if flag
     x = make_vector()
   end
   return x
 end
 )duj";
-  const auto analysis = analyzeDualJSourceResults(source, authorities);
+  const auto analysis = analyzeDualJSourceResultsIntrinsicOnly(source, authorities);
   const auto *both = findFunction(analysis, "both_initialized");
   const auto *maybe = findFunction(analysis, "maybe_initialized");
   const auto *moved = findFunction(analysis, "joined_move");
@@ -1437,6 +1440,44 @@ end
                               SourceDiagnosticKind::PossiblyUninitializedUse));
 }
 
+// REPAIR-A REG-A5: a fixed-point Initialized fact may outlive the exact
+// identity of the representative concrete lane. Copying that abstract value
+// into a straight-line declaration leaves a concrete Uninitialized(None)
+// placeholder, so the final read must use the existing abstract TypedValue
+// authority. It must not dereference, invent, or require an exact
+// ValueInstanceId.
+[[nodiscard]] bool abstractInitializedWithoutExactValueHolds() {
+  constexpr std::string_view source = R"duj(
+function abstract_copy(Bool first) -> Int64
+  Int64 source
+  if first
+    source = 41
+  else
+    source = 42
+  end
+  Int64 destination = source
+  destination
+end
+)duj";
+  const auto analysis = analyzeDualJSourceResultsIntrinsicOnly(source, authorities);
+  const auto *function = findFunction(analysis, "abstract_copy");
+  if (!expect(function != nullptr))
+    return false;
+  const auto *destination = findBinding(*function, "destination");
+  const auto *tail = findObservation(*function, SourceResultOrigin::NormalTail);
+  return expect(!hasDiagnostic(*function,
+                               SourceDiagnosticKind::AnalysisIncomplete)) &&
+         expect(function->coverage == FunctionExitCoverage::Complete) &&
+         expect(destination != nullptr &&
+                destination->init == InitState::Initialized &&
+                !destination->value.has_value()) &&
+         expect(tail != nullptr &&
+                tail->carrierKind ==
+                    SourceResultObservation::CarrierKind::CurrentBinding &&
+                tail->currentBinding.has_value() &&
+                !tail->concreteValue.has_value());
+}
+
 } // namespace
 
 int main() {
@@ -1447,6 +1488,7 @@ int main() {
       !loopLexicalScopeTestsHold() || !assignmentTransferTestsHold() ||
       !malformedAndTopLevelTestsHold() || !lexicalIntegrationTestsHold() ||
       !productionControlFlowIntegrationHolds() ||
+      !abstractInitializedWithoutExactValueHolds() ||
       !exhaustiveBranchJoinCertificatesHold())
     return 1;
   std::cout << "SOURCE_RESULT_PRODUCER_TESTS_PASS assertions=" << assertionCount

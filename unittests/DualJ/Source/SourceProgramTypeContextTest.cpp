@@ -94,13 +94,13 @@ end
 // identical derived semantics never merge identity.
 bool sameSchemaNominalTypesStayDistinct() {
   const auto parsed = parseDualJSource(R"duj(struct Position
-  x: Float64
-  y: Float64
+  Float64 x
+  Float64 y
 end
 
 struct Velocity
-  x: Float64
-  y: Float64
+  Float64 x
+  Float64 y
 end
 )duj");
   SourceProgramTypeContext context;
@@ -132,13 +132,13 @@ end
 // T03: all fields Copy => aggregate Copy / no-cleanup.
 bool allCopyFieldsDeriveCopyAggregate() {
   const auto parsed = parseDualJSource(R"duj(struct Vec
-  x: Float64
-  y: Float64
+  Float64 x
+  Float64 y
 end
 
 struct Particle
-  p: Vec
-  mass: Float64
+  Vec p
+  Float64 mass
 end
 )duj");
   SourceProgramTypeContext context;
@@ -156,8 +156,8 @@ end
 // T04: one Move/cleanup field => aggregate Move / requiresCleanup.
 bool moveFieldDerivesMoveAggregate() {
   const auto parsed = parseDualJSource(R"duj(struct State
-  position: Float64
-  psi: VectorFloat64
+  Float64 position
+  VectorFloat64 psi
 end
 )duj");
   SourceProgramTypeContext context;
@@ -176,30 +176,30 @@ end
 // Copy propagates the same way.
 bool deepNestingPropagatesSemantics() {
   const auto parsed = parseDualJSource(R"duj(struct Amplitudes
-  values: VectorFloat64
+  VectorFloat64 values
 end
 
 struct Wavefunction
-  amplitudes: Amplitudes
+  Amplitudes amplitudes
 end
 
 struct System
-  wavefunction: Wavefunction
-  label: Bool
+  Wavefunction wavefunction
+  Bool label
 end
 
 struct Scalar
-  x: Float64
+  Float64 x
 end
 
 struct Pair
-  first: Scalar
-  second: Scalar
+  Scalar first
+  Scalar second
 end
 
 struct Triple
-  pair: Pair
-  third: Scalar
+  Pair pair
+  Scalar third
 end
 )duj");
   SourceProgramTypeContext context;
@@ -221,11 +221,11 @@ end
 // T06: a declaration may reference a type declared textually later.
 bool forwardReferenceIsLegal() {
   const auto parsed = parseDualJSource(R"duj(struct A
-  b: B
+  B b
 end
 
 struct B
-  x: Float64
+  Float64 x
 end
 )duj");
   SourceProgramTypeContext context;
@@ -249,7 +249,7 @@ end
 // never a builtin default, never silent.
 bool unknownNominalFieldTypeFails() {
   const auto parsed = parseDualJSource(R"duj(struct A
-  b: Missing
+  Missing b
 end
 )duj");
   SourceProgramTypeContext context;
@@ -272,7 +272,7 @@ end
 // cycle diagnostic.
 bool directRecursionIsRejected() {
   const auto parsed = parseDualJSource(R"duj(struct A
-  a: A
+  A a
 end
 )duj");
   SourceProgramTypeContext context;
@@ -296,11 +296,11 @@ end
 // T09: mutual recursion is rejected.
 bool mutualRecursionIsRejected() {
   const auto parsed = parseDualJSource(R"duj(struct A
-  b: B
+  B b
 end
 
 struct B
-  a: A
+  A a
 end
 )duj");
   SourceProgramTypeContext context;
@@ -320,19 +320,19 @@ end
 // T10: a long cycle is rejected, not just direct self-reference.
 bool longCycleIsRejected() {
   const auto parsed = parseDualJSource(R"duj(struct A
-  b: B
+  B b
 end
 
 struct B
-  c: C
+  C c
 end
 
 struct C
-  d: D
+  D d
 end
 
 struct D
-  a: A
+  A a
 end
 )duj");
   SourceProgramTypeContext context;
@@ -351,20 +351,20 @@ end
 // cycle.
 bool acyclicDiamondIsLegal() {
   const auto parsed = parseDualJSource(R"duj(struct A
-  b: B
-  c: C
+  B b
+  C c
 end
 
 struct B
-  d: D
+  D d
 end
 
 struct C
-  d: D
+  D d
 end
 
 struct D
-  x: Float64
+  Float64 x
 end
 )duj");
   SourceProgramTypeContext context;
@@ -384,19 +384,19 @@ end
 // orders form the same semantic relations and derived semantics.
 bool declarationOrderDoesNotDecideLegality() {
   constexpr std::string_view forwardOrder = R"duj(struct A
-  b: B
+  B b
 end
 
 struct B
-  x: Float64
+  Float64 x
 end
 )duj";
   constexpr std::string_view reverseOrder = R"duj(struct B
-  x: Float64
+  Float64 x
 end
 
 struct A
-  b: B
+  B b
 end
 )duj";
 
@@ -429,11 +429,11 @@ end
 // silent last-wins overwrite).
 bool duplicateNominalNameFails() {
   const auto parsed = parseDualJSource(R"duj(struct State
-  x: Float64
+  Float64 x
 end
 
 struct State
-  y: Float64
+  Float64 y
 end
 )duj");
   SourceProgramTypeContext context;
@@ -453,8 +453,8 @@ end
 // T14: duplicate field names are an error and invalidate the type.
 bool duplicateFieldNameFails() {
   const auto parsed = parseDualJSource(R"duj(struct Position
-  x: Float64
-  x: Float64
+  Float64 x
+  Float64 x
 end
 )duj");
   SourceProgramTypeContext context;
@@ -498,7 +498,7 @@ bool builtinSemanticsAreUnchanged() {
 // T16: a nominal type is never equal to a builtin, whatever the
 // payloads.
 bool nominalIsNeverBuiltin() {
-  const auto parsed = parseDualJSource("struct A\n  x: Float64\nend\n");
+  const auto parsed = parseDualJSource("struct A\n  Float64 x\nend\n");
   SourceProgramTypeContext context;
   context.formNominalTypes(parsed);
 
@@ -517,23 +517,23 @@ bool nominalIsNeverBuiltin() {
 // including types that merely reference an invalid type.
 bool invalidFormationGrantsNoSemantics() {
   const auto parsed = parseDualJSource(R"duj(struct Cycle
-  self: Cycle
+  Cycle self
 end
 
 struct UsesCycle
-  cycle: Cycle
+  Cycle cycle
 end
 
 struct HasUnknown
-  field: Missing
+  Missing field
 end
 
 struct UsesUnknown
-  inner: HasUnknown
+  HasUnknown inner
 end
 
 struct Fine
-  x: Float64
+  Float64 x
 end
 )duj");
   SourceProgramTypeContext context;
@@ -565,7 +565,7 @@ end
 // production context: same source in two domains yields distinct
 // identities, and foreign identities are rejected by every query.
 bool crossContextIdentityStaysSafe() {
-  constexpr std::string_view source = "struct A\n  x: Float64\nend\n";
+  constexpr std::string_view source = "struct A\n  Float64 x\nend\n";
 
   SourceProgramTypeContext contextA;
   const auto parsedA = parseDualJSource(source);
@@ -637,11 +637,11 @@ bool contextOwnershipIsStructurallyUnique() {
 // namespace: a value binding and a nominal type may share a spelling.
 bool typeAndValueNamespacesAreSeparate() {
   const auto parsed = parseDualJSource(R"duj(struct State
-  x: Float64
+  Float64 x
 end
 
 function main() -> Float64
-  State: Float64 = 1.0
+  Float64 State = 1.0
   State
 end
 )duj");
@@ -669,8 +669,8 @@ bool driverIntegrationWorks() {
                                               iteration, {}};
 
   const auto legal = analyzeDualJSourceProgramSemantics(R"duj(struct Position
-  x: Float64
-  y: Float64
+  Float64 x
+  Float64 y
 end
 
 function main() -> Float64
@@ -691,7 +691,7 @@ end
   ok &= expect(legal.unitStatus == CompilationUnitCheckStatus::Valid);
 
   const auto recursive = analyzeDualJSourceProgramSemantics(R"duj(struct Node
-  next: Node
+  Node next
 end
 
 function main() -> Float64
@@ -745,9 +745,9 @@ bool sameDomainCannotCreateDivergentAuthorities() {
   // The original RED reproduction shape: two independent analyses whose
   // first nominal declarations have colliding local payloads.
   const auto analysisA = analyzeDualJSourceProgram(
-      "struct Position\n  x: Float64\nend\n", authorities);
+      "struct Position\n  Float64 x\nend\n", authorities);
   const auto analysisB = analyzeDualJSourceProgram(
-      "struct Velocity\n  x: Float64\nend\n", authorities);
+      "struct Velocity\n  Float64 x\nend\n", authorities);
 
   bool ok = expect(analysisA.typeContext != nullptr &&
                    analysisB.typeContext != nullptr);
@@ -784,7 +784,7 @@ bool repeatedAnalysisMintsFreshDomain() {
   const auto authorities =
       minimalAuthorities(discardability, iteration);
   constexpr std::string_view source =
-      "struct State\n  x: Float64\nend\n";
+      "struct State\n  Float64 x\nend\n";
 
   const auto first =
       analyzeDualJSourceProgram(source, authorities);
@@ -826,12 +826,12 @@ bool extractedSemanticTypeOutlivesArtifactSafely() {
 
   std::optional<SemanticType> extracted;
   {
-    const auto analysisA = analyzeDualJSourceProgram("struct Position\n  x: Float64\nend\n", authorities);
+    const auto analysisA = analyzeDualJSourceProgram("struct Position\n  Float64 x\nend\n", authorities);
     extracted = SemanticType::nominal(
         analysisA.typeContext->findNominalType("Position")->instance);
   }
   // analysisA and its context are destroyed; the value remains.
-  const auto analysisB = analyzeDualJSourceProgram("struct Velocity\n  x: Float64\nend\n", authorities);
+  const auto analysisB = analyzeDualJSourceProgram("struct Velocity\n  Float64 x\nend\n", authorities);
   const auto* velocity =
       analysisB.typeContext->findNominalType("Velocity");
 
@@ -854,7 +854,7 @@ bool artifactCopiesShareOneAuthority() {
   const auto authorities =
       minimalAuthorities(discardability, iteration);
 
-  const auto original = analyzeDualJSourceProgram("struct Position\n  x: Float64\nend\n", authorities);
+  const auto original = analyzeDualJSourceProgram("struct Position\n  Float64 x\nend\n", authorities);
   const auto copied = original;
 
   // One authority object, shared by both artifacts.
@@ -883,8 +883,8 @@ bool simultaneousArtifactsKeepDistinctIdentities() {
   const auto authorities =
       minimalAuthorities(discardability, iteration);
 
-  const auto analysisA = analyzeDualJSourceProgram("struct State\n  x: Float64\nend\n", authorities);
-  const auto analysisB = analyzeDualJSourceProgram("struct State\n  y: Bool\nend\n", authorities);
+  const auto analysisA = analyzeDualJSourceProgram("struct State\n  Float64 x\nend\n", authorities);
+  const auto analysisB = analyzeDualJSourceProgram("struct State\n  Bool y\nend\n", authorities);
 
   // Same spelling, same declaration position, different programs:
   // State_A != State_B, even with colliding local payloads.
@@ -921,8 +921,8 @@ bool semanticsResultsAreUnchangedThroughArtifacts() {
   const auto authorities =
       minimalAuthorities(discardability, iteration);
 
-  const auto analysis = analyzeDualJSourceProgram("struct Vec\n  x: Float64\nend\n"
-      "struct State\n  p: Vec\n  psi: VectorFloat64\nend\n",
+  const auto analysis = analyzeDualJSourceProgram("struct Vec\n  Float64 x\nend\n"
+      "struct State\n  Vec p\n  VectorFloat64 psi\nend\n",
       authorities);
   const auto& context = *analysis.typeContext;
 

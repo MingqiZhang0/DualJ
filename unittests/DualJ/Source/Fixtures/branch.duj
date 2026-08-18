@@ -1,4 +1,4 @@
-function branch(flag: Bool)
+function branch(Bool flag) -> Int64
     if flag
         1
     else

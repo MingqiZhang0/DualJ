@@ -1,7 +1,7 @@
-function amplitude(\\psi : VectorFloat64) -> Float64
+function amplitude(VectorFloat64 \\psi) -> Float64
     head(\\psi)
 end
 
-function amplitude_plain(psi : VectorFloat64) -> Float64
+function amplitude_plain(VectorFloat64 psi) -> Float64
     head(psi)
 end

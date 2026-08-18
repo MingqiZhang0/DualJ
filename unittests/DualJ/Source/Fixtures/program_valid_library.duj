@@ -1,7 +1,7 @@
-function helper(x : Float64) -> Float64
+function helper(Float64 x) -> Float64
     x + x
 end
 
-function scale(x : Float64) -> Float64
+function scale(Float64 x) -> Float64
     helper(x) * 2.0
 end

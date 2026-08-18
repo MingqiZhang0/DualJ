@@ -219,6 +219,7 @@ isWellFormed(SemanticType type) {
     case BuiltinTypeKind::Int64:
     case BuiltinTypeKind::Bool:
     case BuiltinTypeKind::VectorFloat64:
+    case BuiltinTypeKind::String:
       return true;
     }
 

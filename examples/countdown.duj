@@ -1,0 +1,6 @@
+function main() -> Unit
+    while Int64 i = 5; 0 < i
+        println_int(i)
+        i--
+    end
+end

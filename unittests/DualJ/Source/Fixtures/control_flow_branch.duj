@@ -1,5 +1,5 @@
-function control_flow_branch(flag: Bool)
-  x: Int64
+function control_flow_branch(Bool flag) -> Unit
+  Int64 x
   if flag
     x = 1
   else

@@ -1,5 +1,5 @@
 function outer() -> Unit
-    x : Int64
+    Int64 x
     x = 1
     function inner() -> Int64
         x

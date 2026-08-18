@@ -1,0 +1,17 @@
+struct Pair
+    Int64 x, y
+end
+
+function sum(Pair p) -> Int64
+    p.x + p.y
+end
+
+function passthrough(consuming Pair p) -> Pair
+    p
+end
+
+function main() -> Unit
+    Pair p = Pair(x = 20, y = 22)
+    p = passthrough(consuming p)
+    discard sum(p)
+end

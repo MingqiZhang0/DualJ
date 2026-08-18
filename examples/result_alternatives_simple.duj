@@ -1,0 +1,21 @@
+function valueOrError(Bool fail) -> Int64 ? String!
+    if fail
+        "calculation failed"
+    else
+        42
+    end
+end
+
+function showResult(Bool fail) -> Unit
+    handle valueOrError(fail)
+    case Int64 value
+        println_int(value)
+    case String! error
+        println(error)
+    end
+end
+
+function main() -> Unit
+    showResult(false)
+    showResult(true)
+end

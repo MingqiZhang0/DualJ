@@ -1,0 +1,14 @@
+function sumOfSquares(Int64 n) -> Int64
+    Int64 total = 0
+
+    while Int64 i = 1; i <= n
+        total += i * i
+        i++
+    end
+
+    total
+end
+
+function main() -> Unit
+    println_int(sumOfSquares(10))
+end

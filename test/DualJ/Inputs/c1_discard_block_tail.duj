@@ -1,0 +1,11 @@
+# C-1 closeout regression input: a `discard ... end` BLOCK in
+# TAIL POSITION of a Unit-typed function. Before the C-1 fix the
+# block's inner value escaped as the callable result and the Reference
+# Engine faulted ('Unit-typed callable staged a non-Unit result',
+# exit 6). After the fix the block completes as Unit and execution is
+# Normal.
+function main() -> Unit
+    discard
+        1 + 1
+    end
+end

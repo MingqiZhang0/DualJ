@@ -50,11 +50,26 @@ classifySourceProgramDiagnostic(SourceSyntaxDiagnosticKind kind) {
   case SourceSyntaxDiagnosticKind::ExpectedExpression:
   case SourceSyntaxDiagnosticKind::ExpectedIdentifier:
   case SourceSyntaxDiagnosticKind::ExpectedTypeReference:
+  case SourceSyntaxDiagnosticKind::ExpectedFieldInitializer:
   case SourceSyntaxDiagnosticKind::MissingEnd:
   case SourceSyntaxDiagnosticKind::UnmatchedElse:
   case SourceSyntaxDiagnosticKind::NestedStructDeclarationUnsupported:
+  // TYPE-FIRST 0.0.1: the colon-typed declaration spelling is removed
+  // source — a structural contradiction, never a warning or alias.
+  case SourceSyntaxDiagnosticKind::ColonDeclarationSyntaxRemoved:
+  // String v0 literal defects are structural source errors: the bytes
+  // contradict the frozen literal grammar/UTF-8 contract.
+  case SourceSyntaxDiagnosticKind::UnterminatedStringLiteral:
+  case SourceSyntaxDiagnosticKind::RawNewlineInStringLiteral:
+  case SourceSyntaxDiagnosticKind::UnknownStringEscape:
+  case SourceSyntaxDiagnosticKind::InvalidStringLiteralUtf8:
     return SourceProgramDiagnosticDisposition::SourceInvalid;
   }
+  // TD-02 closure: every classifier switch is intentionally exhaustive with
+  // no default, so a newly added enumerator trips -Wswitch at compile time.
+  // The abort is the fail-closed runtime backstop (an internal
+  // classification infrastructure failure), never a silent fallback.
+  std::abort();
 }
 
 SourceProgramDiagnosticDisposition
@@ -67,6 +82,8 @@ classifySourceProgramDiagnostic(SourceLexicalDiagnosticKind kind) {
   case SourceLexicalDiagnosticKind::CaptureSemanticsUnavailable:
     return SourceProgramDiagnosticDisposition::SemanticAnalysisUnavailable;
   }
+  // TD-02 closure: exhaustive switch, no default (see the syntax overload).
+  std::abort();
 }
 
 SourceProgramDiagnosticDisposition
@@ -107,9 +124,39 @@ classifySourceProgramDiagnostic(SourceDiagnosticKind kind) {
   case SourceDiagnosticKind::LifetimeViolation:
   case SourceDiagnosticKind::AliasConsumeConflict:
   case SourceDiagnosticKind::UseAfterConsume:
+  // DualJ STEP236-AFRESH: a stale argument authority is a source
+  // contradiction (the source consumed/retired the authority before the
+  // boundary), not a capability gap.
+  case SourceDiagnosticKind::ArgumentAuthorityExpired:
+  // DualJ PARAM-BOUNDARY-SURFACE: a missing or unexpected ownership
+  // transfer acknowledgement is a source-level contract violation, not
+  // a capability gap.
+  case SourceDiagnosticKind::MissingOwnershipTransferAcknowledgement:
+  case SourceDiagnosticKind::UnexpectedOwnershipTransferAcknowledgement:
   // The discardability authority proved the discard illegal: a contradiction,
   // not a knowledge gap.
   case SourceDiagnosticKind::DiscardForbidden:
+  // The frozen S() rule: the source names both a callable and a nominal
+  // for the zero-argument form — a source-level name conflict.
+  case SourceDiagnosticKind::AmbiguousCallConstructionHead:
+  // The frozen construction front-end rejected the source
+  // (unknown/duplicate/missing/out-of-order field, unknown nominal).
+  case SourceDiagnosticKind::InvalidConstruction:
+  // Struct v0 Closure S2: unknown field / invalid projection — a source
+  // defect, not a capability gap.
+  case SourceDiagnosticKind::FieldProjectionUnavailable:
+  case SourceDiagnosticKind::DuplicateResultAlternative:
+  case SourceDiagnosticKind::ResultAlternativeTypeMismatch:
+  case SourceDiagnosticKind::UnresolvedResultAlternatives:
+  case SourceDiagnosticKind::TryRequiresOneNormalAlternative:
+  case SourceDiagnosticKind::MissingErrorPropagationTarget:
+  case SourceDiagnosticKind::ResultHandlerMissingCase:
+  case SourceDiagnosticKind::ResultHandlerExtraCase:
+  case SourceDiagnosticKind::ResultHandlerDuplicateCase:
+  case SourceDiagnosticKind::ResultHandlerRoleMismatch:
+  case SourceDiagnosticKind::ResultHandlerTrivialOrdinaryCall:
+  case SourceDiagnosticKind::UnitResultBinder:
+  case SourceDiagnosticKind::DirectResultForwardingMismatch:
     return SourceProgramDiagnosticDisposition::SourceInvalid;
   // Recognized semantics the current compiler cannot certify.
   case SourceDiagnosticKind::AssignmentTransferUnavailable:
@@ -129,9 +176,14 @@ classifySourceProgramDiagnostic(SourceDiagnosticKind kind) {
   case SourceDiagnosticKind::ResultTransferUnavailable:
   case SourceDiagnosticKind::OwnershipTransferUnavailable:
   case SourceDiagnosticKind::ResultRelationUnavailable:
+  // Recognized construction semantics the current compiler cannot yet
+  // evaluate (Phase 5B.2): a capability gap, not a source defect.
+  case SourceDiagnosticKind::ConstructionEvaluationUnavailable:
   case SourceDiagnosticKind::AnalysisIncomplete:
     return SourceProgramDiagnosticDisposition::SemanticAnalysisUnavailable;
   }
+  // TD-02 closure: exhaustive switch, no default (see the syntax overload).
+  std::abort();
 }
 
 SourceProgramDiagnosticDisposition
@@ -144,6 +196,10 @@ classifySourceProgramDiagnostic(SourceContractFormationDiagnosticKind kind) {
   case SourceContractFormationDiagnosticKind::ContractViolation:
   case SourceContractFormationDiagnosticKind::OwnershipRequirementViolation:
   case SourceContractFormationDiagnosticKind::RecursiveContractMismatch:
+  // DualJ PARAM-BOUNDARY-SURFACE: an explicit source assertion that
+  // contradicts an explicitly supplied declared contract.
+  case SourceContractFormationDiagnosticKind::
+      BoundaryOwnershipDeclarationMismatch:
     return SourceProgramDiagnosticDisposition::SourceInvalid;
   // Evidence gaps and unsupported structures: capability boundaries. The
   // root-cause body diagnostic is classified on its own stream; when that
@@ -155,6 +211,8 @@ classifySourceProgramDiagnostic(SourceContractFormationDiagnosticKind kind) {
   case SourceContractFormationDiagnosticKind::CallableStructureUnavailable:
     return SourceProgramDiagnosticDisposition::SemanticAnalysisUnavailable;
   }
+  // TD-02 closure: exhaustive switch, no default (see the syntax overload).
+  std::abort();
 }
 
 SourceProgramDiagnosticDisposition
@@ -168,6 +226,8 @@ classifySourceProgramDiagnostic(SourceNominalFormationDiagnosticKind kind) {
   case SourceNominalFormationDiagnosticKind::RecursiveByValueTypeCycle:
     return SourceProgramDiagnosticDisposition::SourceInvalid;
   }
+  // TD-02 closure: exhaustive switch, no default (see the syntax overload).
+  std::abort();
 }
 
 CompilationUnitCheckStatus deriveCompilationUnitCheckStatus(
@@ -256,8 +316,34 @@ SourceProgramSemanticAnalysis analyzeDualJSourceProgramSemantics(
         declaredContracts) {
   SourceProgramSemanticAnalysis program;
   program.instanceId = issueProgramAnalysisInstanceId();
-  program.analysis =
-      analyzeDualJSourceProgram(source, authorities, declaredContracts);
+  // Step 240: the canonical factory runs the SAME production pipeline as
+  // analyzeDualJSourceProgram (identical stage order, identical lineage
+  // coupling) and additionally RETAINS the parse and nominal-construction
+  // resolution artifacts the pipeline consumed. Execution preparation
+  // projects authoritative facts from these retained artifacts; it never
+  // re-parses or re-resolves.
+  program.parsed =
+      std::make_shared<SourceParseResult>(parseDualJSource(source));
+  auto typeContext = std::make_unique<SourceProgramTypeContext>();
+  typeContext->formNominalTypes(*program.parsed);
+  program.analysis.typeContext = std::move(typeContext);
+  auto lexical = resolveSourceSyntaxLexically(*program.parsed);
+  program.constructions =
+      std::make_shared<SourceNominalConstructionResolution>(
+          resolveSourceNominalConstructions(*program.parsed, lexical,
+                                            *program.analysis.typeContext));
+  program.analysis.formation = formSourceCallableContracts(
+      *program.parsed, lexical, authorities, declaredContracts,
+      program.constructions.get(), *program.analysis.typeContext);
+  SourceSemanticAuthorities effective{authorities.callables,
+                                      authorities.discardability,
+                                      authorities.iteration,
+                                      authorities.canonicalCallables,
+                                      program.analysis.formation
+                                          .completeContractsSpan()};
+  program.analysis.program = analyzeDualJSourceResults(
+      *program.parsed, std::move(lexical), effective,
+      program.constructions.get(), *program.analysis.typeContext);
   program.unitStatus = deriveCompilationUnitCheckStatus(program.analysis);
   // Call edges come exclusively from the applied-call evidence recorded by
   // the whole-program result analysis (post Step 236 application). The
@@ -417,6 +503,9 @@ SourceEntryEligibility evaluateSourceEntryEligibility(
       !record->contract.has_value()) {
     eligibility.failures.push_back(
         SourceEntryEligibilityFailure::ContractIncomplete);
+  } else if (record->contract->hasNontrivialResultContract()) {
+    eligibility.failures.push_back(
+        SourceEntryEligibilityFailure::UnsupportedTerminationResult);
   } else if (semantics::callableCompletionAllowsNormal(
                  record->contract->completion()) &&
              record->contract->result().ownership ==
@@ -487,6 +576,10 @@ readinessDiagnosticForEligibilityFailure(
   case SourceEntryEligibilityFailure::BorrowedEntryResult:
     return SourceProgramReadinessDiagnosticKind::BorrowedEntryResult;
   }
+  // TD-02 closure: exhaustive switch, no default — a new
+  // SourceEntryEligibilityFailure enumerator trips -Wswitch at compile
+  // time; the abort is the fail-closed runtime backstop.
+  std::abort();
 }
 
 [[nodiscard]] std::string
@@ -508,6 +601,8 @@ readinessMessageForEligibilityFailure(SourceEntryEligibilityFailure failure) {
   case SourceEntryEligibilityFailure::BorrowedEntryResult:
     return "selected entry result is borrowed";
   }
+  // TD-02 closure: exhaustive switch, no default (see above).
+  std::abort();
 }
 
 } // namespace

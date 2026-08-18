@@ -1,0 +1,14 @@
+function sum_to(Int64 n) -> Int64
+    total = 0
+
+    while i = 0; i < n
+        i = i + 1
+        total = total + i
+    end
+
+    total
+end
+
+function main() -> Unit
+    println_int(sum_to(10))
+end

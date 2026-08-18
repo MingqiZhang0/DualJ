@@ -1,0 +1,5 @@
+function main() -> Unit
+    message = "Hello from DualJ"
+    println(message)
+    println(message)
+end

@@ -86,21 +86,21 @@ expect(bool condition,
 // nominal field.
 [[nodiscard]] std::unique_ptr<SourceProgramTypeContext> formedContext() {
   const auto parsed = parseDualJSource(R"duj(struct A
-  x: Float64
-  y: Int64
+  Float64 x
+  Int64 y
 end
 
 struct A2
-  x: Float64
-  y: Int64
+  Float64 x
+  Int64 y
 end
 
 struct B
-  x: Float64
+  Float64 x
 end
 
 struct Outer
-  a: A
+  A a
 end
 )duj");
   auto context = std::make_unique<SourceProgramTypeContext>();
@@ -195,7 +195,7 @@ bool foreignOwnerFieldRejected() {
 
   const auto parsedForeign =
       parseDualJSource(R"duj(struct B
-  x: Float64
+  Float64 x
 end
 )duj");
   SourceProgramTypeContext foreign;
@@ -230,8 +230,8 @@ bool invalidOrdinalRejected() {
 // projection; its partially formed schema is not a phantom entry.
 bool invalidDeclarationGrantsNoField() {
   const auto parsed = parseDualJSource(R"duj(struct Bad
-  x: Float64
-  x: Int64
+  Float64 x
+  Int64 x
 end
 )duj");
   SourceProgramTypeContext context;
@@ -404,7 +404,7 @@ bool emptyPathDoesNotCertifyMembership() {
 
   const auto parsedForeign =
       parseDualJSource(R"duj(struct B
-  x: Float64
+  Float64 x
 end
 )duj");
   SourceProgramTypeContext foreign;

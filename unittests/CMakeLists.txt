@@ -464,3 +464,505 @@ add_custom_target(check-dualj-phase4a-aggregate-evidence
   DEPENDS DualJPhase4AggregateEvidenceTests
   USES_TERMINAL
 )
+
+add_executable(DualJPhase5AConstructionActivationTests EXCLUDE_FROM_ALL
+  DualJ/Semantics/Phase5AConstructionActivationTest.cpp
+)
+
+target_link_libraries(DualJPhase5AConstructionActivationTests
+  PRIVATE
+    DualJSemantics
+)
+
+target_compile_features(DualJPhase5AConstructionActivationTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-phase5a-construction-activation
+  COMMAND $<TARGET_FILE:DualJPhase5AConstructionActivationTests>
+  DEPENDS DualJPhase5AConstructionActivationTests
+  USES_TERMINAL
+)
+
+add_executable(DualJPhase5AConstructionAuthorityTests EXCLUDE_FROM_ALL
+  DualJ/Source/Phase5AConstructionAuthorityTest.cpp
+)
+
+target_link_libraries(DualJPhase5AConstructionAuthorityTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJPhase5AConstructionAuthorityTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-phase5a-construction-authority
+  COMMAND $<TARGET_FILE:DualJPhase5AConstructionAuthorityTests>
+  DEPENDS DualJPhase5AConstructionAuthorityTests
+  USES_TERMINAL
+)
+
+add_executable(DualJPhase5B1NominalConstructionFrontendTests EXCLUDE_FROM_ALL
+  DualJ/Source/Phase5B1NominalConstructionFrontendTest.cpp
+)
+
+target_link_libraries(DualJPhase5B1NominalConstructionFrontendTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJPhase5B1NominalConstructionFrontendTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-phase5b1-nominal-construction-frontend
+  COMMAND $<TARGET_FILE:DualJPhase5B1NominalConstructionFrontendTests>
+  DEPENDS DualJPhase5B1NominalConstructionFrontendTests
+  USES_TERMINAL
+)
+
+add_executable(DualJPhase5B1AZeroClauseAuthorityTests EXCLUDE_FROM_ALL
+  DualJ/Source/Phase5B1AZeroClauseAuthorityTest.cpp
+)
+
+target_link_libraries(DualJPhase5B1AZeroClauseAuthorityTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJPhase5B1AZeroClauseAuthorityTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-phase5b1a-zero-clause-authority
+  COMMAND $<TARGET_FILE:DualJPhase5B1AZeroClauseAuthorityTests>
+  DEPENDS DualJPhase5B1AZeroClauseAuthorityTests
+  USES_TERMINAL
+)
+
+add_executable(DualJPhase5B2RealSourceConstructionTests EXCLUDE_FROM_ALL
+  DualJ/Source/Phase5B2RealSourceConstructionTest.cpp
+)
+
+target_link_libraries(DualJPhase5B2RealSourceConstructionTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJPhase5B2RealSourceConstructionTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-phase5b2-real-source-construction
+  COMMAND $<TARGET_FILE:DualJPhase5B2RealSourceConstructionTests>
+  DEPENDS DualJPhase5B2RealSourceConstructionTests
+  USES_TERMINAL
+)
+
+add_executable(DualJPhase5B2PublicationTests EXCLUDE_FROM_ALL
+  DualJ/Source/Phase5B2PublicationTest.cpp
+)
+
+target_link_libraries(DualJPhase5B2PublicationTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJPhase5B2PublicationTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-phase5b2-publication
+  COMMAND $<TARGET_FILE:DualJPhase5B2PublicationTests>
+  DEPENDS DualJPhase5B2PublicationTests
+  USES_TERMINAL
+)
+
+add_executable(DualJStructV0ClosureS1Tests EXCLUDE_FROM_ALL
+  DualJ/Source/StructV0ClosureS1Test.cpp
+)
+
+target_link_libraries(DualJStructV0ClosureS1Tests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJStructV0ClosureS1Tests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-struct-v0-s1
+  COMMAND $<TARGET_FILE:DualJStructV0ClosureS1Tests>
+  DEPENDS DualJStructV0ClosureS1Tests
+  USES_TERMINAL
+)
+
+add_executable(DualJStructV0ClosureS2Tests EXCLUDE_FROM_ALL
+  DualJ/Source/StructV0ClosureS2Test.cpp
+)
+
+target_link_libraries(DualJStructV0ClosureS2Tests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJStructV0ClosureS2Tests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-struct-v0-s2
+  COMMAND $<TARGET_FILE:DualJStructV0ClosureS2Tests>
+  DEPENDS DualJStructV0ClosureS2Tests
+  USES_TERMINAL
+)
+
+add_executable(DualJStructV0ClosureS3Tests EXCLUDE_FROM_ALL
+  DualJ/Source/StructV0ClosureS3Test.cpp
+)
+
+target_link_libraries(DualJStructV0ClosureS3Tests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJStructV0ClosureS3Tests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-struct-v0-s3
+  COMMAND $<TARGET_FILE:DualJStructV0ClosureS3Tests>
+  DEPENDS DualJStructV0ClosureS3Tests
+  USES_TERMINAL
+)
+
+add_executable(DualJStructV0ClosureS4Tests EXCLUDE_FROM_ALL
+  DualJ/Source/StructV0ClosureS4Test.cpp
+)
+
+target_link_libraries(DualJStructV0ClosureS4Tests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJStructV0ClosureS4Tests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-struct-v0-s4
+  COMMAND $<TARGET_FILE:DualJStructV0ClosureS4Tests>
+  DEPENDS DualJStructV0ClosureS4Tests
+  USES_TERMINAL
+)
+
+add_executable(DualJArgumentFreshnessTests EXCLUDE_FROM_ALL
+  DualJ/Source/ArgumentFreshnessTest.cpp
+)
+
+target_link_libraries(DualJArgumentFreshnessTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJArgumentFreshnessTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-argument-freshness
+  COMMAND $<TARGET_FILE:DualJArgumentFreshnessTests>
+  DEPENDS DualJArgumentFreshnessTests
+  USES_TERMINAL
+)
+
+add_executable(DualJParamBoundarySurfaceTests EXCLUDE_FROM_ALL
+  DualJ/Source/ParamBoundarySurfaceTest.cpp
+)
+
+target_link_libraries(DualJParamBoundarySurfaceTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJParamBoundarySurfaceTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-param-surface
+  COMMAND $<TARGET_FILE:DualJParamBoundarySurfaceTests>
+  DEPENDS DualJParamBoundarySurfaceTests
+  USES_TERMINAL
+)
+
+add_executable(DualJStructV0ClosureS5Tests EXCLUDE_FROM_ALL
+  DualJ/Source/StructV0ClosureS5Test.cpp
+)
+
+target_link_libraries(DualJStructV0ClosureS5Tests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJStructV0ClosureS5Tests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-struct-v0-s5
+  COMMAND $<TARGET_FILE:DualJStructV0ClosureS5Tests>
+  DEPENDS DualJStructV0ClosureS5Tests
+  USES_TERMINAL
+)
+
+# ---------------------------------------------------------------------------
+# TYPE-FIRST 0.0.1 mutation sugar semantic certificates
+# ---------------------------------------------------------------------------
+
+add_executable(DualJMutationSugarSemanticsTests EXCLUDE_FROM_ALL
+  DualJ/Source/MutationSugarSemanticsTest.cpp
+)
+
+target_link_libraries(DualJMutationSugarSemanticsTests
+  PRIVATE
+    DualJReferenceRuntime
+)
+
+target_compile_features(DualJMutationSugarSemanticsTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-mutation-sugar
+  COMMAND $<TARGET_FILE:DualJMutationSugarSemanticsTests>
+  DEPENDS DualJMutationSugarSemanticsTests
+  USES_TERMINAL
+)
+
+# ---------------------------------------------------------------------------
+# Step 240 reference execution core
+# ---------------------------------------------------------------------------
+
+add_executable(DualJReferenceRuntimeValueTests EXCLUDE_FROM_ALL
+  DualJ/Runtime/ReferenceRuntimeValueTest.cpp
+)
+
+target_link_libraries(DualJReferenceRuntimeValueTests
+  PRIVATE
+    DualJReferenceRuntime
+)
+
+target_compile_features(DualJReferenceRuntimeValueTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_executable(DualJReferenceExecutionTests EXCLUDE_FROM_ALL
+  DualJ/Runtime/ReferenceExecutionTest.cpp
+)
+
+target_link_libraries(DualJReferenceExecutionTests
+  PRIVATE
+    DualJReferenceRuntime
+)
+
+target_compile_features(DualJReferenceExecutionTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-reference-execution
+  COMMAND $<TARGET_FILE:DualJReferenceRuntimeValueTests>
+  COMMAND $<TARGET_FILE:DualJReferenceExecutionTests>
+  DEPENDS
+    DualJReferenceRuntimeValueTests
+    DualJReferenceExecutionTests
+  USES_TERMINAL
+)
+
+add_executable(DualJResultAlternativesV0Tests EXCLUDE_FROM_ALL
+  DualJ/Runtime/ResultAlternativesV0Test.cpp
+)
+
+target_link_libraries(DualJResultAlternativesV0Tests
+  PRIVATE
+    DualJReferenceRuntime
+)
+
+target_compile_features(DualJResultAlternativesV0Tests PRIVATE cxx_std_20)
+
+add_custom_target(check-dualj-result-alternatives-v0
+  COMMAND $<TARGET_FILE:DualJResultAlternativesV0Tests>
+  DEPENDS DualJResultAlternativesV0Tests
+  USES_TERMINAL
+)
+
+add_executable(DualJAdaptiveExecutionTimeFormatTests EXCLUDE_FROM_ALL
+  DualJ/Tool/AdaptiveExecutionTimeFormatTest.cpp
+)
+
+target_link_libraries(DualJAdaptiveExecutionTimeFormatTests
+  PRIVATE
+    DualJToolDriver
+)
+
+target_compile_features(DualJAdaptiveExecutionTimeFormatTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-execution-time-format
+  COMMAND $<TARGET_FILE:DualJAdaptiveExecutionTimeFormatTests>
+  DEPENDS DualJAdaptiveExecutionTimeFormatTests
+  USES_TERMINAL
+)
+
+add_executable(DualJToolLoggerTests EXCLUDE_FROM_ALL
+  DualJ/Tool/DualJToolLoggerTest.cpp
+)
+
+target_link_libraries(DualJToolLoggerTests
+  PRIVATE
+    DualJToolDriver
+)
+
+target_compile_features(DualJToolLoggerTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-tool-logger
+  COMMAND $<TARGET_FILE:DualJToolLoggerTests>
+  DEPENDS DualJToolLoggerTests
+  USES_TERMINAL
+)
+
+add_executable(DualJWhileInitializerExecutionTests EXCLUDE_FROM_ALL
+  DualJ/Runtime/WhileInitializerExecutionTest.cpp
+)
+
+target_link_libraries(DualJWhileInitializerExecutionTests
+  PRIVATE
+    DualJReferenceRuntime
+)
+
+target_compile_features(DualJWhileInitializerExecutionTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-while-initializer-execution
+  COMMAND $<TARGET_FILE:DualJWhileInitializerExecutionTests>
+  DEPENDS DualJWhileInitializerExecutionTests
+  USES_TERMINAL
+)
+
+add_executable(DualJLoopLocalLifetimeExecutionTests EXCLUDE_FROM_ALL
+  DualJ/Runtime/LoopLocalLifetimeExecutionTest.cpp
+)
+
+target_link_libraries(DualJLoopLocalLifetimeExecutionTests
+  PRIVATE
+    DualJReferenceRuntime
+)
+
+target_compile_features(DualJLoopLocalLifetimeExecutionTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-loop-local-lifetime-execution
+  COMMAND $<TARGET_FILE:DualJLoopLocalLifetimeExecutionTests>
+  DEPENDS DualJLoopLocalLifetimeExecutionTests
+  USES_TERMINAL
+)
+
+add_executable(DualJOccupiedSlotGuardTests EXCLUDE_FROM_ALL
+  DualJ/Runtime/OccupiedSlotGuardTest.cpp
+)
+
+target_link_libraries(DualJOccupiedSlotGuardTests
+  PRIVATE
+    DualJReferenceRuntime
+)
+
+target_compile_features(DualJOccupiedSlotGuardTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-occupied-slot-guard
+  COMMAND $<TARGET_FILE:DualJOccupiedSlotGuardTests>
+  DEPENDS DualJOccupiedSlotGuardTests
+  USES_TERMINAL
+)
+
+add_executable(DualJStringLiteralSyntaxTests EXCLUDE_FROM_ALL
+  DualJ/Source/StringLiteralSyntaxTest.cpp
+)
+
+target_link_libraries(DualJStringLiteralSyntaxTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJStringLiteralSyntaxTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-string-literal-syntax
+  COMMAND $<TARGET_FILE:DualJStringLiteralSyntaxTests>
+  DEPENDS DualJStringLiteralSyntaxTests
+  USES_TERMINAL
+)
+
+add_executable(DualJStringExecutionTests EXCLUDE_FROM_ALL
+  DualJ/Runtime/StringExecutionTest.cpp
+)
+
+target_link_libraries(DualJStringExecutionTests
+  PRIVATE
+    DualJReferenceRuntime
+)
+
+target_compile_features(DualJStringExecutionTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-string-execution
+  COMMAND $<TARGET_FILE:DualJStringExecutionTests>
+  DEPENDS DualJStringExecutionTests
+  USES_TERMINAL
+)
+
+add_executable(DualJStringStorageLifetimeTests EXCLUDE_FROM_ALL
+  DualJ/Runtime/StringStorageLifetimeTest.cpp
+)
+
+target_link_libraries(DualJStringStorageLifetimeTests
+  PRIVATE
+    DualJReferenceRuntime
+)
+
+target_compile_features(DualJStringStorageLifetimeTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-string-storage-lifetime
+  COMMAND $<TARGET_FILE:DualJStringStorageLifetimeTests>
+  DEPENDS DualJStringStorageLifetimeTests
+  USES_TERMINAL
+)

@@ -1,5 +1,12 @@
 # DualJ Struct 语义架构、生产路线与未来研究总纲
 
+> **Historical research record — Historical Syntax Epoch: pre-0.0.1.**
+> Code examples in this document may use pre-0.0.1 surface syntax (for
+> example colon-typed `name : Type` declarations or the `result`-era
+> handler spelling) and are **not** current executable DualJ authority.
+> The current 0.0.1 language surface is defined by the DLR under
+> `language-reference/source/docs/`.
+
 **文档状态：Current Architecture / Production Roadmap / Research Boundary**  
 **适用项目：DualJ**  
 **文件类型：Markdown**  

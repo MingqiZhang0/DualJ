@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>DualJ Language Reference 0.0.1</title>
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="topbar">
+      <button id="sidebarToggle" class="icon-button mobile-only" type="button" aria-label="Toggle navigation">Menu</button>
+      <a class="brand" href="#doc=language-reference/README.md">
+        <span class="brand-mark">DJ</span>
+        <span class="brand-text"><strong>DualJ Language Reference</strong><small>0.0.1 · local reader</small></span>
+      </a>
+      <div class="top-actions">
+        <button id="searchButton" class="search-trigger" type="button"><span>Search reference</span><kbd>Ctrl K</kbd></button>
+        <button id="themeToggle" class="icon-button" type="button" aria-label="Toggle theme">Theme</button>
+      </div>
+    </header>
+
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-inner">
+        <div class="sidebar-heading">Contents</div>
+        <nav id="navTree" class="nav-tree" aria-label="Reference navigation"></nav>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <div class="doc-column">
+        <div id="docMeta" class="doc-meta"></div>
+        <article id="docContent" class="markdown-body"></article>
+        <div class="doc-footer">
+          <a id="sourceLink" href="#" target="_blank" rel="noreferrer">Open source Markdown</a>
+        </div>
+      </div>
+    </main>
+
+    <aside class="toc-pane">
+      <div class="toc-inner">
+        <div class="toc-heading">On this page</div>
+        <nav id="toc" class="toc"></nav>
+      </div>
+    </aside>
+  </div>
+
+  <div id="searchOverlay" class="search-overlay" hidden>
+    <div class="search-dialog" role="dialog" aria-modal="true" aria-label="Search DualJ reference">
+      <div class="search-input-row">
+        <input id="searchInput" type="search" autocomplete="off" spellcheck="false" placeholder="Search syntax, types, ownership, statements...">
+        <button id="searchClose" class="icon-button" type="button">Close</button>
+      </div>
+      <div id="searchHint" class="search-hint">Type to search all reference pages and headings.</div>
+      <div id="searchResults" class="search-results"></div>
+    </div>
+  </div>
+
+  <script src="assets/content.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

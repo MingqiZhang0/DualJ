@@ -1,0 +1,15 @@
+function gcd(Int64 a, Int64 b) -> Int64
+    while a != b
+        if a < b
+            b -= a
+        else
+            a -= b
+        end
+    end
+
+    a
+end
+
+function main() -> Unit
+    println_int(gcd(48, 18))
+end

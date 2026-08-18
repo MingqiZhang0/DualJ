@@ -1,0 +1,41 @@
+function first() -> Int64
+    println_int(1)
+    10
+end
+
+function middle(Bool fail) -> Int64 ? Bool!
+    println_int(2)
+    if fail
+        false
+    else
+        20
+    end
+end
+
+function last() -> Int64
+    println_int(3)
+    30
+end
+
+function sink(Int64 a, Int64 b, Int64 c) -> Unit
+    println_int(4)
+end
+
+function callOrder() -> Unit ? Bool!
+    sink(first(), try middle(true), last())
+end
+
+function binaryOrder() -> Int64 ? Bool!
+    first() + try middle(true) + last()
+end
+
+function main() -> Unit
+    handle callOrder()
+    case Unit
+    case Bool!
+    end
+    handle binaryOrder()
+    case Int64
+    case Bool!
+    end
+end

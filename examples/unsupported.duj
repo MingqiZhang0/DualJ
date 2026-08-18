@@ -1,0 +1,7 @@
+function half(Int64 a, Int64 b) -> Int64
+    a / b
+end
+
+function main() -> Unit
+    discard half(10, 2)
+end

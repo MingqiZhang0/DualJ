@@ -406,7 +406,7 @@ contractOf(const SourceCallableContractFormationResult &formation,
     // A caller-retained parameter handed to a Consume callee is an
     // ownership violation: formation is Invalid, never an inferred Consume.
     const std::string_view source =
-        "function f(v : VectorFloat64) -> Unit\n"
+        "function f(VectorFloat64 v) -> Unit\n"
         "    discard take(v)\n"
         "end\n";
     const auto result = analyzeDualJSourceProgram(source, authorities);
@@ -425,7 +425,7 @@ contractOf(const SourceCallableContractFormationResult &formation,
     // Conditional nested Consume on a caller-retained parameter: no
     // MaybeConsume category exists; the body is invalid.
     const std::string_view source =
-        "function f(v : VectorFloat64, flag : Bool) -> Unit\n"
+        "function f(VectorFloat64 v, Bool flag) -> Unit\n"
         "    if flag\n"
         "        discard take(v)\n"
         "    end\n"
@@ -442,7 +442,7 @@ contractOf(const SourceCallableContractFormationResult &formation,
     // A reading helper over a Move-semantic vector stays CallerRetains +
     // Read: nothing infers Consume or Move from the argument type.
     const std::string_view source =
-        "function length_of(v : VectorFloat64) -> Float64\n"
+        "function length_of(VectorFloat64 v) -> Float64\n"
         "    read_out(v)\n"
         "end\n";
     const auto result = analyzeDualJSourceProgram(source, authorities);
@@ -460,10 +460,11 @@ contractOf(const SourceCallableContractFormationResult &formation,
   {
     // Declared Consume chain (typed declaration evidence): f.P0 is Consume,
     // the body forwards ownership to take, and the final contract is
-    // exactly the declared one.
+    // exactly the declared one. The frozen surface law requires the
+    // explicit call-site acknowledgement for the named owner v.
     const std::string_view source =
-        "function f(v : VectorFloat64) -> Unit\n"
-        "    discard take(v)\n"
+        "function f(VectorFloat64 v) -> Unit\n"
+        "    discard take(consuming v)\n"
         "end\n";
     auto parsed = parseDualJSource(source);
     auto lexical = resolveSourceSyntaxLexically(parsed);
@@ -480,7 +481,7 @@ contractOf(const SourceCallableContractFormationResult &formation,
                      {}, {}, {}, strictObservable(),
                      CallableCompletion::NormalOnly, std::nullopt});
     const auto formation =
-        formSourceCallableContracts(parsed, lexical, authorities, declared);
+        formSourceCallableContractsIntrinsicOnly(parsed, lexical, authorities, declared);
     ok &= expect(isComplete(formation, "f"));
     if (isComplete(formation, "f")) {
       const auto view = contractOf(formation, "f").publicView();
@@ -495,7 +496,7 @@ contractOf(const SourceCallableContractFormationResult &formation,
     // Declared Consume without any body move: ownership crossed at entry;
     // the body owes cleanup, not a "move proof".
     const std::string_view source =
-        "function f(v : VectorFloat64) -> Int64\n"
+        "function f(VectorFloat64 v) -> Int64\n"
         "    1\n"
         "end\n";
     auto parsed = parseDualJSource(source);
@@ -512,7 +513,7 @@ contractOf(const SourceCallableContractFormationResult &formation,
                      CallableCompletion::NormalOnly,
                      FunctionResultTransferMode::Copy});
     const auto formation =
-        formSourceCallableContracts(parsed, lexical, authorities, declared);
+        formSourceCallableContractsIntrinsicOnly(parsed, lexical, authorities, declared);
     ok &= expect(isComplete(formation, "f"));
     ++ownershipCases;
   }
@@ -522,10 +523,10 @@ contractOf(const SourceCallableContractFormationResult &formation,
     // helper whose body merely reads stays CallerRetains even when a
     // Consume callee exists in the same program.
     const std::string_view source =
-        "function reader(v : VectorFloat64) -> Float64\n"
+        "function reader(VectorFloat64 v) -> Float64\n"
         "    read_out(v)\n"
         "end\n"
-        "function sink(v : VectorFloat64) -> Unit\n"
+        "function sink(VectorFloat64 v) -> Unit\n"
         "    discard take(v)\n"
         "end\n";
     const auto result = analyzeDualJSourceProgram(source, authorities);
@@ -556,16 +557,16 @@ contractOf(const SourceCallableContractFormationResult &formation,
     std::vector<std::pair<CallableSymbolId, CanonicalCallableContract>>
         declared;
     declared.emplace_back(*symbol, std::move(declaredContract));
-    return formSourceCallableContracts(parsed, lexical, authorities,
+    return formSourceCallableContractsIntrinsicOnly(parsed, lexical, authorities,
                                        declared);
   };
 
   const std::string_view mutatingBody =
-      "function f(v : VectorFloat64) -> Unit\n"
+      "function f(VectorFloat64 v) -> Unit\n"
       "    discard touch(v)\n"
       "end\n";
   const std::string_view readingBody =
-      "function f(v : VectorFloat64) -> Float64\n"
+      "function f(VectorFloat64 v) -> Float64\n"
       "    read_out(v)\n"
       "end\n";
 
@@ -611,7 +612,7 @@ contractOf(const SourceCallableContractFormationResult &formation,
   {
     // Declared NormalOnly, body MayDiverge: invalid.
     const std::string_view divergingBody =
-        "function f(v : VectorFloat64) -> Float64\n"
+        "function f(VectorFloat64 v) -> Float64\n"
         "    if read_out(v) < 0.0\n"
         "        panic()\n"
         "    else\n"
@@ -651,7 +652,7 @@ contractOf(const SourceCallableContractFormationResult &formation,
     // Declared independent owned result, body proves a borrowed
     // parameter-rooted result: exact result facts mismatch, invalid.
     const std::string_view borrowingBody =
-        "function f(v : VectorFloat64) -> Float64\n"
+        "function f(VectorFloat64 v) -> Float64\n"
         "    head(v)\n"
         "end\n";
     const auto formation = runDeclared(
@@ -671,7 +672,7 @@ contractOf(const SourceCallableContractFormationResult &formation,
     // Declared borrowed view, body proves exactly that: valid; final
     // contract is the declared one.
     const std::string_view borrowingBody =
-        "function f(v : VectorFloat64) -> Float64\n"
+        "function f(VectorFloat64 v) -> Float64\n"
         "    head(v)\n"
         "end\n";
     const auto p0 = ContractParameterIndex{0};
@@ -708,7 +709,7 @@ contractOf(const SourceCallableContractFormationResult &formation,
   const auto authorities = authoritiesWith(externals);
 
   const std::string_view recursiveSource =
-      "function f(n : Int64) -> Int64\n"
+      "function f(Int64 n) -> Int64\n"
       "    if n == 0\n"
       "        0\n"
       "    else\n"
@@ -753,7 +754,7 @@ contractOf(const SourceCallableContractFormationResult &formation,
         declared;
     declared.emplace_back(*symbol, std::move(contract));
     const auto formation =
-        formSourceCallableContracts(parsed, lexical, authorities, declared);
+        formSourceCallableContractsIntrinsicOnly(parsed, lexical, authorities, declared);
     ok &= expect(isComplete(formation, "f"));
     ok &= expect(findRecord(formation, "f") != nullptr &&
                  findRecord(formation, "f")->selfCallObserved);
@@ -782,7 +783,7 @@ contractOf(const SourceCallableContractFormationResult &formation,
                      {}, {}, {}, strictObservable(),
                      CallableCompletion::NormalOnly, std::nullopt});
     const auto formation =
-        formSourceCallableContracts(parsed, lexical, authorities, declared);
+        formSourceCallableContractsIntrinsicOnly(parsed, lexical, authorities, declared);
     const auto *record = findRecord(formation, "f");
     ok &= expect(record != nullptr &&
                  record->state == SourceContractFormationState::Invalid);
@@ -797,7 +798,7 @@ contractOf(const SourceCallableContractFormationResult &formation,
     // A recursive helper whose body diverges on the self-call path needs a
     // MayDiverge provisional; a NormalOnly provisional mismatches.
     const std::string_view source =
-        "function f(n : Int64) -> Int64\n"
+        "function f(Int64 n) -> Int64\n"
         "    if n == 0\n"
         "        panic()\n"
         "    else\n"
@@ -811,7 +812,7 @@ contractOf(const SourceCallableContractFormationResult &formation,
         declared;
     declared.emplace_back(*symbol, provisional());
     const auto formation =
-        formSourceCallableContracts(parsed, lexical, authorities, declared);
+        formSourceCallableContractsIntrinsicOnly(parsed, lexical, authorities, declared);
     const auto *record = findRecord(formation, "f");
     ok &= expect(record != nullptr &&
                  record->state == SourceContractFormationState::Invalid);
@@ -823,8 +824,8 @@ contractOf(const SourceCallableContractFormationResult &formation,
     // g forms g on demand; g's body call back to f hits the active
     // analysis stack.
     const std::string_view source =
-        "function f(n : Int64) -> Int64\n"
-        "    function g(m : Int64) -> Int64\n"
+        "function f(Int64 n) -> Int64\n"
+        "    function g(Int64 m) -> Int64\n"
         "        f(m)\n"
         "    end\n"
         "    g(n)\n"
@@ -841,10 +842,10 @@ contractOf(const SourceCallableContractFormationResult &formation,
     // Forward reference: a call to a later-declared function stays
     // lexically unresolved; the contract table never hoists.
     const std::string_view source =
-        "function f(n : Int64) -> Int64\n"
+        "function f(Int64 n) -> Int64\n"
         "    g(n)\n"
         "end\n"
-        "function g(n : Int64) -> Int64\n"
+        "function g(Int64 n) -> Int64\n"
         "    n\n"
         "end\n";
     const auto result = analyzeDualJSourceProgram(source, authorities);
@@ -871,17 +872,25 @@ contractOf(const SourceCallableContractFormationResult &formation,
     // Unknown external callee: the caller's contract is Incomplete, never
     // Read/NoEscape/NormalOnly by default.
     const std::string_view source =
-        "function f(v : VectorFloat64) -> Float64\n"
+        "function f(VectorFloat64 v) -> Float64\n"
         "    mysterious(v)\n"
         "end\n";
     const auto result = analyzeDualJSourceProgram(source, authorities);
     const auto *record = findRecord(result.formation, "f");
     ok &= expect(record != nullptr &&
                  record->state == SourceContractFormationState::Incomplete);
-    ok &= expect(record != nullptr &&
-                 hasDiagnostic(*record,
-                               SourceContractFormationDiagnosticKind::
-                                   IncompleteBodyEvidence));
+    // TD-04 closure: the formation record is Incomplete but SILENT — the
+    // function stream already owns the UnknownCallable primary below, so no
+    // causally downstream IncompleteBodyEvidence cascade may be emitted.
+    ok &= expect(record != nullptr && record->diagnostics.empty());
+    bool unknownCallableDiagnosed = false;
+    for (const auto &function : result.program.functions)
+      if (function.name == "f")
+        for (const auto &diagnostic : function.diagnostics)
+          unknownCallableDiagnosed =
+              unknownCallableDiagnosed ||
+              diagnostic.kind == SourceDiagnosticKind::UnknownCallable;
+    ok &= expect(unknownCallableDiagnosed);
     ok &= expect(result.formation.completeContracts.empty());
     ++privateInferenceCases;
   }
@@ -896,7 +905,7 @@ contractOf(const SourceCallableContractFormationResult &formation,
     SourceSemanticAuthorities legacyAuthorities{legacy, discardability,
                                                 iteration, {}};
     const std::string_view source =
-        "function f(v : VectorFloat64) -> Float64\n"
+        "function f(VectorFloat64 v) -> Float64\n"
         "    shaky(v)\n"
         "end\n";
     const auto result = analyzeDualJSourceProgram(source, legacyAuthorities);
@@ -909,7 +918,7 @@ contractOf(const SourceCallableContractFormationResult &formation,
     // All-diverging callable: canonical AlwaysDiverges with no result type,
     // no fake Unit, no fake NormalOnly.
     const std::string_view source =
-        "function fail_always(v : VectorFloat64) -> Unit\n"
+        "function fail_always(VectorFloat64 v) -> Unit\n"
         "    panic()\n"
         "end\n";
     const auto result = analyzeDualJSourceProgram(source, authorities);
@@ -927,7 +936,7 @@ contractOf(const SourceCallableContractFormationResult &formation,
     // Normal Unit return is not divergence: Unit result type with a
     // normal-capable completion.
     const std::string_view source =
-        "function noop(v : VectorFloat64) -> Unit\n"
+        "function noop(VectorFloat64 v) -> Unit\n"
         "    ()\n"
         "end\n";
     const auto result = analyzeDualJSourceProgram(source, authorities);
@@ -958,14 +967,14 @@ contractOf(const SourceCallableContractFormationResult &formation,
     // Two nested callables with the same spelling in different scopes are
     // independent records keyed by distinct CallableSymbolIds.
     const std::string_view source =
-        "function outer_one(x : Float64) -> Float64\n"
-        "    function helper(y : Float64) -> Float64\n"
+        "function outer_one(Float64 x) -> Float64\n"
+        "    function helper(Float64 y) -> Float64\n"
         "        y + y\n"
         "    end\n"
         "    helper(x)\n"
         "end\n"
-        "function outer_two(x : Float64) -> Float64\n"
-        "    function helper(y : Float64) -> Float64\n"
+        "function outer_two(Float64 x) -> Float64\n"
+        "    function helper(Float64 y) -> Float64\n"
         "        y * y\n"
         "    end\n"
         "    helper(x)\n"
@@ -992,11 +1001,11 @@ contractOf(const SourceCallableContractFormationResult &formation,
     // Parameter spelling is not contract identity: renaming the parameter
     // leaves the canonical bytes unchanged.
     const std::string_view sourceA =
-        "function f(x : Float64) -> Float64\n"
+        "function f(Float64 x) -> Float64\n"
         "    x + x\n"
         "end\n";
     const std::string_view sourceB =
-        "function f(state : Float64) -> Float64\n"
+        "function f(Float64 state) -> Float64\n"
         "    state + state\n"
         "end\n";
     const auto resultA = analyzeDualJSourceProgram(sourceA, authorities);
@@ -1069,7 +1078,7 @@ struct PermutationCase {
         // The caller passes its own parameters in a permuted order; the
         // composed relation must land on the caller position whose
         // argument occupies the callee's related slot.
-        std::string source = "function f(a : VectorFloat64, b : VectorFloat64, c : VectorFloat64, d : VectorFloat64) -> VectorFloat64\n    pick(";
+        std::string source = "function f(VectorFloat64 a, VectorFloat64 b, VectorFloat64 c, VectorFloat64 d) -> VectorFloat64\n    pick(";
         for (std::size_t i = 0; i < 4; ++i) {
           if (i != 0)
             source += ", ";
@@ -1112,7 +1121,7 @@ struct PermutationCase {
     const auto externals = standardExternals();
     const auto localAuthorities = authoritiesWith(externals);
     const std::string_view source =
-        "function f(v : VectorFloat64) -> Float64\n"
+        "function f(VectorFloat64 v) -> Float64\n"
         "    head(make_vector())\n"
         "end\n";
     const auto result = analyzeDualJSourceProgram(source, localAuthorities);
@@ -1127,7 +1136,7 @@ struct PermutationCase {
     const auto externals = standardExternals();
     const auto localAuthorities = authoritiesWith(externals);
     const std::string_view source =
-        "function f(v : VectorFloat64) -> VectorFloat64\n"
+        "function f(VectorFloat64 v) -> VectorFloat64\n"
         "    make_vector()\n"
         "end\n";
     const auto result = analyzeDualJSourceProgram(source, localAuthorities);
@@ -1172,7 +1181,7 @@ struct PermutationCase {
             FunctionResultTransferMode::Move}});
     const auto localAuthorities = authoritiesWith(externals);
     for (const auto &order : permutations) {
-      std::string source = "function f(a : VectorFloat64, b : VectorFloat64, c : VectorFloat64, d : VectorFloat64) -> Unit\n    discard poke(";
+      std::string source = "function f(VectorFloat64 a, VectorFloat64 b, VectorFloat64 c, VectorFloat64 d) -> Unit\n    discard poke(";
       for (std::size_t i = 0; i < 4; ++i) {
         if (i != 0)
           source += ", ";
@@ -1198,7 +1207,7 @@ struct PermutationCase {
       }
     }
     // Mutating an owned local does not mark any parameter.
-    std::string source = "function f(a : VectorFloat64, b : VectorFloat64, c : VectorFloat64, d : VectorFloat64) -> Unit\n    u = make_vector()\n    discard poke(a, b, u, d)\nend\n";
+    std::string source = "function f(VectorFloat64 a, VectorFloat64 b, VectorFloat64 c, VectorFloat64 d) -> Unit\n    u = make_vector()\n    discard poke(a, b, u, d)\nend\n";
     // slot 2 receives the local; slots 0,1,3 receive params a,b,d (Read).
     // Rebuild callee for this slot with Mutate only at `slot`.
     // (Only slot==2 places the local in the mutating position here.)
@@ -1229,10 +1238,10 @@ struct PermutationCase {
   const auto authorities = authoritiesWith(externals);
 
   const std::array<std::string_view, 2> bodies{
-      "function f(v : VectorFloat64) -> Float64\n"
+      "function f(VectorFloat64 v) -> Float64\n"
       "    read_out(v)\n"
       "end\n",
-      "function f(v : VectorFloat64) -> Unit\n"
+      "function f(VectorFloat64 v) -> Unit\n"
       "    discard touch(v)\n"
       "end\n",
   };
@@ -1270,7 +1279,7 @@ struct PermutationCase {
                     ? std::optional<FunctionResultTransferMode>{}
                     : std::optional<FunctionResultTransferMode>{
                           FunctionResultTransferMode::Copy}});
-        const auto formation = formSourceCallableContracts(parsed, lexical,
+        const auto formation = formSourceCallableContractsIntrinsicOnly(parsed, lexical,
                                                            authorities,
                                                            declared);
         const auto *record = findRecord(formation, "f");
@@ -1307,25 +1316,25 @@ struct PermutationCase {
 
   constexpr std::size_t chainLength = 300;
   std::string source =
-      "function f0(x : Float64) -> Float64\n"
+      "function f0(Float64 x) -> Float64\n"
       "    x + 1.0\n"
       "end\n";
   for (std::size_t i = 1; i < chainLength; ++i) {
     source += "function f" + std::to_string(i) +
-              "(x : Float64) -> Float64\n"
+              "(Float64 x) -> Float64\n"
               "    f" +
               std::to_string(i - 1) + "(x) + 1.0\n"
                                       "end\n";
   }
   // A branch body, a rebind, and a mutation mixed in.
   source +=
-      "function branchy(v : VectorFloat64, flag : Bool) -> Unit\n"
+      "function branchy(VectorFloat64 v, Bool flag) -> Unit\n"
       "    if flag\n"
       "        discard touch(v)\n"
       "    end\n"
       "    ()\n"
       "end\n"
-      "function scalar_rebind(x : Int64) -> Int64\n"
+      "function scalar_rebind(Int64 x) -> Int64\n"
       "    x = 3\n"
       "    x\n"
       "end\n";
@@ -1382,7 +1391,7 @@ struct PermutationCase {
 
   // Declared -> Analyzing -> Complete.
   {
-    const auto result = analyzeDualJSourceProgram("function f(x : Float64) -> Float64\n    x\nend\n", authorities);
+    const auto result = analyzeDualJSourceProgram("function f(Float64 x) -> Float64\n    x\nend\n", authorities);
     const auto *record = findRecord(result.formation, "f");
     ok &= expect(record != nullptr &&
                  record->state == SourceContractFormationState::Complete);
@@ -1390,7 +1399,7 @@ struct PermutationCase {
   }
   // Declared -> Analyzing -> Incomplete (unknown callee gap).
   {
-    const auto result = analyzeDualJSourceProgram("function f(x : Float64) -> Float64\n    nowhere(x)\nend\n",
+    const auto result = analyzeDualJSourceProgram("function f(Float64 x) -> Float64\n    nowhere(x)\nend\n",
         authorities);
     const auto *record = findRecord(result.formation, "f");
     ok &= expect(record != nullptr &&
@@ -1400,7 +1409,7 @@ struct PermutationCase {
   }
   // Declared -> Analyzing -> Invalid (ownership violation).
   {
-    const auto result = analyzeDualJSourceProgram("function f(v : VectorFloat64) -> Unit\n    discard take(v)\nend\n",
+    const auto result = analyzeDualJSourceProgram("function f(VectorFloat64 v) -> Unit\n    discard take(v)\nend\n",
         authorities);
     const auto *record = findRecord(result.formation, "f");
     ok &= expect(record != nullptr &&
@@ -1410,7 +1419,7 @@ struct PermutationCase {
   }
   // Declared -> Analyzing -> Unavailable (recursion without provisional).
   {
-    const auto result = analyzeDualJSourceProgram("function f(n : Int64) -> Int64\n    f(n)\nend\n", authorities);
+    const auto result = analyzeDualJSourceProgram("function f(Int64 n) -> Int64\n    f(n)\nend\n", authorities);
     const auto *record = findRecord(result.formation, "f");
     ok &= expect(record != nullptr &&
                  record->state == SourceContractFormationState::Unavailable);
@@ -1419,7 +1428,7 @@ struct PermutationCase {
   // Declared -> AnalyzingWithProvisional -> Complete.
   {
     const std::string_view source =
-        "function f(n : Int64) -> Int64\n    f(n)\nend\n";
+        "function f(Int64 n) -> Int64\n    f(n)\nend\n";
     auto parsed = parseDualJSource(source);
     auto lexical = resolveSourceSyntaxLexically(parsed);
     const auto symbol = findFunctionSymbol(lexical, "f");
@@ -1434,7 +1443,7 @@ struct PermutationCase {
                      CallableCompletion::NormalOnly,
                      FunctionResultTransferMode::Copy});
     const auto formation =
-        formSourceCallableContracts(parsed, lexical, authorities, declared);
+        formSourceCallableContractsIntrinsicOnly(parsed, lexical, authorities, declared);
     const auto *record = findRecord(formation, "f");
     ok &= expect(record != nullptr &&
                  record->state == SourceContractFormationState::Complete &&
@@ -1446,7 +1455,7 @@ struct PermutationCase {
   // resolvable: an Invalid record is never published.
   {
     const std::string_view source =
-        "function f(n : Int64) -> Int64\n    f(n)\nend\n";
+        "function f(Int64 n) -> Int64\n    f(n)\nend\n";
     auto parsed = parseDualJSource(source);
     auto lexical = resolveSourceSyntaxLexically(parsed);
     const auto symbol = findFunctionSymbol(lexical, "f");
@@ -1461,7 +1470,7 @@ struct PermutationCase {
                      {}, {}, {}, strictObservable(),
                      CallableCompletion::NormalOnly, std::nullopt});
     const auto formation =
-        formSourceCallableContracts(parsed, lexical, authorities, declared);
+        formSourceCallableContractsIntrinsicOnly(parsed, lexical, authorities, declared);
     const auto *record = findRecord(formation, "f");
     ok &= expect(record != nullptr &&
                  record->state == SourceContractFormationState::Invalid);

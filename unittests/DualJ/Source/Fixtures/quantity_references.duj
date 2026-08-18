@@ -1,4 +1,4 @@
-function quantity_references()
+function quantity_references() -> Int64
   \\psi = 1
   \\psi_{0} = 2
   \\psi_[0]

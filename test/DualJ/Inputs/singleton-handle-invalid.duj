@@ -1,0 +1,10 @@
+function ordinary() -> Int64
+    42
+end
+
+function main() -> Unit
+    handle ordinary()
+    case Int64 value
+        println_int(value)
+    end
+end

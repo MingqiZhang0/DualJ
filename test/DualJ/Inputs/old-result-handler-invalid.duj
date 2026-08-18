@@ -1,0 +1,12 @@
+function choose() -> Int64 ? String!
+    42
+end
+
+function main() -> Unit
+    result choose()
+    case Int64 value
+        println_int(value)
+    case String! error
+        println(error)
+    end
+end

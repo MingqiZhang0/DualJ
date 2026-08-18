@@ -1,3 +1,3 @@
-function discard_tail()
+function discard_tail() -> Unit
     discard 1
 end

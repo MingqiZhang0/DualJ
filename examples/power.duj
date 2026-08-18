@@ -1,0 +1,14 @@
+function power(Int64 base, Int64 exponent) -> Int64
+    Int64 value = 1
+
+    while Int64 i = 0; i < exponent
+        value *= base
+        i++
+    end
+
+    value
+end
+
+function main() -> Unit
+    println_int(power(3, 5))
+end

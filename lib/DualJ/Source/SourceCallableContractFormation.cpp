@@ -8,6 +8,7 @@
 #include "DualJ/Semantics/ContractProjection.h"
 #include "DualJ/Semantics/ContractProjectionReadiness.h"
 #include "DualJ/Semantics/FunctionBoundaryAnalysis.h"
+#include "DualJ/Source/SourceNominalConstruction.h"
 #include "DualJ/Semantics/FunctionCompletionAnalysis.h"
 #include "DualJ/Semantics/FunctionResultProjectionBridge.h"
 #include "DualJ/Semantics/NumericContractAnalysis.h"
@@ -31,6 +32,8 @@ namespace {
 struct FormationWorkItem {
   const SourceSyntaxNode *node = nullptr;
   semantics::FunctionSignatureSemantic signature{{}};
+  std::vector<semantics::FunctionResultAlternative> resultAlternatives;
+  bool sourceAlternativeContract = false;
   bool declarationComplete = false;
 };
 
@@ -123,8 +126,11 @@ public:
       std::span<const std::pair<CallableSymbolId,
                                 semantics::CanonicalCallableContract>>
           declaredContracts,
+      const SourceNominalConstructionResolution *constructions,
+      const SourceProgramTypeContext *typeContext,
       SourceCallableContractFormationResult &result)
       : parsed_(parsed), lexical_(lexical), authorities_(authorities),
+        constructions_(constructions), typeContext_(typeContext),
         result_(result), authority_(*this, authorities) {
     seed(declaredContracts);
   }
@@ -194,6 +200,17 @@ private:
         SourceContractFormationDiagnostic{kind, record.span, std::move(message)});
   }
 
+  // TD-04 closure: a completeness-derived formation diagnostic is PRIMARY
+  // evidence only when nothing upstream already explained the gap — the
+  // parse is complete AND the body analysis reported no diagnostic of its
+  // own. Otherwise the record still becomes Incomplete, but the syntax or
+  // function stream already owns the user-facing primary and the formation
+  // stream stays silent instead of cascading "knowledge-incomplete" noise.
+  [[nodiscard]] bool bodyEvidenceGapIsPrimary(
+      const SourceFunctionResultAnalysis &analysis) const {
+    return parsed_.complete() && analysis.diagnostics.empty();
+  }
+
   void seed(
       std::span<const std::pair<CallableSymbolId,
                                 semantics::CanonicalCallableContract>>
@@ -214,9 +231,18 @@ private:
       record.callable = callable->id;
       record.name = callable->name;
       record.span = callable->span;
+      // The declared contract (when present) is declaration evidence:
+      // its boundary ownership supplies the signature entry disposition,
+      // exactly like prepareFrame. The frozen default for an undeclared
+      // parameter remains Borrow.
+      const semantics::CanonicalCallableContract *declaredHere = nullptr;
+      for (const auto &[symbol, contract] : declaredContracts)
+        if (symbol == record.symbol &&
+            semantics::isCanonicalCallableContractWellFormed(contract))
+          declaredHere = &contract;
       FormationWorkItem item;
       item.node = node;
-      seedDeclarationEvidence(record, item);
+      seedDeclarationEvidence(record, item, declaredHere);
       indexBySymbol_[record.symbol.value()] = result_.records.size();
       result_.records.push_back(std::move(record));
       items_.push_back(std::move(item));
@@ -240,14 +266,16 @@ private:
         record.state = SourceContractFormationState::Declared;
   }
 
-  // Declaration evidence comes from the source signature only: parameter
-  // types resolve through the closed v0 type authority, and every ordinary
-  // parameter carries the frozen source declaration semantics that an
-  // unmarked parameter is a Borrow (caller-retained) entry. Consume would
-  // require an explicit declaration authority whose source spelling is not
-  // yet frozen; it is never inferred and never defaulted here.
-  void seedDeclarationEvidence(SourceCallableContractFormationRecord &record,
-                               FormationWorkItem &item) {
+  // Declaration evidence comes from the source signature plus the
+  // declared canonical contract when one exists: parameter types resolve
+  // through the shared type authority, and every parameter carries the
+  // frozen source declaration semantics that an unmarked parameter is a
+  // Borrow (caller-retained) entry. A declared contract's
+  // OwnershipTransferred boundary supplies the Consume entry disposition
+  // — declaration evidence, never inference, never a source default.
+  void seedDeclarationEvidence(
+      SourceCallableContractFormationRecord &record, FormationWorkItem &item,
+      const semantics::CanonicalCallableContract *declaredContract) {
     bool complete = true;
     std::vector<semantics::FunctionParameterSemantic> parameters;
     for (std::size_t i = 0; i < item.node->parameters.size(); ++i) {
@@ -260,7 +288,8 @@ private:
         complete = false;
         continue;
       }
-      const auto type = resolveSourceSemanticType(*parameter.type);
+      const auto type =
+          resolveSourceSemanticType(*parameter.type, typeContext_);
       if (!type.has_value() ||
           type->kind != semantics::FunctionResultValueTypeKind::Mvm) {
         diagnose(record,
@@ -270,16 +299,93 @@ private:
         complete = false;
         continue;
       }
+      // PARAM-BOUNDARY-SURFACE: the contextual `consuming` modifier
+      // is declaration evidence exactly like a declared contract's
+      // OwnershipTransferred boundary. The frozen unmarked default
+      // remains Borrow and the typed declared-contract path remains
+      // valid (a declared contract may still supply Consume for an
+      // unmarked source parameter). An EXPLICIT source assertion and an
+      // explicit declared fact must agree — never two competing
+      // ownership authorities.
+      const bool declaredConsume =
+          declaredContract != nullptr &&
+          i < declaredContract->parameters().size() &&
+          declaredContract->parameters()[i].boundaryOwnership ==
+              semantics::BoundaryOwnership::OwnershipTransferred;
+      const bool declaredRetains =
+          declaredContract != nullptr &&
+          i < declaredContract->parameters().size() &&
+          declaredContract->parameters()[i].boundaryOwnership ==
+              semantics::BoundaryOwnership::CallerRetains;
+      if (parameter.consumingModifier && declaredRetains) {
+        diagnose(record,
+                 SourceContractFormationDiagnosticKind::
+                     BoundaryOwnershipDeclarationMismatch,
+                 "source declares a consuming parameter but the declared "
+                 "contract keeps caller ownership of this slot");
+        complete = false;
+      }
+      const auto disposition =
+          parameter.consumingModifier || declaredConsume
+              ? semantics::FunctionParameterEntryDisposition::Consume
+              : semantics::FunctionParameterEntryDisposition::Borrow;
       parameters.push_back(semantics::FunctionParameterSemantic{
           semantics::FunctionParameterIndex{static_cast<std::uint32_t>(i)},
-          *type->mvmType, semantics::FunctionParameterEntryDisposition::Borrow});
+          *type->mvmType, disposition});
     }
     semantics::FunctionResultExpectation expectation =
         semantics::FunctionResultExpectation::infer();
-    if (item.node->resultType.has_value()) {
-      const auto type = resolveSourceSemanticType(*item.node->resultType);
+    if (!item.node->resultAlternatives.empty()) {
+      for (const auto &syntax : item.node->resultAlternatives) {
+        const auto type =
+            resolveSourceSemanticType(syntax.payloadType, typeContext_);
+        if (!type.has_value()) {
+          diagnose(record,
+                   SourceContractFormationDiagnosticKind::
+                       MissingDeclarationEvidence,
+                   "result alternative type has no resolved semantic type");
+          complete = false;
+          continue;
+        }
+        bool duplicate = false;
+        for (const auto &existing : item.resultAlternatives)
+          if (existing.payloadType == *type) {
+            duplicate = true;
+            break;
+          }
+        if (duplicate) {
+          diagnose(record,
+                   SourceContractFormationDiagnosticKind::ContractViolation,
+                   "duplicate canonical result payload type in function contract");
+          complete = false;
+          continue;
+        }
+        item.resultAlternatives.push_back(
+            semantics::FunctionResultAlternative{
+                *type,
+                syntax.role == SourceResultAlternativeRole::Error
+                    ? semantics::FunctionResultAlternativeRole::Error
+                    : semantics::FunctionResultAlternativeRole::Normal,
+                syntax.sourceOrder});
+      }
+      if (item.resultAlternatives.size() == 1 &&
+          item.resultAlternatives.front().role ==
+              semantics::FunctionResultAlternativeRole::Normal)
+        expectation = semantics::FunctionResultExpectation::explicitType(
+            item.resultAlternatives.front().payloadType);
+      item.sourceAlternativeContract =
+          item.resultAlternatives.size() != 1 ||
+          (!item.resultAlternatives.empty() &&
+           item.resultAlternatives.front().role ==
+               semantics::FunctionResultAlternativeRole::Error);
+    } else if (item.node->resultType.has_value()) {
+      const auto type =
+          resolveSourceSemanticType(*item.node->resultType, typeContext_);
       if (type.has_value()) {
         expectation = semantics::FunctionResultExpectation::explicitType(*type);
+        item.resultAlternatives.push_back(
+            semantics::FunctionResultAlternative{
+                *type, semantics::FunctionResultAlternativeRole::Normal, 0});
       } else {
         diagnose(record,
                  SourceContractFormationDiagnosticKind::
@@ -287,10 +393,60 @@ private:
                  "result type reference has no resolved semantic type");
         complete = false;
       }
+    } else {
+      // FUNCTION-HEADER MIGRATION 0.0.1: every ordinary function requires
+      // an explicit result type. This branch is defensive — the parser
+      // always attaches a result TypeExpr to Function nodes, so it is
+      // unreachable from ordinary source — and it fails closed instead
+      // of falling back to source-level result inference.
+      diagnose(record,
+               SourceContractFormationDiagnosticKind::
+                   MissingDeclarationEvidence,
+               "function declaration requires an explicit result type");
+      complete = false;
     }
     item.signature =
         semantics::FunctionSignatureSemantic{std::move(parameters), expectation};
     item.declarationComplete = complete;
+  }
+
+  [[nodiscard]] std::optional<semantics::CanonicalCallableContract>
+  sourceAlternativeContract(const FormationWorkItem &item) const {
+    if (!item.sourceAlternativeContract || item.resultAlternatives.empty())
+      return std::nullopt;
+    std::vector<semantics::FunctionResultValueType> parameterTypes;
+    std::vector<semantics::ParameterContract> parameters;
+    const auto signature = item.signature.view();
+    for (const auto &parameter : signature.parameters) {
+      parameterTypes.push_back(
+          semantics::FunctionResultValueType::mvm(parameter.type));
+      const bool consumed = parameter.entryDisposition ==
+                            semantics::FunctionParameterEntryDisposition::Consume;
+      parameters.push_back(semantics::ParameterContract{
+          semantics::ContractParameterIndex{parameter.parameter.value()},
+          consumed ? semantics::BoundaryOwnership::OwnershipTransferred
+                   : semantics::BoundaryOwnership::CallerRetains,
+          consumed ? std::optional<semantics::AccessPermission>{}
+                   : std::optional<semantics::AccessPermission>{
+                         semantics::AccessPermission::Mutate},
+          semantics::ShapePermission::MayChangeShape,
+          semantics::StoragePermission::MayReplaceStorage});
+    }
+    semantics::CanonicalCallableContract contract{
+        std::move(parameterTypes), std::nullopt, std::move(parameters),
+        semantics::ResultContract{
+            semantics::ResultOwnership::Owned,
+            semantics::ResultRelation::semanticallyIndependent()},
+        {}, {}, {},
+        semantics::ObservableSemantics{
+            semantics::IoPermission::MayIO,
+            semantics::PanicPermission::MayPanic,
+            semantics::NumericContract::Strict},
+        semantics::CallableCompletion::NormalOnly, std::nullopt,
+        item.resultAlternatives};
+    if (!semantics::isCanonicalCallableContractWellFormed(contract))
+      return std::nullopt;
+    return contract;
   }
 
   [[nodiscard]] CallableResolution
@@ -322,20 +478,42 @@ private:
       record.state = SourceContractFormationState::Incomplete;
       return;
     }
+    if (item.sourceAlternativeContract && !record.declared.has_value()) {
+      record.declared = sourceAlternativeContract(item);
+      if (!record.declared.has_value()) {
+        record.state = SourceContractFormationState::Incomplete;
+        // TD-04: on an incomplete parse the syntax stream already owns the
+        // primary; this stays silent instead of cascading.
+        if (parsed_.complete())
+          diagnose(record,
+                   SourceContractFormationDiagnosticKind::
+                       MissingDeclarationEvidence,
+                   "result-alternative contract transport could not be formed");
+        return;
+      }
+    }
     activeStack_.push_back(record.symbol);
     record.state = record.declared.has_value()
                        ? SourceContractFormationState::AnalyzingWithProvisional
                        : SourceContractFormationState::Analyzing;
 
+    // Phase 5B.2-R1: the SAME construction resolution and type context
+    // lineage flows into per-function contract formation. A production
+    // construction-aware caller always passes both; without them,
+    // construction bodies stay fail-closed (never silently downgraded).
+    // TD-01: the mode was validated at the public formSourceCallableContracts
+    // boundary; the machinery forwards it through the detail entries.
     SourceControlFlowAnalysisResult flowSet;
-    if (auto flow = analyzeSourceFunctionControlFlow(
+    if (auto flow = detail::analyzeSourceFunctionControlFlowImpl(
             *item.node, lexical_, authority_,
-            record.declared.has_value() ? &*record.declared : nullptr))
+            record.declared.has_value() ? &*record.declared : nullptr,
+            constructions_, typeContext_))
       flowSet.functions.push_back(std::move(*flow));
-    auto analysis = analyzeDualJSourceFunctionResult(
+    auto analysis = detail::analyzeDualJSourceFunctionResultImpl(
         authorities_, authority_, lexical_, flowSet, *item.node,
         parsed_.complete(),
-        record.declared.has_value() ? &*record.declared : nullptr);
+        record.declared.has_value() ? &*record.declared : nullptr,
+        constructions_, typeContext_);
 
     activeStack_.pop_back();
 
@@ -373,11 +551,30 @@ private:
         return;
       case SourceDiagnosticKind::LifetimeViolation:
       case SourceDiagnosticKind::CallArgumentMismatch:
+      // DualJ STEP236-AFRESH: a body that applies a stale argument
+      // authority contradicts its own evidence (the Step-236 family).
+      case SourceDiagnosticKind::ArgumentAuthorityExpired:
       case SourceDiagnosticKind::ResultRelationUnavailable:
       case SourceDiagnosticKind::InvalidBorrowedResultEscape:
       case SourceDiagnosticKind::ConsumedParameterBorrowedResult:
       case SourceDiagnosticKind::ExplicitResultTypeMismatch:
       case SourceDiagnosticKind::ResultTypeConflict:
+      case SourceDiagnosticKind::DuplicateResultAlternative:
+      case SourceDiagnosticKind::ResultAlternativeTypeMismatch:
+      case SourceDiagnosticKind::UnresolvedResultAlternatives:
+      case SourceDiagnosticKind::TryRequiresOneNormalAlternative:
+      case SourceDiagnosticKind::MissingErrorPropagationTarget:
+      case SourceDiagnosticKind::ResultHandlerMissingCase:
+      case SourceDiagnosticKind::ResultHandlerExtraCase:
+      case SourceDiagnosticKind::ResultHandlerDuplicateCase:
+      case SourceDiagnosticKind::ResultHandlerRoleMismatch:
+      // TD-04 closure: the trivial-protocol rejection is the SAME class of
+      // body-level contract contradiction as its sibling handler diagnostics
+      // above. Keeping it out of this switch used to let formation fall
+      // through to a causally downstream "knowledge-incomplete" cascade.
+      case SourceDiagnosticKind::ResultHandlerTrivialOrdinaryCall:
+      case SourceDiagnosticKind::UnitResultBinder:
+      case SourceDiagnosticKind::DirectResultForwardingMismatch:
         record.state = SourceContractFormationState::Invalid;
         diagnose(record,
                  provisionalContradicted
@@ -392,9 +589,24 @@ private:
     }
     if (!analysis.evidence.has_value()) {
       record.state = SourceContractFormationState::Incomplete;
-      diagnose(record,
-               SourceContractFormationDiagnosticKind::IncompleteBodyEvidence,
-               "function body result evidence is unavailable");
+      if (bodyEvidenceGapIsPrimary(analysis))
+        diagnose(record,
+                 SourceContractFormationDiagnosticKind::IncompleteBodyEvidence,
+                 "function body result evidence is unavailable");
+      return;
+    }
+
+    if (item.sourceAlternativeContract) {
+      if (analysis.coverage != semantics::FunctionExitCoverage::Complete) {
+        record.state = SourceContractFormationState::Incomplete;
+        if (bodyEvidenceGapIsPrimary(analysis))
+          diagnose(record,
+                   SourceContractFormationDiagnosticKind::IncompleteBodyEvidence,
+                   "result-alternative body coverage is incomplete");
+        return;
+      }
+      record.contract = *record.declared;
+      record.state = SourceContractFormationState::Complete;
       return;
     }
 
@@ -678,9 +890,12 @@ private:
     switch (failure.kind) {
     case semantics::ContractProjectionFailureKind::KnowledgeIncomplete:
       record.state = SourceContractFormationState::Incomplete;
-      diagnose(record,
-               SourceContractFormationDiagnosticKind::IncompleteBodyEvidence,
-               "callable body evidence is knowledge-incomplete");
+      // TD-04: silent when the syntax or function stream already owns the
+      // primary; only a genuinely unexplained knowledge gap is diagnosed.
+      if (bodyEvidenceGapIsPrimary(analysis))
+        diagnose(record,
+                 SourceContractFormationDiagnosticKind::IncompleteBodyEvidence,
+                 "callable body evidence is knowledge-incomplete");
       return std::nullopt;
     case semantics::ContractProjectionFailureKind::NotRepresentable:
       if (semantics::isFunctionCompletionAllDiverging(evidence.completion))
@@ -994,11 +1209,21 @@ private:
     if (!normalWithinEnvelope || !divergenceWithinEnvelope)
       return std::string{"declared completion envelope is exceeded by body "
                          "evidence"};
-    if (declared.resultType() != candidate.resultType())
-      return std::string{"declared result type differs from body evidence"};
-    if (declared.resultTransfer() != candidate.resultTransfer())
-      return std::string{"declared result transfer differs from body "
-                         "evidence"};
+    if (declared.hasNontrivialResultContract() ||
+        candidate.hasNontrivialResultContract()) {
+      if (!declared.hasNontrivialResultContract() ||
+          !candidate.hasNontrivialResultContract() ||
+          !declared.hasSameResultProtocol(candidate))
+        return std::string{
+            "declared result alternatives differ from body evidence"};
+    } else {
+      if (declared.ordinaryResultType() != candidate.ordinaryResultType())
+        return std::string{"declared result type differs from body evidence"};
+      if (declared.ordinaryResultTransfer() !=
+          candidate.ordinaryResultTransfer())
+        return std::string{"declared result transfer differs from body "
+                           "evidence"};
+    }
     return std::nullopt;
   }
 
@@ -1026,6 +1251,8 @@ private:
   const SourceParseResult &parsed_;
   const SourceLexicalResolutionResult &lexical_;
   const SourceSemanticAuthorities &authorities_;
+  const SourceNominalConstructionResolution *constructions_ = nullptr;
+  const SourceProgramTypeContext *typeContext_ = nullptr;
   SourceCallableContractFormationResult &result_;
   FormationFlowAuthority authority_;
   std::vector<FormationWorkItem> items_;
@@ -1044,16 +1271,54 @@ CallableResolution FormationFlowAuthority::resolveInternal(
 
 } // namespace
 
+namespace {
+
+// TD-01: the formation core keeps the validated mode as a pointer; the
+// public boundary exposes only the reference-taking production form and
+// the explicitly named IntrinsicOnly form.
+SourceCallableContractFormationResult formSourceCallableContractsCore(
+    const SourceParseResult &parsed,
+    const SourceLexicalResolutionResult &lexical,
+    const SourceSemanticAuthorities &authorities,
+    std::span<const std::pair<CallableSymbolId,
+                              semantics::CanonicalCallableContract>>
+        declaredContracts,
+    const SourceNominalConstructionResolution *constructions,
+    const SourceProgramTypeContext *typeContext) {
+  SourceCallableContractFormationResult result;
+  ContractFormer{parsed, lexical, authorities, declaredContracts,
+                 constructions, typeContext, result}
+      .run();
+  return result;
+}
+
+} // namespace
+
 SourceCallableContractFormationResult formSourceCallableContracts(
     const SourceParseResult &parsed,
     const SourceLexicalResolutionResult &lexical,
     const SourceSemanticAuthorities &authorities,
     std::span<const std::pair<CallableSymbolId,
                               semantics::CanonicalCallableContract>>
-        declaredContracts) {
-  SourceCallableContractFormationResult result;
-  ContractFormer{parsed, lexical, authorities, declaredContracts, result}.run();
-  return result;
+        declaredContracts,
+    const SourceNominalConstructionResolution *constructions,
+    const SourceProgramTypeContext &typeContext) {
+  return formSourceCallableContractsCore(parsed, lexical, authorities,
+                                         declaredContracts, constructions,
+                                         &typeContext);
+}
+
+SourceCallableContractFormationResult formSourceCallableContractsIntrinsicOnly(
+    const SourceParseResult &parsed,
+    const SourceLexicalResolutionResult &lexical,
+    const SourceSemanticAuthorities &authorities,
+    std::span<const std::pair<CallableSymbolId,
+                              semantics::CanonicalCallableContract>>
+        declaredContracts,
+    const SourceNominalConstructionResolution *constructions) {
+  return formSourceCallableContractsCore(parsed, lexical, authorities,
+                                         declaredContracts, constructions,
+                                         nullptr);
 }
 
 SourceProgramContractAnalysis analyzeDualJSourceProgram(
@@ -1071,8 +1336,19 @@ SourceProgramContractAnalysis analyzeDualJSourceProgram(
   typeContext->formNominalTypes(parsed);
   result.typeContext = std::move(typeContext);
   auto lexical = resolveSourceSyntaxLexically(parsed);
-  result.formation =
-      formSourceCallableContracts(parsed, lexical, authorities, declaredContracts);
+  // Phase 5B.1-A: the ONE shared zero-clause classification, computed
+  // once from this lineage (parse + lexical + type context) and handed
+  // down to flow and result analysis — call semantics never re-derive
+  // the frozen S() rule.
+  const auto constructions =
+      resolveSourceNominalConstructions(parsed, lexical, *result.typeContext);
+  // Phase 5B.2-R1: the SAME resolution + type context lineage reaches
+  // callable-contract formation AND whole-program result analysis. TD-01:
+  // the production path passes the context by reference; no construction-
+  // aware production path can rely on a defaulted nullptr parameter.
+  result.formation = formSourceCallableContracts(
+      parsed, lexical, authorities, declaredContracts, &constructions,
+      *result.typeContext);
   // The formation table is the sole internal-callable owner on this path;
   // host-injected internal contracts are retired here.
   SourceSemanticAuthorities effective{authorities.callables,
@@ -1081,7 +1357,8 @@ SourceProgramContractAnalysis analyzeDualJSourceProgram(
                                       authorities.canonicalCallables,
                                       result.formation.completeContractsSpan()};
   result.program =
-      analyzeDualJSourceResults(parsed, std::move(lexical), effective);
+      analyzeDualJSourceResults(parsed, std::move(lexical), effective,
+                                &constructions, *result.typeContext);
   return result;
 }
 

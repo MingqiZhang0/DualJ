@@ -1,5 +1,7 @@
 add_subdirectory(Semantics)
 add_subdirectory(Source)
+add_subdirectory(Runtime)
+add_subdirectory(Tool)
 
 add_mlir_dialect_library(MLIRDualJ
   DualJDialect.cpp

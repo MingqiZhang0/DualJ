@@ -1,0 +1,21 @@
+struct OwnedBox
+    String owner
+    Int64 value
+end
+
+function produceOwned(Bool fail) -> OwnedBox ? Bool!
+    if fail
+        false
+    else
+        OwnedBox(owner="owned", value=42)
+    end
+end
+
+function main() -> Unit
+    handle produceOwned(false)
+    case OwnedBox box
+        println_int(box.value)
+    case Bool! error
+        println_int(0)
+    end
+end

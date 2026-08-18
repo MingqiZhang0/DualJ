@@ -75,6 +75,51 @@ if(MLIR_ENABLE_BINDINGS_PYTHON)
   add_subdirectory(python)
 endif()
 if(MLIR_INCLUDE_TESTS)
+  # TD-07 closure: robust llvm-lit discovery. An installed LLVM/MLIR
+  # toolchain is not required to ship llvm-lit; without discovery, every
+  # lit run depended on a hand-known host-specific source-tree path. The
+  # search order is: (1) an explicitly provided LLVM_EXTERNAL_LIT that
+  # exists, (2) an installed llvm-lit next to the toolchain binaries,
+  # (3) a compatible LLVM source-tree lit derived from the toolchain
+  # layout (the sibling src/ tree of the install prefix), (4) PATH. When
+  # nothing is found, AddLLVM's default applies and the message below says
+  # exactly how to point the build at a runner.
+  if(LLVM_EXTERNAL_LIT AND NOT EXISTS "${LLVM_EXTERNAL_LIT}")
+    message(STATUS
+      "DualJ tests: LLVM_EXTERNAL_LIT='${LLVM_EXTERNAL_LIT}' does not "
+      "exist; attempting automatic discovery")
+  endif()
+  if(NOT LLVM_EXTERNAL_LIT OR NOT EXISTS "${LLVM_EXTERNAL_LIT}")
+    set(_dualj_lit_candidates)
+    if(LLVM_TOOLS_BINARY_DIR)
+      list(APPEND _dualj_lit_candidates
+           "${LLVM_TOOLS_BINARY_DIR}/llvm-lit"
+           "${LLVM_TOOLS_BINARY_DIR}/llvm-lit.py")
+    endif()
+    if(LLVM_INSTALL_PREFIX)
+      list(APPEND _dualj_lit_candidates
+           "${LLVM_INSTALL_PREFIX}/../src/llvm/utils/lit/lit.py")
+    endif()
+    set(_dualj_lit_resolved "")
+    foreach(_dualj_lit_candidate IN LISTS _dualj_lit_candidates)
+      if(NOT _dualj_lit_resolved AND EXISTS "${_dualj_lit_candidate}")
+        get_filename_component(_dualj_lit_resolved "${_dualj_lit_candidate}"
+                               REALPATH)
+      endif()
+    endforeach()
+    if(NOT _dualj_lit_resolved)
+      find_program(_dualj_lit_resolved NAMES llvm-lit llvm-lit.py)
+    endif()
+    if(_dualj_lit_resolved)
+      message(STATUS "DualJ tests: lit runner: ${_dualj_lit_resolved}")
+      set(LLVM_EXTERNAL_LIT "${_dualj_lit_resolved}"
+          CACHE STRING "Command used to spawn lit" FORCE)
+    else()
+      message(STATUS
+        "DualJ tests: no llvm-lit discovered; lit suites need "
+        "-DLLVM_EXTERNAL_LIT=/path/to/llvm-lit( or utils/lit/lit.py)")
+    endif()
+  endif()
   add_subdirectory(test)
   add_subdirectory(unittests)
 endif()
@@ -82,4 +127,5 @@ add_subdirectory(standalone-opt)
 if(NOT WIN32)
   add_subdirectory(standalone-plugin)
 endif()
+add_subdirectory(tools)
 add_subdirectory(standalone-translate)

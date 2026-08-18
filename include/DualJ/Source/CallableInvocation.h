@@ -99,6 +99,81 @@ struct CallCallerBindingState {
                                    const CallCallerBindingState &) = default;
 };
 
+// DualJ STEP236-AFRESH: the semantic argument-authority witness — a
+// PROOF ARTIFACT derived atomically by the same semantic operation
+// that produces the observation. It is never public contract data,
+// never serialized/ABI/policy/backend data, never a provenance graph,
+// and never AST-derived authority. Freshness concerns AUTHORITY
+// continuity — never freshness of ValueInstance identity: an owned
+// pass-through result keeps the SAME V under a NEW current ownership
+// authority and is therefore evaluation-owned.
+struct ArgumentAuthorityWitness {
+  enum class Kind : std::uint8_t {
+    // Evaluation produced an owned result whose CURRENT ownership
+    // authority belongs to the evaluation result itself (fresh or
+    // pre-existing ValueInstance). Its owner stays valid until
+    // transferred/staged/retired; no caller state can invalidate it
+    // between evaluation and the outer boundary.
+    EvaluationOwned,
+    // The result still denotes authority supplied by a caller source/
+    // current binding. Continuity requires the binding to remain
+    // current, capability-valid, and (concrete world) to still denote
+    // the evaluation-time identity.
+    DirectSource,
+    // The result is non-owning; validity depends on the authority of
+    // its lifetime/capability root (recursively witnessed).
+    BorrowedCapability,
+    // Fail-closed fallback: a borrowed observation whose root
+    // authority was never recorded cannot be validated.
+    UnwitnessedBorrow,
+  };
+
+  Kind kind = Kind::EvaluationOwned;
+
+  // DirectSource: the caller binding whose authority the observation
+  // denotes.
+  std::optional<semantics::BindingId> sourceBinding = std::nullopt;
+
+  // DirectSource (concrete world): the exact identity the source
+  // denoted at evaluation time. Absent in the abstract world —
+  // identity continuity is then unprovable and not required.
+  std::optional<semantics::ValueInstanceId> expectedIdentity =
+      std::nullopt;
+
+  // BorrowedCapability: the authority of the lifetime/capability root.
+  // Folded transitively at result-production time from the producer
+  // application's own relation facts (borrowed call results) or the
+  // field-read base source (field borrows). Never fabricated.
+  std::shared_ptr<ArgumentAuthorityWitness> rootAuthority = nullptr;
+
+  // BorrowedCapability (concrete world): the borrowed root —
+  // informational only; never promoted to an exact result identity
+  // (S1-R1 ViewOf firewall).
+  std::optional<semantics::ValueInstanceId> borrowedRoot = std::nullopt;
+
+  [[nodiscard]] static ArgumentAuthorityWitness evaluationOwned() {
+    return ArgumentAuthorityWitness{Kind::EvaluationOwned, std::nullopt,
+                                    std::nullopt, nullptr, std::nullopt};
+  }
+  [[nodiscard]] static ArgumentAuthorityWitness directSource(
+      semantics::BindingId binding,
+      std::optional<semantics::ValueInstanceId> identity = std::nullopt) {
+    return ArgumentAuthorityWitness{Kind::DirectSource, binding, identity,
+                                    nullptr, std::nullopt};
+  }
+  [[nodiscard]] static ArgumentAuthorityWitness borrowed(
+      std::shared_ptr<ArgumentAuthorityWitness> rootAuthority,
+      std::optional<semantics::ValueInstanceId> root = std::nullopt) {
+    return ArgumentAuthorityWitness{Kind::BorrowedCapability, std::nullopt,
+                                    std::nullopt, std::move(rootAuthority),
+                                    root};
+  }
+  [[nodiscard]] static ArgumentAuthorityWitness unwitnessedBorrow() {
+    return ArgumentAuthorityWitness{Kind::UnwitnessedBorrow, std::nullopt,
+                                    std::nullopt, nullptr, std::nullopt};
+  }
+};
+
 struct EvaluatedCallArgument {
   semantics::FunctionResultValueType type;
   semantics::IdentityState value;
@@ -109,6 +184,27 @@ struct EvaluatedCallArgument {
   bool temporary;
   CallCapabilityValidity capabilityValidity = CallCapabilityValidity::Valid;
   SourceSpan span;
+  // Struct v0 Closure S4: authoritative TypeSemantics resolved by the
+  // caller layer from the shared program type context (the frozen S2-R1
+  // pattern — semantics in, transition kernel generic). Absent, the
+  // kernel falls back to intrinsic builtin semantics, so nominal types
+  // still fail closed without an authority.
+  std::optional<semantics::TypeSemantics> authoritativeSemantics =
+      std::nullopt;
+  // DualJ STEP236-AFRESH: the argument's semantic authority witness,
+  // produced at result-production time from the SAME semantic facts
+  // that produced the observation. Absent, the kernel derives a
+  // conservative fallback from the observation's OWN facts (owned +
+  // source binding = direct source; owned without = evaluation-owned;
+  // borrowed + source binding = borrowed root; borrowed without any
+  // recorded authority fails closed).
+  std::shared_ptr<ArgumentAuthorityWitness> authorityWitness = nullptr;
+  // DualJ PARAM-BOUNDARY-SURFACE: the call site explicitly acknowledged
+  // boundary ownership transfer for this argument slot (`f(consuming x)`).
+  // Acknowledgement metadata only — never capability creation, never a
+  // contract override, never dispatch. The canonical contract and the
+  // existing Step-236/AFRESH gates remain the sole authorities.
+  bool consumeAcknowledged = false;
 };
 
 enum class CallSiteDiagnosticKind : std::uint8_t {
@@ -119,7 +215,52 @@ enum class CallSiteDiagnosticKind : std::uint8_t {
   AliasConsumeConflict,
   UseAfterConsume,
   ResultRelationUnavailable,
+  // DualJ STEP236-AFRESH: the evaluated argument's semantic authority
+  // was consumed/retired/replaced by a later argument expression
+  // before the outer boundary was established.
+  ArgumentAuthorityExpired,
 };
+
+// DualJ PARAM-BOUNDARY-SURFACE: the caller-intent surface law is ONE
+// additive predicate shared by the concrete evaluator and the abstract
+// flow. applyCanonicalCallSite (Phase A + AFRESH + Phase B) is
+// unchanged and remains the sole ownership authority. Ordering
+// contract (frozen §11/§14/§15):
+//   - the unexpected-acknowledgement check is a pure contract-vs-intent
+//     predicate and runs BEFORE the kernel;
+//   - the missing-acknowledgement check runs ONLY AFTER the kernel
+//     succeeded: an argument with any independent transfer-authority
+//     blocker (borrowed/view/MoveOut/staleness) is never repaired by
+//     adding `consuming`, so the kernel's diagnostic always wins.
+enum class CallBoundaryIntentViolationKind : std::uint8_t {
+  UnexpectedTransferAcknowledgement,
+  MissingTransferAcknowledgement,
+};
+
+struct CallBoundaryIntentViolation {
+  CallBoundaryIntentViolationKind kind;
+  SourceSpan span;
+  std::size_t parameter;
+  std::string message;
+};
+
+// Pure contract-vs-intent: `f(consuming x)` against a CallerRetains
+// slot. Consulted before applyCanonicalCallSite; no authority facts, no
+// state change, never a request to select another callable.
+[[nodiscard]] std::optional<CallBoundaryIntentViolation>
+checkUnexpectedTransferAcknowledgement(
+    const semantics::CanonicalCallableContract &contract,
+    std::span<const EvaluatedCallArgument> arguments);
+
+// Named-owner acknowledgement law: a Consume slot whose witness is
+// DirectSource (a caller-visible named source — proven to hold legal
+// transfer authority by the kernel's successful Phase A) requires the
+// explicit `consuming` acknowledgement. Consulted ONLY after
+// applyCanonicalCallSite succeeded.
+[[nodiscard]] std::optional<CallBoundaryIntentViolation>
+checkMissingTransferAcknowledgement(
+    const semantics::CanonicalCallableContract &contract,
+    std::span<const EvaluatedCallArgument> arguments);
 struct CallSiteDiagnostic {
   CallSiteDiagnosticKind kind;
   SourceSpan span;

@@ -1,5 +1,12 @@
 # DualJ Struct Production Phase 2A — Persistent Semantic Identity Domain Ownership
 
+> **Historical research record — Historical Syntax Epoch: pre-0.0.1.**
+> Code examples in this document may use pre-0.0.1 surface syntax (for
+> example colon-typed `name : Type` declarations or the `result`-era
+> handler spelling) and are **not** current executable DualJ authority.
+> The current 0.0.1 language surface is defined by the DLR under
+> `language-reference/source/docs/`.
+
 Implementation record. Status: **PASS / PRODUCTION** (all completion
 gates evaluated below).
 

@@ -1,0 +1,6 @@
+function main() -> Unit
+    while Int64 i = 1; i <= 3
+        println_int(i * 2)
+        i++
+    end
+end

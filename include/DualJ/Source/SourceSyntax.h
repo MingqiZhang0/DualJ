@@ -43,6 +43,9 @@ enum class SourceTokenKind : std::uint8_t {
   KwElse,
   KwReturn,
   KwDiscard,
+  KwHandle,
+  KwCase,
+  KwTry,
   KwFor,
   KwIn,
   KwWhile,
@@ -51,6 +54,10 @@ enum class SourceTokenKind : std::uint8_t {
   KwTrue,
   KwFalse,
   KwStruct,
+  // String v0: one decoded string-literal token. `text` carries the
+  // ALREADY-decoded, UTF-8-validated payload bytes (escapes resolved by
+  // the lexer; the raw source spelling is never re-parsed downstream).
+  StringLiteral,
   LeftParen,
   RightParen,
   LeftBrace,
@@ -68,10 +75,21 @@ enum class SourceTokenKind : std::uint8_t {
   Star,
   Slash,
   LeftDivide,
+  // TYPE-FIRST 0.0.1 mutation-sugar token family. Longest-match lexed:
+  // `+=` never splits into `+` `=`; `x + = 1` never merges into `+=`.
+  PlusEqual,
+  MinusEqual,
+  StarEqual,
+  SlashEqual,
+  PlusPlus,
+  MinusMinus,
   Less,
   LessEqual,
   EqualEqual,
   BangEqual,
+  Question,
+  Bang,
+  Dot,
   Unknown,
 };
 
@@ -97,9 +115,20 @@ enum class SourceSyntaxDiagnosticKind : std::uint8_t {
   ExpectedExpression,
   ExpectedIdentifier,
   ExpectedTypeReference,
+  ExpectedFieldInitializer,
   MissingEnd,
   UnmatchedElse,
   NestedStructDeclarationUnsupported,
+  // TYPE-FIRST 0.0.1: the colon-typed declaration spelling
+  // `name : Type` (statement, parameter, or struct field position) is
+  // removed source. Never accepted, never warned-into-compatibility.
+  ColonDeclarationSyntaxRemoved,
+  // String v0 literal diagnostics (source-level, never deferred to
+  // the Reference Executor).
+  UnterminatedStringLiteral,
+  RawNewlineInStringLiteral,
+  UnknownStringEscape,
+  InvalidStringLiteralUtf8,
 };
 
 struct SourceSyntaxDiagnostic {
@@ -118,12 +147,36 @@ struct SourceTypeReferenceSyntax {
   SourceSpan span;
 };
 
+enum class SourceResultAlternativeRole : std::uint8_t {
+  Normal,
+  Error,
+};
+
+// Dedicated function-completion syntax.  This is deliberately not a
+// SourceTypeReferenceSyntax extension: `?` and `!` never enter TypeExpr.
+// sourceOrder is retained for diagnostics/documentation only.
+struct SourceResultAlternativeSyntax {
+  SourceTypeReferenceSyntax payloadType;
+  SourceResultAlternativeRole role = SourceResultAlternativeRole::Normal;
+  SourceSpan span;
+  std::optional<SourceSpan> roleSpan;
+  std::size_t sourceOrder = 0;
+};
+
 struct SourceParameterSyntax {
   std::string name;
   std::optional<QuantityName> quantityName;
   std::optional<SourceTypeReferenceSyntax> type;
   SourceSpan span;
+  // PARAM-BOUNDARY-SURFACE: contextual `consuming` modifier evidence.
+  // Syntax-only declaration fact; the formation pipeline is the sole
+  // authority that projects it into BoundaryOwnership. Never inferred
+  // from type/name/body/policy/backend.
+  bool consumingModifier = false;
+  SourceSpan consumingSpan;
 };
+
+struct SourceSyntaxNode;
 
 // One field line of a nominal struct declaration: a name and its type
 // spelling. Declaration order is preserved by the enclosing node's field
@@ -140,6 +193,19 @@ struct SourceQuantityOccurrenceSyntax {
   MathematicalSymbolUseKind useKind;
 };
 
+// TYPE-FIRST 0.0.1: one declarator of a typed declaration statement
+// (`Type name`, `Type name = expr`, `Type a = 0, b = 1`). Each declarator
+// is an INDEPENDENT declaration event with its own name span and its own
+// optional initializer expression; declaration + initialization run
+// left-to-right, later declarators see earlier ones.
+struct SourceDeclaratorSyntax {
+  std::string name;
+  SourceSpan nameSpan;
+  std::optional<SourceQuantityOccurrenceSyntax> quantityOccurrence;
+  // Owned initializer expression; null when the declarator has no `=`.
+  std::unique_ptr<SourceSyntaxNode> initializer;
+};
+
 enum class SourceSyntaxKind : std::uint8_t {
   Error,
   Sequence,
@@ -148,8 +214,15 @@ enum class SourceSyntaxKind : std::uint8_t {
   If,
   Return,
   Discard,
+  ResultHandler,
+  ResultCase,
   Assignment,
   VariableDeclaration,
+  // TYPE-FIRST 0.0.1 mutation sugar. Statement-only forms whose outward
+  // result is Unit: one existing initialized assignable binding target,
+  // one underlying frozen operator, one assignment-back.
+  CompoundAssignment,
+  IncrementStatement,
   For,
   While,
   Break,
@@ -157,13 +230,27 @@ enum class SourceSyntaxKind : std::uint8_t {
   IntegerLiteral,
   FloatLiteral,
   BoolLiteral,
+  // String v0: node.text is the DECODED, UTF-8-validated payload; the
+  // span covers the full quoted region for diagnostics.
+  StringLiteral,
   UnitLiteral,
   Identifier,
   MathematicalVariable,
   MathematicalElementReference,
   MathematicalIterationReference,
   Call,
+  Try,
+  // Named-field nominal construction (Phase 5B.1, frozen Syntax Gate
+  // spelling): S(a = expr, b = expr). The head is an explicit nominal
+  // type name; each initializer clause pairs a field designator with
+  // an ordinary RHS expression.
+  NominalConstruction,
   Binary,
+  // Struct v0 Closure S2: logical field projection ONLY. base.field
+  // and base.a.b (nested FieldAccess nodes). The field name is carried
+  // in text/nameSpan; the base expression is children[0]. No methods,
+  // no property dispatch, no receiver protocol.
+  FieldAccess,
 };
 
 // This is the sole structural source representation for the Step 232 slice.
@@ -174,6 +261,34 @@ enum class SourceSyntaxKind : std::uint8_t {
 // order, name + type spelling only). Nominal identity, schema resolution,
 // and derived semantics live downstream in the program type context, never
 // in this syntax node.
+// One named initializer clause of a NominalConstruction node. The
+// designator is a SOURCE field name (spelling + span); its FieldId
+// identity is established later, by the construction semantic layer
+// against the authoritative nominal descriptor — never here.
+struct SourceFieldInitializerSyntax {
+  std::string name;
+  SourceSpan nameSpan;
+
+  friend constexpr bool operator==(const SourceFieldInitializerSyntax&,
+                                   const SourceFieldInitializerSyntax&) =
+      default;
+};
+
+// PARAM-BOUNDARY-SURFACE: per-argument call-boundary intent. This is
+// acknowledgement metadata on the argument SLOT of a Call node — never
+// an expression, never a binding, never semantic ownership by itself.
+// The canonical contract and Step-236/AFRESH remain the sole ownership
+// authorities.
+enum class SourceCallBoundaryIntentKind : std::uint8_t {
+  None,
+  ConsumeAcknowledged,
+};
+
+struct SourceCallArgumentIntentSyntax {
+  SourceCallBoundaryIntentKind kind = SourceCallBoundaryIntentKind::None;
+  SourceSpan span;
+};
+
 struct SourceSyntaxNode {
   SourceSyntaxKind kind;
   SourceSpan span;
@@ -182,9 +297,44 @@ struct SourceSyntaxNode {
   std::optional<SourceQuantityOccurrenceSyntax> quantityOccurrence;
   std::vector<SourceParameterSyntax> parameters;
   std::optional<SourceTypeReferenceSyntax> resultType;
+  // Function: the complete dedicated result contract.  The legacy
+  // resultType projection is populated only for a one-alternative NORMAL
+  // contract so existing single-result consumers remain exact.
+  // ResultCase: exactly one selector alternative.
+  std::vector<SourceResultAlternativeSyntax> resultAlternatives;
+  // VariableDeclaration only: the ordered declarator list of the typed
+  // declaration. `text` is the single shared TypeExpr spelling;
+  // `resultType` is its syntax evidence. The old node-level
+  // name/nameSpan/quantityOccurrence fields are NOT used by typed
+  // declarations anymore; every declarator carries its own evidence.
+  std::vector<SourceDeclaratorSyntax> declarators;
+  // CompoundAssignment / IncrementStatement only: the source spelling of
+  // the mutation operator ("+=", "-=", "*=", "/=", "++", "--").
+  // `text` carries the TARGET binding name (exactly like Assignment);
+  // the operator spelling is a separate syntax fact, never re-derived
+  // from spans.
+  std::string mutationOperator;
   std::vector<SourceFieldDeclarationSyntax> fields;
+  // NominalConstruction only: field designators, parallel to `children`
+  // (children[i] is the RHS expression of initializers[i]).
+  std::vector<SourceFieldInitializerSyntax> initializers;
+  // Call only: per-argument boundary intents, parallel to `children`
+  // (children[i] is the argument expression of argumentIntents[i]).
+  // The parser guarantees exactly one entry per call argument; the
+  // callee expression is never an intent slot.
+  std::vector<SourceCallArgumentIntentSyntax> argumentIntents;
   std::vector<std::unique_ptr<SourceSyntaxNode>> children;
   bool blockForm = false;
+  // While only: the one-time header initializer of the two-clause form
+  // `while <initializer>; <condition>`. The initializer is an ordinary
+  // statement node (Assignment for the first-binding form `while i = 0; c`,
+  // VariableDeclaration for the typed form `while Int64 i = 0; c`, each
+  // parsed with the same statement-level recognition as statement()); the
+  // condition remains
+  // children[0] and the body children[1] in BOTH while forms, so no stage
+  // ever re-derives the form from source text. Empty for the ordinary
+  // single-clause while.
+  std::unique_ptr<SourceSyntaxNode> whileInitializer;
 };
 
 struct SourceParseResult {

@@ -1,0 +1,18 @@
+struct Box
+    Int64 value
+end
+
+function main() -> Unit
+    Int64 i = 0
+    Int64 total = 0
+
+    while i < 1
+        Box box = Box(value=i)
+        Int64 value = box.value
+        total += value
+        i += 1
+    end
+
+    println_int(total)
+    ()
+end

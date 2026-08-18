@@ -7,6 +7,11 @@
 
 #include "DualJ/Semantics/FunctionResultLifetimeProvenance.h"
 #include "DualJ/Semantics/OwnedFunctionResultStaging.h"
+#include "DualJ/Source/SourceAggregateConstruction.h"
+#include "DualJ/Source/SourceAggregatePublication.h"
+#include "DualJ/Source/SourceFieldRead.h"
+#include "DualJ/Source/SourceResultInstantiation.h"
+#include "DualJ/Source/SourceNominalConstruction.h"
 
 namespace dualj::source {
 using namespace semantics;
@@ -298,6 +303,13 @@ struct TypedValue {
   std::optional<BindingId> sourceBinding;
   std::optional<ValueInstanceId> sourceValue;
   SourceSpan span;
+  // DualJ STEP236-AFRESH: the semantic authority witness produced by
+  // the SAME operation that produced this value (proof artifact).
+  ArgumentAuthorityWitness authorityWitness =
+      ArgumentAuthorityWitness::evaluationOwned();
+  // The abstract flow solver proved a destinationless owned temporary, but
+  // deliberately selected no path-dependent concrete identity.
+  bool abstractTemporary = false;
 };
 
 struct Effect {
@@ -309,6 +321,19 @@ struct Effect {
   bool continueTransfer = false;
   bool incomplete = false;
   SourceCallableDiscipline discipline;
+  struct UnresolvedResult {
+    std::vector<FunctionResultAlternative> alternatives;
+    SourceSpan span;
+  };
+  std::optional<UnresolvedResult> unresolved;
+  // TD-05 closure: the ONE canonical declared result-protocol descriptor
+  // consumed by the handler adapter. analyzeCall fills it from the callee's
+  // canonical contract — never re-synthesized from runtime-produced normals:
+  // for a trivial single-NORMAL contract at resolution time, and for a
+  // nontrivial contract once the full call application has succeeded. The
+  // handler derives triviality from this descriptor itself; no parallel
+  // boolean flag or normals-based protocol reconstruction remains.
+  std::optional<UnresolvedResult> declaredProtocol;
 };
 
 struct Binding {
@@ -327,13 +352,25 @@ struct Frame {
   LexicalCallableId lexicalCallable{0};
   LexicalScopeId lexicalRoot{0};
   FunctionResultExpectation expectation = FunctionResultExpectation::infer();
+  std::vector<FunctionResultAlternative> resultAlternatives;
   std::vector<FunctionParameterSemantic> parameters;
   std::vector<Binding> bindings;
   std::vector<ValueRecord> values;
   std::vector<CleanupObligation> cleanup;
+  // Phase 5B.2-R: the Frame-owned aggregate graph state — the smallest
+  // ValueInstanceId-based concrete-world registry required to consume
+  // the frozen Phase-4 aggregate kernels. Authoritative for the
+  // current concrete evaluator world only; separate from lexical/
+  // source identity and independent of storage/layout. Reuses
+  // AggregateValueRecord (no second Struct-specific graph model).
+  std::vector<AggregateValueRecord> aggregateGraph;
+  std::vector<AggregateChildCleanupObligation> aggregateChildCleanup;
   std::vector<ValueLifetimeProvenance> provenance;
   std::vector<SourceAppliedCallEffect> callEffects;
   std::vector<SourceDiagnostic> diagnostics;
+  // Phase 5B.2: the staged executions of real source construction
+  // expressions encountered during this function's walk.
+  std::vector<SourceNominalConstructionExecution> constructions;
   CleanupScopeId scope{1};
   std::uint64_t nextBinding = 1;
   std::uint64_t nextValue = 1;
@@ -353,12 +390,18 @@ struct ConcreteIterationState {
   std::vector<Binding> bindings;
   std::vector<ValueRecord> values;
   std::vector<CleanupObligation> cleanup;
+  std::vector<AggregateValueRecord> aggregateGraph;
+  std::vector<AggregateChildCleanupObligation> aggregateChildCleanup;
   std::vector<ValueLifetimeProvenance> provenance;
 };
 
 [[nodiscard]] ConcreteIterationState
 saveConcreteIterationState(const Frame &frame) {
-  return ConcreteIterationState{frame.bindings, frame.values, frame.cleanup,
+  return ConcreteIterationState{frame.bindings,
+                                frame.values,
+                                frame.cleanup,
+                                frame.aggregateGraph,
+                                frame.aggregateChildCleanup,
                                 frame.provenance};
 }
 
@@ -366,6 +409,8 @@ void restoreConcreteIterationState(Frame &frame, ConcreteIterationState state) {
   frame.bindings = std::move(state.bindings);
   frame.values = std::move(state.values);
   frame.cleanup = std::move(state.cleanup);
+  frame.aggregateGraph = std::move(state.aggregateGraph);
+  frame.aggregateChildCleanup = std::move(state.aggregateChildCleanup);
   frame.provenance = std::move(state.provenance);
 }
 
@@ -373,15 +418,6 @@ void restoreConcreteIterationState(Frame &frame, ConcreteIterationState state) {
   return FunctionResultValueType::unit();
 }
 
-[[nodiscard]] std::optional<FunctionResultValueType>
-resolveSemanticType(const SourceTypeReferenceSyntax &type) {
-  if (type.spelling == "Unit")
-    return FunctionResultValueType::unit();
-  const auto builtin = resolveBuiltinTypeSpelling(type.spelling);
-  if (!builtin.has_value())
-    return std::nullopt;
-  return FunctionResultValueType::mvm(*builtin);
-}
 
 [[nodiscard]] TypedValue unitValue(SourceSpan span) {
   return TypedValue{unitType(),
@@ -477,12 +513,14 @@ public:
            std::vector<SourceFunctionResultAnalysis> &functions,
            std::vector<SourceDiagnostic> &programDiagnostics,
            bool syntaxComplete,
-           const semantics::CanonicalCallableContract *declaredOverride =
-               nullptr)
+           const semantics::CanonicalCallableContract *declaredOverride,
+           const SourceNominalConstructionResolution *constructions,
+           const SourceProgramTypeContext *typeContext)
       : authorities_(authorities), callAuthority_(callAuthority),
         lexical_(lexical), controlFlow_(controlFlow), functions_(functions),
         programDiagnostics_(programDiagnostics), syntaxComplete_(syntaxComplete),
-        declaredOverride_(declaredOverride) {}
+        declaredOverride_(declaredOverride), constructions_(constructions),
+        typeContext_(typeContext) {}
 
   void analyzeRoots(const SourceParseResult &parsed) {
     for (const auto &root : parsed.roots) {
@@ -604,8 +642,28 @@ private:
       case SourceControlFlowDiagnosticKind::UseAfterConsume:
         kind = SourceDiagnosticKind::UseAfterConsume;
         break;
+      case SourceControlFlowDiagnosticKind::ArgumentAuthorityExpired:
+        kind = SourceDiagnosticKind::ArgumentAuthorityExpired;
+        break;
+      case SourceControlFlowDiagnosticKind::
+          MissingOwnershipTransferAcknowledgement:
+        kind = SourceDiagnosticKind::MissingOwnershipTransferAcknowledgement;
+        break;
+      case SourceControlFlowDiagnosticKind::
+          UnexpectedOwnershipTransferAcknowledgement:
+        kind = SourceDiagnosticKind::UnexpectedOwnershipTransferAcknowledgement;
+        break;
       case SourceControlFlowDiagnosticKind::ResultRelationUnavailable:
         kind = SourceDiagnosticKind::ResultRelationUnavailable;
+        break;
+      case SourceControlFlowDiagnosticKind::ConstructionEvaluationUnavailable:
+        kind = SourceDiagnosticKind::ConstructionEvaluationUnavailable;
+        break;
+      case SourceControlFlowDiagnosticKind::AmbiguousCallConstructionHead:
+        kind = SourceDiagnosticKind::AmbiguousCallConstructionHead;
+        break;
+      case SourceControlFlowDiagnosticKind::FieldProjectionUnavailable:
+        kind = SourceDiagnosticKind::FieldProjectionUnavailable;
         break;
       case SourceControlFlowDiagnosticKind::EnvironmentDomainMismatch:
       case SourceControlFlowDiagnosticKind::EnvironmentTypeMismatch:
@@ -654,9 +712,12 @@ private:
     const bool childInside = insideControl ||
                              node.kind == SourceSyntaxKind::If ||
                              node.kind == SourceSyntaxKind::For ||
-                             node.kind == SourceSyntaxKind::While;
-    if (node.kind == SourceSyntaxKind::Assignment && insideControl &&
-        node.span.begin.offset < use.begin.offset) {
+                             node.kind == SourceSyntaxKind::While ||
+                             node.kind == SourceSyntaxKind::ResultHandler;
+    if ((node.kind == SourceSyntaxKind::Assignment ||
+         node.kind == SourceSyntaxKind::CompoundAssignment ||
+         node.kind == SourceSyntaxKind::IncrementStatement) &&
+        insideControl && node.span.begin.offset < use.begin.offset) {
       const auto *target =
           lexicalResolution(node, SourceLexicalUseKind::AssignmentTarget);
       if (target != nullptr && target->binding == binding)
@@ -672,7 +733,8 @@ private:
   containsStructuredControl(const SourceSyntaxNode &node) {
     if (node.kind == SourceSyntaxKind::If ||
         node.kind == SourceSyntaxKind::For ||
-        node.kind == SourceSyntaxKind::While)
+        node.kind == SourceSyntaxKind::While ||
+        node.kind == SourceSyntaxKind::ResultHandler)
       return true;
     for (const auto &child : node.children)
       if (containsStructuredControl(*child))
@@ -690,6 +752,20 @@ private:
     return StagingId{frame.nextStaging++};
   }
 
+  // The unified type-semantics query of the evaluator: the program
+  // type context (builtins + finalized nominals) when available,
+  // otherwise intrinsic builtin semantics only. Unavailable is never
+  // a permission and is never guessed.
+  [[nodiscard]] std::optional<TypeSemantics>
+  authoritativeTypeSemantics(SemanticType type) const {
+    if (typeContext_ != nullptr) {
+      const auto semantics = typeContext_->typeSemantics(type);
+      if (semantics.has_value())
+        return semantics;
+    }
+    return intrinsicTypeSemantics(type);
+  }
+
   [[nodiscard]] TypedValue
   registerOwnedValue(Frame &frame, FunctionResultValueType type,
                      SourceSpan span, TransferKind transfer,
@@ -697,6 +773,20 @@ private:
                          FunctionResultRelation::semanticallyIndependent()) {
     if (type.kind == FunctionResultValueTypeKind::Unit)
       return unitValue(span);
+    if (type.mvmType.has_value() && type.mvmType->isNominal()) {
+      // Struct v0 Closure S3 firewall: a naked nominal ValueRecord must
+      // never be minted. Aggregate-typed results flow through the
+      // generic aggregate instantiation (instantiateOwnedResult); this
+      // builtin-only helper fails closed for nominal types.
+      addDiagnostic(frame, SourceDiagnosticKind::ResultTransferUnavailable,
+                    span,
+                    "nominal aggregate result requires graph-aware "
+                    "instantiation");
+      return TypedValue{type, FunctionResultOwnership::Owned, relation,
+                        std::nullopt, TransferKind::Unknown, std::nullopt,
+                        std::nullopt, span,
+                        ArgumentAuthorityWitness::evaluationOwned()};
+    }
     const auto binding = newBinding(frame);
     const auto value = newValue(frame);
     const auto mvmType = *type.mvmType;
@@ -706,30 +796,160 @@ private:
     if (!mvmSemantics.has_value() || mvmSemantics->requiresCleanup)
       frame.cleanup.push_back(
           CleanupObligation{value, frame.scope, binding, true});
+    // STEP236-AFRESH: the fresh produced value owns its own evaluation
+    // authority.
     return TypedValue{type,     FunctionResultOwnership::Owned,
                       relation, std::nullopt,
                       transfer, binding,
-                      value,    span};
+                      value,    span,
+                      ArgumentAuthorityWitness::evaluationOwned()};
   }
 
+  // Struct v0 Closure S3: the ONE generic SemanticallyIndependent
+  // call-result instantiation authority. Builtins delegate to the
+  // existing registerOwnedValue (byte-identical behavior); nominal
+  // aggregate results instantiate a FRESH recursive caller-side graph
+  // through the frozen kernels — never a naked parent, never a callee
+  // witness id. The external cleanup obligation (iff the authoritative
+  // TypeSemantics requires cleanup) is created here with the caller's
+  // own synthetic carrier.
+  [[nodiscard]] std::optional<TypedValue>
+  instantiateOwnedResult(Frame &frame, FunctionResultValueType type,
+                         SourceSpan span, TransferKind transfer) {
+    if (type.kind == FunctionResultValueTypeKind::Mvm &&
+        type.mvmType.has_value() && type.mvmType->isNominal()) {
+      if (typeContext_ == nullptr) {
+        addDiagnostic(frame, SourceDiagnosticKind::ResultTransferUnavailable,
+                      span, "nominal result lacks a type authority");
+        return std::nullopt;
+      }
+      const auto semantics = typeContext_->typeSemantics(*type.mvmType);
+      if (!semantics.has_value()) {
+        addDiagnostic(frame, SourceDiagnosticKind::ResultTransferUnavailable,
+                      span, "nominal result type semantics are unavailable");
+        return std::nullopt;
+      }
+      const auto delta = dualj::source::instantiateAggregateResultValue(
+          *typeContext_, frame.values, frame.aggregateGraph,
+          frame.aggregateChildCleanup, *type.mvmType,
+          [&]() { return newValue(frame); });
+      if (!delta.has_value()) {
+        addDiagnostic(frame, SourceDiagnosticKind::ResultTransferUnavailable,
+                      span, "aggregate call-result instantiation rejected "
+                            "state");
+        return std::nullopt;
+      }
+      // Atomic commit: one block, no partially visible graph.
+      frame.values.insert(frame.values.end(), delta->createdValues.begin(),
+                          delta->createdValues.end());
+      for (const auto &record : delta->createdRecords)
+        frame.aggregateGraph.push_back(record);
+      for (const auto &obligation : delta->createdChildObligations)
+        frame.aggregateChildCleanup.push_back(obligation);
+      for (const auto &record : delta->createdValues) {
+        bool seen = false;
+        for (const auto &existing : frame.provenance)
+          if (existing.value == record.value) {
+            seen = true;
+            break;
+          }
+        if (!seen)
+          frame.provenance.push_back(
+              ValueLifetimeProvenance::localRoot(record.value));
+      }
+      // Caller-local provenance only — never CopyOf/MoveOf the callee
+      // representative.
+      const auto carrier = newBinding(frame);
+      if (semantics->requiresCleanup)
+        frame.cleanup.push_back(CleanupObligation{
+            delta->resultValue, frame.scope, carrier, true});
+      // STEP236-AFRESH: the S3-instantiated caller value owns its own
+      // evaluation authority (fresh identity + caller-side carrier).
+      return TypedValue{type, FunctionResultOwnership::Owned,
+                        FunctionResultRelation::semanticallyIndependent(),
+                        std::nullopt, transfer, carrier,
+                        delta->resultValue, span,
+                        ArgumentAuthorityWitness::evaluationOwned()};
+    }
+    return registerOwnedValue(frame, type, span, transfer);
+  }
+
+  // Struct v0 Closure S4: ONE semantic authority creates parameter
+  // witnesses. For nominal types the witness is a coherent
+  // analysis-world aggregate graph (fresh parent + recursive children
+  // + parent-anchored child obligations) birthed by the SAME generic
+  // graph-birth primitive S3 result instantiation uses — but authorized
+  // by the resolved parameter boundary, never by result semantics.
+  // Provenance is the frozen parameterRoot authority only (never
+  // LocalRoot, never result provenance); no caller concrete identity
+  // enters this frame; witness children carry no provenance entries, so
+  // borrowed child escapes fail closed. An external cleanup obligation
+  // exists exactly for a Consume (OwnershipTransferred) parameter whose
+  // authoritative TypeSemantics require cleanup — a caller-retained
+  // witness never gains external cleanup authority over the caller's
+  // value.
   [[nodiscard]] Binding
   registerParameter(Frame &frame, const SourceParameterSyntax &parameter,
                     FunctionParameterIndex index, SemanticType type,
                     BindingId binding, LexicalScopeId lexicalScope,
                     FunctionParameterEntryDisposition disposition) {
-    const auto value = newValue(frame);
-    frame.values.push_back(ValueRecord{value, type, std::nullopt});
+    const auto parameterSemantics = authoritativeTypeSemantics(type);
+
+    ValueInstanceId value{0};
+    BindingFact fact{binding, type, InitState::Initialized,
+                     IdentityState::none()};
+    if (type.isNominal()) {
+      if (typeContext_ == nullptr || !parameterSemantics.has_value()) {
+        // Fail closed: a nominal parameter needs the authoritative type
+        // context (the shared spelling resolver already rejects
+        // context-less nominal signatures; this is the defensive
+        // boundary, never a naked nominal parent).
+        addDiagnostic(frame, SourceDiagnosticKind::AnalysisIncomplete,
+                      parameter.span,
+                      "nominal parameter lacks an authoritative type authority");
+        return Binding{parameter.name, lexicalScope, fact, std::nullopt,
+                       std::nullopt, std::nullopt};
+      }
+      const auto delta = dualj::source::instantiateAggregateResultValue(
+          *typeContext_, frame.values, frame.aggregateGraph,
+          frame.aggregateChildCleanup, type,
+          [&]() { return newValue(frame); });
+      if (!delta.has_value()) {
+        addDiagnostic(frame, SourceDiagnosticKind::AnalysisIncomplete,
+                      parameter.span,
+                      "nominal parameter witness graph rejected state");
+        return Binding{parameter.name, lexicalScope, fact, std::nullopt,
+                       std::nullopt, std::nullopt};
+      }
+      value = delta->resultValue;
+      // Atomic commit of the witness topology: one block, no partially
+      // visible graph.
+      frame.values.insert(frame.values.end(), delta->createdValues.begin(),
+                          delta->createdValues.end());
+      for (const auto &record : delta->createdRecords)
+        frame.aggregateGraph.push_back(record);
+      for (const auto &obligation : delta->createdChildObligations)
+        frame.aggregateChildCleanup.push_back(obligation);
+      fact = BindingFact{binding, type, InitState::Initialized,
+                         IdentityState::exact(value)};
+    } else {
+      value = newValue(frame);
+      frame.values.push_back(ValueRecord{value, type, std::nullopt});
+      fact = BindingFact{binding, type, InitState::Initialized,
+                         IdentityState::exact(value)};
+    }
+    // The parameter-root authority: the witness represents the parameter
+    // position — never a caller value, never a local result.
     frame.provenance.push_back(
         ValueLifetimeProvenance::parameterRoot(value, index));
-    const BindingFact fact{binding, type, InitState::Initialized,
-                           IdentityState::exact(value)};
+
     if (disposition == FunctionParameterEntryDisposition::Consume) {
       // A Consume declaration means ownership crossed the boundary at
       // entry: the body owns the value and carries its cleanup
       // responsibility. This is declared boundary semantics, never body
-      // inference.
-      const auto parameterSemantics =
-          semantics::intrinsicTypeSemantics(type);
+      // inference. Cleanup follows the authoritative requiresCleanup —
+      // never "Move type => cleanup" — and unavailable semantics stay
+      // conservative (treated as requiring cleanup).
       if (!parameterSemantics.has_value() ||
           parameterSemantics->requiresCleanup)
         frame.cleanup.push_back(
@@ -737,12 +957,19 @@ private:
       return Binding{parameter.name, lexicalScope, fact,
                      std::nullopt,   std::nullopt, std::nullopt};
     }
-    // Narrow v0 adapter: the current closed scalar set is Copy-readable at a
-    // Borrow parameter boundary, while VectorFloat64 remains caller-retained.
-    // This is source-semantic parameter knowledge, not assignment semantics,
-    // and must be replaced when a general value-category query is frozen.
-    if (type == MvmTypeKind::Float64 || type == MvmTypeKind::Int64 ||
-        type == MvmTypeKind::Bool)
+    // General value-category rule (replaces the narrow scalar adapter):
+    // a caller-retained parameter whose authoritative TypeSemantics are
+    // Copy and cleanup-free is readable by value in the body (the frozen
+    // scalar model — the body may Copy freely and a by-value tail Copy
+    // is legal); every other value category stays caller-retained (Read
+    // only; rebinds and Move-out fail closed through the
+    // obligation-less frozen kernels). Unknown semantics are never a
+    // permission.
+    const bool readableByValue =
+        parameterSemantics.has_value() &&
+        parameterSemantics->assignmentMode == AssignmentMode::Copy &&
+        !parameterSemantics->requiresCleanup;
+    if (readableByValue)
       return Binding{parameter.name, lexicalScope, fact,
                      std::nullopt,   std::nullopt, std::nullopt};
     return Binding{parameter.name, lexicalScope, fact,
@@ -757,35 +984,64 @@ private:
     return nullptr;
   }
 
-  [[nodiscard]] TypedValue typedValueForBinding(const Binding &binding,
-                                                SourceSpan span) {
-    const auto value = *binding.fact.identity.exactValue();
+  [[nodiscard]] std::optional<TypedValue>
+  typedValueForBinding(const Binding &binding, SourceSpan span) {
+    // This is the concrete adapter: it may only publish authority for a
+    // well-formed exact current value. Structured-control analysis can have
+    // an Initialized abstract fact while the representative concrete lane
+    // deliberately has no exact identity; that case belongs to the abstract
+    // adapter in analyzeIdentifier, never to an unchecked optional access.
+    if (binding.fact.init != InitState::Initialized)
+      return std::nullopt;
+    const auto value = binding.fact.identity.exactValue();
+    if (!value.has_value())
+      return std::nullopt;
     const auto type = FunctionResultValueType::mvm(binding.fact.type);
     if (binding.borrowedParameter.has_value()) {
+      // STEP236-AFRESH: a caller-retained parameter read is a borrowed
+      // capability whose root authority is the parameter binding's
+      // current authority.
+      auto root = std::make_shared<ArgumentAuthorityWitness>(
+          ArgumentAuthorityWitness::directSource(binding.fact.binding,
+                                                 *value));
       return TypedValue{type,
                         FunctionResultOwnership::Borrowed,
-                        FunctionResultRelation::sameValueInstanceAs(value),
-                        value,
+                        FunctionResultRelation::sameValueInstanceAs(*value),
+                        *value,
                         TransferKind::Borrow,
                         binding.fact.binding,
-                        value,
-                        span};
+                        *value,
+                        span,
+                        ArgumentAuthorityWitness::borrowed(std::move(root),
+                                                          *value)};
     }
 
     // Narrow v0 result-value adapter. It is intentionally separate from the
     // ordinary assignment kernel used below: result transfer still goes
     // through stageOwnedFunctionResult for both tail and explicit return.
-    const auto transfer = binding.fact.type == MvmTypeKind::VectorFloat64
-                              ? TransferKind::Move
-                              : TransferKind::Copy;
+    // Nominal types use their authoritative semantics (Copy nominal ->
+    // Copy, Move nominal -> Move); unavailable semantics fail closed as
+    // Unknown, never as a guessed lane.
+    const auto typeSemantics = authoritativeTypeSemantics(binding.fact.type);
+    const auto transfer =
+        !typeSemantics.has_value()
+            ? TransferKind::Unknown
+            : (typeSemantics->assignmentMode == AssignmentMode::Move
+                   ? TransferKind::Move
+                   : TransferKind::Copy);
+    // STEP236-AFRESH: an owned binding read is DIRECT SOURCE authority —
+    // the argument still denotes the binding's current value. Never an
+    // independent value merely because the type's AssignmentMode is Copy.
     return TypedValue{type,
                       FunctionResultOwnership::Owned,
                       FunctionResultRelation::semanticallyIndependent(),
                       std::nullopt,
                       transfer,
                       binding.fact.binding,
-                      value,
-                      span};
+                      *value,
+                      span,
+                      ArgumentAuthorityWitness::directSource(
+                          binding.fact.binding, *value)};
   }
 
   [[nodiscard]] std::vector<SourceBindingStateSnapshot>
@@ -876,8 +1132,13 @@ private:
                   return false;
                 }()
               : [&]() {
+                  // Struct v0 Closure S4: abstract snapshot fidelity uses
+                  // the authoritative TypeSemantics query (shared program
+                  // type context, intrinsic fallback) — nominal abstract
+                  // bindings report exact cleanup ownership instead of the
+                  // conservative builtin-only guess.
                   const auto semantics =
-                      semantics::intrinsicTypeSemantics(flow.core.type);
+                      authoritativeTypeSemantics(flow.core.type);
                   return (!semantics.has_value() ||
                           semantics->requiresCleanup) &&
                          flow.ownership !=
@@ -912,11 +1173,12 @@ private:
     return nullptr;
   }
 
-  void analyzeFunction(const SourceSyntaxNode &function) {
-    const auto outputIndex = functions_.size();
-    functions_.emplace_back();
-
-    Frame frame;
+  // Phase 5B (source-evaluator integration): shared evaluator frame
+  // preparation — the SAME single semantic authority used by ordinary
+  // result analysis and by struct-construction execution alike. Returns
+  // false when the signature is incomplete.
+  [[nodiscard]] bool prepareFrame(const SourceSyntaxNode &function,
+                                  Frame &frame) {
     frame.name = function.text;
     frame.span = function.span;
     const auto *lexicalCallable = lexical_.findCallable(function.span);
@@ -937,16 +1199,64 @@ private:
     bool signatureComplete = true;
     const auto *ownContract = ownDeclaredContract(function);
 
-    if (function.resultType.has_value()) {
-      const auto type = resolveSemanticType(*function.resultType);
+    if (!function.resultAlternatives.empty()) {
+      for (const auto &syntax : function.resultAlternatives) {
+        const auto type =
+            resolveSourceSemanticType(syntax.payloadType, typeContext_);
+        if (!type.has_value()) {
+          addDiagnostic(frame, SourceDiagnosticKind::UnresolvedSourceType,
+                        syntax.payloadType.span,
+                        "result alternative type has no resolved semantic type");
+          signatureComplete = false;
+          continue;
+        }
+        bool duplicate = false;
+        for (const auto &existing : frame.resultAlternatives)
+          if (existing.payloadType == *type) {
+            duplicate = true;
+            break;
+          }
+        if (duplicate) {
+          addDiagnostic(frame, SourceDiagnosticKind::DuplicateResultAlternative,
+                        syntax.span,
+                        "duplicate canonical result payload type in function contract");
+          signatureComplete = false;
+          continue;
+        }
+        frame.resultAlternatives.push_back(FunctionResultAlternative{
+            *type,
+            syntax.role == SourceResultAlternativeRole::Error
+                ? FunctionResultAlternativeRole::Error
+                : FunctionResultAlternativeRole::Normal,
+            syntax.sourceOrder});
+      }
+      if (frame.resultAlternatives.size() == 1 &&
+          frame.resultAlternatives.front().role ==
+              FunctionResultAlternativeRole::Normal)
+        frame.expectation = FunctionResultExpectation::explicitType(
+            frame.resultAlternatives.front().payloadType);
+    } else if (function.resultType.has_value()) {
+      const auto type =
+          resolveSourceSemanticType(*function.resultType, typeContext_);
       if (type.has_value()) {
         frame.expectation = FunctionResultExpectation::explicitType(*type);
+        frame.resultAlternatives.push_back(FunctionResultAlternative{
+            *type, FunctionResultAlternativeRole::Normal, 0});
       } else {
         addDiagnostic(frame, SourceDiagnosticKind::UnresolvedSourceType,
                       function.resultType->span,
                       "result type reference has no resolved semantic type");
         signatureComplete = false;
       }
+    } else {
+      // FUNCTION-HEADER MIGRATION 0.0.1: fail closed — the parser always
+      // attaches an explicit result type to Function nodes, so this
+      // branch is unreachable from ordinary source; it never falls back
+      // to source-level result inference.
+      addDiagnostic(frame, SourceDiagnosticKind::AnalysisIncomplete,
+                    function.span,
+                    "function declaration requires an explicit result type");
+      signatureComplete = false;
     }
 
     for (std::size_t i = 0; i < function.parameters.size(); ++i) {
@@ -958,7 +1268,8 @@ private:
         signatureComplete = false;
         continue;
       }
-      const auto type = resolveSemanticType(*parameter.type);
+      const auto type =
+          resolveSourceSemanticType(*parameter.type, typeContext_);
       if (!type.has_value()) {
         addDiagnostic(frame, SourceDiagnosticKind::UnresolvedSourceType,
                       parameter.type->span,
@@ -974,12 +1285,21 @@ private:
         continue;
       }
       const auto index = FunctionParameterIndex{static_cast<std::uint32_t>(i)};
+      // PARAM-BOUNDARY-SURFACE: when no contract supplies the entry
+      // ownership fact, the contextual `consuming` modifier is the
+      // declaration evidence (exactly like the parameter type is read
+      // from syntax). A contract that supplies the fact remains the
+      // authority; contradictions were diagnosed by formation.
+      const bool contractKnowsOwnership =
+          ownContract != nullptr && i < ownContract->parameters().size();
+      const bool consumed =
+          contractKnowsOwnership
+              ? ownContract->parameters()[i].boundaryOwnership ==
+                    BoundaryOwnership::OwnershipTransferred
+              : parameter.consumingModifier;
       const auto disposition =
-          ownContract != nullptr && i < ownContract->parameters().size() &&
-                  ownContract->parameters()[i].boundaryOwnership ==
-                      BoundaryOwnership::OwnershipTransferred
-              ? FunctionParameterEntryDisposition::Consume
-              : FunctionParameterEntryDisposition::Borrow;
+          consumed ? FunctionParameterEntryDisposition::Consume
+                   : FunctionParameterEntryDisposition::Borrow;
       frame.parameters.push_back(FunctionParameterSemantic{
           index, *type->mvmType, disposition});
       const auto *declaration = lexicalDeclarationAt(
@@ -993,6 +1313,927 @@ private:
                               disposition));
       }
     }
+    return signatureComplete;
+  }
+
+  // -----------------------------------------------------------------
+  // Phase 5B: struct-construction execution on the SAME evaluator.
+  // Every authority coordinate is derived here from the evaluator's
+  // own current state; nothing is caller-selectable.
+  // -----------------------------------------------------------------
+
+  [[nodiscard]] std::optional<semantics::AggregateFieldSchema>
+  authoritativeField(const SourceProgramTypeContext &typeContext,
+                     const semantics::AggregateConstructionState &state,
+                     std::size_t ordinal) {
+    const auto schema =
+        deriveAuthoritativeAggregateSchema(typeContext, state.targetType);
+    if (!schema.has_value() || ordinal >= schema->size())
+      return std::nullopt;
+    return (*schema)[ordinal];
+  }
+
+  // Derives the positively discriminated root provenance for a source
+  // binding from the canonical lexical declaration kind and the
+  // function's own declared contract — the same evidence the frozen
+  // place-authority layer consumes. A ResultCaseBinder is not authorized by
+  // spelling alone: its current concrete payload must still be materialized,
+  // locally rooted, and carry the cleanup ownership required by its
+  // authoritative type semantics. Never defaulted silently: a retained
+  // parameter without contract evidence keeps the frozen Borrow declaration
+  // semantics (Read).
+  [[nodiscard]] std::optional<SourceRootProvenance>
+  deriveProvenance(const SourceSyntaxNode &function, const Binding &current,
+                   SourceOwnershipFlowState currentOwnership,
+                   const Frame &frame) const {
+    const auto binding = current.fact.binding;
+    const auto *declaration = lexical_.findDeclarationForBinding(binding);
+    if (declaration == nullptr)
+      return std::nullopt;
+    if (declaration->kind == SourceLexicalDeclarationKind::ExplicitVariable ||
+        declaration->kind == SourceLexicalDeclarationKind::ImplicitVariable)
+      // Assignment-introduced and explicitly declared local bindings are
+      // locally owned roots (Struct v0 Closure S2-R1 certificate).
+      return SourceRootProvenance{SourceLocalRootProvenance{}};
+    if (declaration->kind ==
+        SourceLexicalDeclarationKind::ResultCaseBinder) {
+      if (current.fact.init != InitState::Initialized)
+        return std::nullopt;
+      const auto value = current.fact.identity.exactValue();
+      const auto typeSemantics = authoritativeTypeSemantics(current.fact.type);
+      if (!value.has_value() || !typeSemantics.has_value())
+        return std::nullopt;
+
+      // The flow attachment must describe exactly the ownership dimension of
+      // this materialized payload. Cleanup-free values use NotApplicable;
+      // cleanup-bearing payloads must remain uniformly Owned.
+      const auto requiredOwnership =
+          typeSemantics->requiresCleanup
+              ? SourceOwnershipFlowState::Owned
+              : SourceOwnershipFlowState::NotApplicable;
+      if (currentOwnership != requiredOwnership)
+        return std::nullopt;
+
+      std::size_t materializedValues = 0;
+      for (const auto &record : frame.values) {
+        if (record.value != *value)
+          continue;
+        if (record.type != current.fact.type)
+          return std::nullopt;
+        ++materializedValues;
+      }
+      if (materializedValues != 1)
+        return std::nullopt;
+
+      // A nominal payload must be a graph-backed aggregate, never a naked
+      // parent ValueRecord. The field traversal below validates the selected
+      // path and every child identity.
+      if (current.fact.type.isNominal()) {
+        std::size_t aggregateRoots = 0;
+        for (const auto &record : frame.aggregateGraph)
+          if (record.value == *value)
+            ++aggregateRoots;
+        if (aggregateRoots != 1)
+          return std::nullopt;
+      }
+
+      std::size_t lifetimeRecords = 0;
+      bool localRoot = false;
+      for (const auto &record : frame.provenance) {
+        if (record.value != *value)
+          continue;
+        ++lifetimeRecords;
+        localRoot = record.kind == ValueLifetimeProvenanceKind::LocalRoot;
+      }
+      if (lifetimeRecords != 1 || !localRoot)
+        return std::nullopt;
+
+      if (typeSemantics->requiresCleanup) {
+        std::size_t owningObligations = 0;
+        for (const auto &obligation : frame.cleanup)
+          if (obligation.active && obligation.value == *value &&
+              std::holds_alternative<BindingId>(obligation.carrier) &&
+              std::get<BindingId>(obligation.carrier) == binding)
+            ++owningObligations;
+        if (owningObligations != 1)
+          return std::nullopt;
+      }
+      return SourceRootProvenance{SourceLocalRootProvenance{}};
+    }
+    if (declaration->kind != SourceLexicalDeclarationKind::Parameter)
+      return std::nullopt;
+    // Current-value authority (Struct v0 Closure S2-R1): a parameter
+    // whose CURRENT flow ownership is Owned denotes a locally-owned
+    // value (it was rebound by a successful local assignment), so it is
+    // a local root NOW. Provenance is never sticky across a rebind; the
+    // frozen caller-retained declaration semantics apply exactly while
+    // the binding still denotes the caller's value.
+    if (currentOwnership == SourceOwnershipFlowState::Owned)
+      return SourceRootProvenance{SourceLocalRootProvenance{}};
+    const auto *contract = ownDeclaredContract(function);
+    std::size_t parameterPosition = 0;
+    for (; parameterPosition < function.parameters.size();
+         ++parameterPosition)
+      if (function.parameters[parameterPosition].span == declaration->span)
+        break;
+    if (parameterPosition >= function.parameters.size())
+      return std::nullopt;
+    if (contract != nullptr &&
+        parameterPosition < contract->parameters().size() &&
+        contract->parameters()[parameterPosition].boundaryOwnership ==
+            semantics::BoundaryOwnership::OwnershipTransferred)
+      return SourceRootProvenance{SourceLocalRootProvenance{}};
+    auto access = semantics::AccessPermission::Read;
+    if (contract != nullptr &&
+        parameterPosition < contract->parameters().size() &&
+        contract->parameters()[parameterPosition].retainedAccess.has_value())
+      access = *contract->parameters()[parameterPosition].retainedAccess;
+    return SourceRootProvenance{SourceCallerRetainedProvenance{access}};
+  }
+
+  // -----------------------------------------------------------------
+  // Struct v0 Closure S2: concrete field projection. ONE Binding-root
+  // Place is built from the flattened chain; deriveFieldReadSemantics
+  // runs the frozen L2 classification (PlaceAuthority + terminal field
+  // semantics); the current child is traversed through the REAL
+  // aggregate graph; the terminal extraction follows the frozen
+  // FieldReadRealization law. No intermediate field is evaluated or
+  // copied, no child identity is fabricated, and the field is NEVER a
+  // BindingId. The flow owns the canonical diagnostics; this handler
+  // fails closed without re-emitting them.
+  // -----------------------------------------------------------------
+  [[nodiscard]] Effect analyzeFieldAccess(const SourceSyntaxNode &node,
+                                          bool demanded, bool reachable,
+                                          Frame &frame) {
+    Effect result;
+    result.normalReachable = reachable;
+    const auto fail = [&]() {
+      result.incomplete = true;
+      return result;
+    };
+    std::vector<const SourceSyntaxNode *> segments;
+    const SourceSyntaxNode *base = &node;
+    while (base->kind == SourceSyntaxKind::FieldAccess) {
+      segments.push_back(base);
+      base = base->children.front().get();
+    }
+    // Flattening walks outermost-first; the path resolver consumes
+    // segments outer-to-inner (the first field after the root first).
+    std::reverse(segments.begin(), segments.end());
+    if (base->kind != SourceSyntaxKind::Identifier || typeContext_ == nullptr)
+      return fail();
+    const auto *resolution =
+        lexicalResolution(*base, SourceLexicalUseKind::Identifier);
+    if (resolution == nullptr ||
+        resolution->kind != SourceLexicalResolutionKind::LocalBinding ||
+        !resolution->binding.has_value())
+      return fail();
+    const auto binding = *resolution->binding;
+
+    // Root currentness: the frozen anti-stale fusion at the BASE node.
+    Binding *runtime = findNamedBindingById(frame, binding);
+    if (runtime == nullptr) {
+      // Abstract lane (Struct v0 Closure S2): inside structured control the
+      // representative concrete lane deliberately installs no binding for a
+      // path-local declaration (analyzeVariableDeclaration); the fixed-point
+      // flow is the authority there. Classify the projection from the
+      // authoritative flow fact + program type context under the SAME frozen
+      // law the concrete lane realizes: a Copy terminal yields an Owned
+      // evaluation-owned abstract temporary (deliberately no representative
+      // concrete identity); a Move terminal yields a Borrowed observation
+      // rooted in the BASE binding's authority (projection never amplifies
+      // and never grants MoveOut).
+      if (!frame.abstractFlowMode)
+        return fail();
+      const auto *flowFact = flowFactBefore(*base, binding, frame);
+      if (flowFact == nullptr ||
+          flowFact->core.init != InitState::Initialized)
+        return fail();
+      const auto abstractPath = resolveSourceFieldPath(
+          *typeContext_, flowFact->core.type, segments);
+      if (!abstractPath.has_value())
+        return fail();
+      const auto terminalSemantics =
+          authoritativeTypeSemantics(abstractPath->terminalType);
+      if (!terminalSemantics.has_value())
+        return fail();
+      if (terminalSemantics->assignmentMode == AssignmentMode::Copy)
+        return valueEffect(
+            TypedValue{FunctionResultValueType::mvm(abstractPath->terminalType),
+                       FunctionResultOwnership::Owned,
+                       FunctionResultRelation::semanticallyIndependent(),
+                       std::nullopt, TransferKind::Copy, std::nullopt,
+                       std::nullopt, node.span,
+                       ArgumentAuthorityWitness::evaluationOwned(), true},
+            demanded, reachable);
+      auto fieldRoot = std::make_shared<ArgumentAuthorityWitness>(
+          ArgumentAuthorityWitness::directSource(binding));
+      return valueEffect(
+          TypedValue{FunctionResultValueType::mvm(abstractPath->terminalType),
+                     FunctionResultOwnership::Borrowed,
+                     FunctionResultRelation::semanticallyIndependent(),
+                     std::nullopt, TransferKind::Borrow, std::nullopt,
+                     std::nullopt, node.span,
+                     ArgumentAuthorityWitness::borrowed(std::move(fieldRoot))},
+          demanded, reachable);
+    }
+    const auto *flowFact = flowFactBefore(*base, binding, frame);
+    if (flowFact == nullptr || flowFact->core.init != InitState::Initialized ||
+        flowFact->core.type != runtime->fact.type)
+      return fail();
+    const auto parentValue = runtime->fact.identity.exactValue();
+    if (!parentValue.has_value())
+      return fail();
+    bool inWorld = false;
+    for (const auto &record : frame.values)
+      if (record.value == *parentValue && record.type == runtime->fact.type) {
+        inWorld = true;
+        break;
+      }
+    if (!inWorld)
+      return fail();
+    const auto provenance =
+        frame.functionSyntax == nullptr
+            ? std::optional<SourceRootProvenance>{}
+            : deriveProvenance(*frame.functionSyntax, *runtime,
+                               flowFact->ownership, frame);
+    if (!provenance.has_value())
+      return fail();
+
+    // Field spelling -> FieldId -> FieldPath against the authoritative
+    // nominal schema; projected terminal type.
+    const auto pathResolution =
+        resolveSourceFieldPath(*typeContext_, runtime->fact.type, segments);
+    if (!pathResolution.has_value())
+      return fail();
+
+    // Fuse + the frozen L2 field-read classification (authority.read
+    // required; projection never amplifies; MoveOut never granted).
+    SourceBindingFlowFact fused = *flowFact;
+    fused.core.identity = IdentityState::exact(*parentValue);
+    semantics::Place place =
+        semantics::Place::bindingRoot(binding).extended(
+            pathResolution->path.segments().front());
+    for (std::size_t i = 1; i < pathResolution->path.segments().size(); ++i)
+      place = place.extended(pathResolution->path.segments()[i]);
+    if (pathResolution->path.segments().empty())
+      return fail(); // unreachable: FieldAccess always has >= 1 segment
+    const auto fieldRead = deriveFieldReadSemantics(
+        place, fused, *provenance, *typeContext_);
+    if (!fieldRead.has_value())
+      return fail();
+
+    // Current-child traversal through the REAL aggregate graph; the
+    // child identity comes from Field(parentV, FieldId) only — never
+    // from storage/layout, never fabricated.
+    ValueInstanceId current = *parentValue;
+    for (const auto &fieldId : pathResolution->path.segments()) {
+      const auto child =
+          findAggregateChild(frame.aggregateGraph, current, fieldId);
+      if (!child.has_value())
+        return fail();
+      bool childInWorld = false;
+      for (const auto &record : frame.values)
+        if (record.value == *child) {
+          childInWorld = true;
+          break;
+        }
+      if (!childInWorld)
+        return fail();
+      current = *child;
+    }
+    const ValueInstanceId terminalChild = current;
+    const auto terminalType = pathResolution->terminalType;
+
+    if (fieldRead->read.ownedExtractionAvailable()) {
+      // OwnedCopyExtraction: a fresh independent Copy of the terminal
+      // child; the source child and the whole chain stay unchanged.
+      if (terminalType.asNominal().has_value()) {
+        const auto freshParent = newValue(frame);
+        const auto copied = dualj::source::copyAggregateValue(
+            *typeContext_, frame.values, frame.aggregateGraph,
+            terminalChild, freshParent,
+            [&]() { return newValue(frame); });
+        if (!copied.has_value())
+          return fail();
+        frame.values.insert(frame.values.end(),
+                            copied->createdValues.begin(),
+                            copied->createdValues.end());
+        for (const auto &record : copied->records)
+          frame.aggregateGraph.push_back(record);
+        appendCopiedAggregateProvenance(frame, copied->records);
+        for (const auto &obligation : copied->childObligations)
+          frame.aggregateChildCleanup.push_back(obligation);
+        // STEP236-AFRESH: the Copy extraction owns its own evaluation
+        // authority — the base binding is NOT its freshness authority
+        // (frozen S2 realization: fresh independent value).
+        return valueEffect(
+            TypedValue{FunctionResultValueType::mvm(terminalType),
+                       FunctionResultOwnership::Owned,
+                       FunctionResultRelation::semanticallyIndependent(),
+                       std::nullopt, TransferKind::Copy, newBinding(frame),
+                       freshParent, node.span,
+                       ArgumentAuthorityWitness::evaluationOwned()},
+            demanded, reachable);
+      }
+      const auto fresh = newValue(frame);
+      frame.values.push_back(
+          ValueRecord{fresh, terminalType, std::nullopt});
+      frame.provenance.push_back(
+          ValueLifetimeProvenance::localRoot(fresh));
+      return valueEffect(
+          TypedValue{FunctionResultValueType::mvm(terminalType),
+                     FunctionResultOwnership::Owned,
+                     FunctionResultRelation::semanticallyIndependent(),
+                     std::nullopt, TransferKind::Copy, newBinding(frame),
+                     fresh, node.span,
+                     ArgumentAuthorityWitness::evaluationOwned()},
+          demanded, reachable);
+    }
+
+    // BorrowedObservation: a whole-value borrow of the SAME current
+    // child — no MoveOut, no ownership or cleanup transfer, no parent
+    // or field invalidation, no synthetic owning carrier.
+    // STEP236-AFRESH: borrowed-capability authority rooted in the BASE
+    // binding's current authority; the borrowed child is never an exact
+    // result identity (S1-R1).
+    auto fieldRoot = std::make_shared<ArgumentAuthorityWitness>(
+        ArgumentAuthorityWitness::directSource(binding, *parentValue));
+    return valueEffect(
+        TypedValue{FunctionResultValueType::mvm(terminalType),
+                   FunctionResultOwnership::Borrowed,
+                   FunctionResultRelation::sameValueInstanceAs(
+                       terminalChild),
+                   terminalChild, TransferKind::Borrow, std::nullopt,
+                   terminalChild, node.span,
+                   ArgumentAuthorityWitness::borrowed(std::move(fieldRoot),
+                                                      terminalChild)},
+        demanded, reachable);
+  }
+
+  // -----------------------------------------------------------------
+  // Phase 5B.2: the REAL source-construction evaluator. ONE entry for
+  // BOTH source representations (the explicit NominalConstruction AST
+  // and the Call-shaped zero-field construction classified by the
+  // frozen resolution). Every semantic coordinate is derived from the
+  // actual source node + the frozen construction resolution + the
+  // current Frame + the matching flow result. NO plan, NO caller
+  // targetType/FieldId/staging/ValueInstance.
+  //
+  // Diagnostic ownership boundary: the FLOW layer owns the canonical
+  // diagnostics for static construction failures (unsupported RHS
+  // category, uninitialized source, Move authority); this layer never
+  // re-emits them. The front-end resolution owns invalidity
+  // diagnostics (surfaced once at the program level). This layer
+  // records the execution outcome and applies the frozen deltas.
+  // -----------------------------------------------------------------
+  [[nodiscard]] Effect evaluateConstruction(const SourceSyntaxNode &node,
+                                            bool demanded, bool reachable,
+                                            Frame &frame) {
+    Effect result;
+    result.normalReachable = reachable;
+    const auto *expr = constructions_ == nullptr
+                           ? nullptr
+                           : constructions_->findConstruction(&node);
+    if (expr == nullptr || typeContext_ == nullptr) {
+      // Defensive fail-closed: construction-aware production paths
+      // always pass the resolution AND the type context.
+      result.incomplete = true;
+      return result;
+    }
+
+    SourceNominalConstructionExecution execution;
+    execution.syntax = &node;
+    execution.target = expr->target;
+    execution.zeroFieldForm = expr->zeroFieldForm;
+    // Evaluator-owned staging identity: the frame's own mint. Never
+    // from source syntax, never from a caller.
+    execution.staging = StagingId{frame.nextStaging++};
+
+    if (!expr->valid) {
+      // Front-end invalidity owns the canonical diagnostic (surfaced
+      // once at the program level); the evaluator never starts.
+      execution.supported = false;
+      result.incomplete = true;
+      frame.constructions.push_back(std::move(execution));
+      return result;
+    }
+
+    execution.supported = true;
+    const auto begun = beginAggregateConstruction(
+        *typeContext_,
+        semantics::SemanticType::nominal(expr->target->instance),
+        execution.staging);
+    if (!begun.has_value()) {
+      execution.supported = false;
+      result.incomplete = true;
+      frame.constructions.push_back(std::move(execution));
+      return result;
+    }
+    semantics::AggregateConstructionState state = *begun;
+
+    bool failed = false;
+    bool abstractConstruction = false;
+    for (std::size_t i = 0; i < expr->clauses.size(); ++i) {
+      const auto &clause = expr->clauses[i];
+      SourceConstructionFieldExecution fieldExecution{clause.field,
+                                                      clause.name};
+      fieldExecution.phase = state.phase;
+      const auto failField = [&](std::string message) {
+        failed = true;
+        execution.supported = false;
+        fieldExecution.failure = std::move(message);
+        execution.fields.push_back(std::move(fieldExecution));
+      };
+
+      if (clause.initializerIndex >= node.children.size()) {
+        failField("malformed initializer shape");
+        break;
+      }
+      const auto &rhs = *node.children[clause.initializerIndex];
+
+      // EO-0: the ordinary evaluator runs the actual RHS exactly once. The
+      // construction adapter below consumes that TypedValue and never
+      // re-resolves or re-evaluates Identifier syntax.
+      Effect rhsEffect = analyzeNode(rhs, true, reachable, frame);
+      result.diverges = result.diverges || rhsEffect.diverges;
+      result.incomplete = result.incomplete || rhsEffect.incomplete;
+      result.breakTransfer = result.breakTransfer || rhsEffect.breakTransfer;
+      result.continueTransfer =
+          result.continueTransfer || rhsEffect.continueTransfer;
+      if (!rhsEffect.normalReachable) {
+        failField("initializer is not Initialized or did not produce an "
+                  "ordinary value");
+        break;
+      }
+      if (rhsEffect.normals.size() != 1) {
+        failField("initializer must produce exactly one ordinary value");
+        break;
+      }
+      const auto expected = authoritativeField(*typeContext_, state, i);
+      if (!expected.has_value()) {
+        failField("construction has no authoritative next field");
+        break;
+      }
+      const TypedValue &rhsValue = rhsEffect.normals.front();
+      if (rhsValue.type.kind != FunctionResultValueTypeKind::Mvm) {
+        failField("non-value initializer cannot initialize a field");
+        break;
+      }
+      if (*rhsValue.type.mvmType != expected->type) {
+        failField("initializer type does not match the authoritative field "
+                  "type");
+        break;
+      }
+
+      abstractConstruction =
+          abstractConstruction || rhsValue.abstractTemporary ||
+          (rhsValue.sourceBinding.has_value() &&
+           !rhsValue.sourceValue.has_value());
+      if (abstractConstruction) {
+        const bool copyAccepted =
+            expected->semantics.assignmentMode == AssignmentMode::Copy &&
+            (rhsValue.transfer == TransferKind::Copy ||
+             rhsValue.transfer == TransferKind::Borrow);
+        const bool moveAccepted =
+            expected->semantics.assignmentMode == AssignmentMode::Move &&
+            rhsValue.ownership == FunctionResultOwnership::Owned &&
+            rhsValue.transfer == TransferKind::Move;
+        if (!copyAccepted && !moveAccepted) {
+          failField("initializer transfer does not match authoritative field "
+                    "semantics");
+          break;
+        }
+        if (rhsValue.sourceBinding.has_value() &&
+            !rhsValue.sourceValue.has_value()) {
+          const auto binding = *rhsValue.sourceBinding;
+          const auto *flowFact = flowFactBefore(rhs, binding, frame);
+          if (flowFact == nullptr ||
+              flowFact->core.init != InitState::Initialized ||
+              flowFact->core.type != expected->type ||
+              flowFact->capabilityValidity != CallCapabilityValidity::Valid) {
+            failField("flow-backed initializer lacks a valid current binding "
+                      "fact");
+            break;
+          }
+          if (moveAccepted &&
+              flowFact->ownership != SourceOwnershipFlowState::Owned) {
+            failField("Move initializer lacks current owned flow authority");
+            break;
+          }
+          if (rhsValue.authorityWitness.expectedIdentity.has_value() ||
+              (rhsValue.authorityWitness.kind ==
+                   ArgumentAuthorityWitness::Kind::DirectSource &&
+               rhsValue.authorityWitness.sourceBinding != binding)) {
+            failField("flow-backed initializer authority witness is invalid");
+            break;
+          }
+          fieldExecution.flowBacked = true;
+          fieldExecution.sourceBinding = binding;
+        } else if (rhsValue.abstractTemporary) {
+          if (rhsValue.sourceBinding.has_value() ||
+              rhsValue.sourceValue.has_value() ||
+              rhsValue.ownership != FunctionResultOwnership::Owned ||
+              rhsValue.authorityWitness.kind !=
+                  ArgumentAuthorityWitness::Kind::EvaluationOwned) {
+            failField("abstract temporary initializer authority is invalid");
+            break;
+          }
+        } else if (!rhsValue.sourceValue.has_value()) {
+          failField("initializer lacks concrete or flow-backed authority");
+          break;
+        }
+        fieldExecution.supported = true;
+        fieldExecution.mode = expected->semantics.assignmentMode;
+        fieldExecution.sourceBinding = rhsValue.sourceBinding;
+        fieldExecution.sourceValue = rhsValue.sourceValue;
+        execution.fields.push_back(std::move(fieldExecution));
+        continue;
+      }
+
+      std::optional<SourceBindingFlowFact> fused;
+      std::optional<SourceRootProvenance> provenance;
+      BindingId transferCarrier{1};
+      Binding *runtime = nullptr;
+      if (rhsValue.authorityWitness.kind ==
+              ArgumentAuthorityWitness::Kind::DirectSource &&
+          rhsValue.sourceBinding.has_value()) {
+        const auto binding = *rhsValue.sourceBinding;
+        runtime = findNamedBindingById(frame, binding);
+        if (runtime == nullptr) {
+          failField("exact direct source has no runtime frame entry");
+          break;
+        }
+        const auto *flowFact = flowFactBefore(rhs, binding, frame);
+        const auto concrete = runtime->fact.identity.exactValue();
+        if (flowFact == nullptr ||
+            flowFact->core.init != InitState::Initialized ||
+            flowFact->core.type != runtime->fact.type ||
+            !concrete.has_value() || rhsValue.sourceValue != concrete ||
+            rhsValue.authorityWitness.expectedIdentity != concrete) {
+          failField("exact direct-source authority is inconsistent");
+          break;
+        }
+        bool inWorld = false;
+        for (const auto &record : frame.values)
+          if (record.value == *concrete && record.type == runtime->fact.type) {
+            inWorld = true;
+            break;
+          }
+        if (!inWorld) {
+          failField("runtime current value is not in the authoritative world");
+          break;
+        }
+        provenance =
+            frame.functionSyntax == nullptr
+                ? std::optional<SourceRootProvenance>{}
+                : deriveProvenance(*frame.functionSyntax, *runtime,
+                                   flowFact->ownership, frame);
+        if (!provenance.has_value()) {
+          failField("no provenance evidence for the source root");
+          break;
+        }
+        SourceBindingFlowFact fusedFact = *flowFact;
+        fusedFact.core.identity = IdentityState::exact(*concrete);
+        fused = fusedFact;
+        transferCarrier = binding;
+      } else {
+        std::optional<ValueInstanceId> exact;
+        SourceOwnershipFlowState ownership;
+        if (rhsValue.ownership == FunctionResultOwnership::Owned) {
+          if (!rhsValue.sourceValue.has_value() ||
+              !rhsValue.sourceBinding.has_value()) {
+            failField("owned initializer lacks exact transfer identity");
+            break;
+          }
+          exact = rhsValue.sourceValue;
+          transferCarrier = *rhsValue.sourceBinding;
+          ownership = SourceOwnershipFlowState::Owned;
+          provenance = SourceRootProvenance{SourceLocalRootProvenance{}};
+        } else {
+          if (rhsValue.sourceValue.has_value()) {
+            exact = rhsValue.sourceValue;
+          } else if (rhsValue.relation.kind ==
+                         FunctionResultRelationKind::SameValueInstanceAs &&
+                     rhsValue.relation.source.has_value()) {
+            exact = rhsValue.relation.source;
+          } else {
+            failField("borrowed view initializer has no exact result identity");
+            break;
+          }
+          transferCarrier = newBinding(frame);
+          ownership = SourceOwnershipFlowState::Borrowed;
+          provenance = SourceRootProvenance{SourceCallerRetainedProvenance{
+              semantics::AccessPermission::Read}};
+        }
+        bool inWorld = false;
+        for (const auto &record : frame.values)
+          if (record.value == *exact && record.type == expected->type) {
+            inWorld = true;
+            break;
+          }
+        if (!inWorld) {
+          failField("initializer value is not in the authoritative world");
+          break;
+        }
+        fused = SourceBindingFlowFact{
+            DataflowBindingFact{transferCarrier, expected->type,
+                                InitState::Initialized,
+                                IdentityState::exact(*exact)},
+            {}, rhs.span, ownership, IdentityState::unknown(),
+            CallCapabilityValidity::Valid};
+      }
+      fieldExecution.sourceBinding = rhsValue.sourceBinding;
+      fieldExecution.supported = true;
+
+      const std::span<const semantics::ValueRecord> valuesView = frame.values;
+      const std::span<const semantics::CleanupObligation> cleanupView =
+          frame.cleanup;
+      // Struct v0 Closure S1: the REAL Frame aggregate graph — nominal
+      // field sources (nested aggregates) are ordinary published values
+      // whose records live here; never an empty graph view.
+      const std::span<const semantics::AggregateValueRecord> graphView =
+          frame.aggregateGraph;
+      const auto mint = [&]() { return newValue(frame); };
+      const auto concrete = fused->core.identity.exactValue();
+      if (!concrete.has_value()) {
+        failField("fused initializer evidence has no exact value");
+        break;
+      }
+
+      if (expected->semantics.assignmentMode == AssignmentMode::Copy) {
+        const auto kernelResult =
+            dualj::source::detail::
+                copyPrepareAndActivateNextAggregateFieldKernel(
+                    *typeContext_, valuesView, cleanupView, graphView, state,
+                    *fused, *provenance, mint);
+        if (!kernelResult.has_value()) {
+          failField("frozen Copy kernel rejected the source under its "
+                    "preconditions");
+          break;
+        }
+        frame.values.insert(frame.values.end(),
+                            kernelResult->createdValues.begin(),
+                            kernelResult->createdValues.end());
+        // A nominal Copy child carries its own recursively fresh
+        // aggregate graph and (for cleanup-requiring children, which v0
+        // formation makes unreachable) its own obligations.
+        for (const auto &record : kernelResult->createdRecords)
+          frame.aggregateGraph.push_back(record);
+        for (const auto &obligation :
+             kernelResult->createdChildObligations)
+          frame.aggregateChildCleanup.push_back(obligation);
+        state = kernelResult->state;
+        fieldExecution.activated = true;
+        fieldExecution.mode = AssignmentMode::Copy;
+        fieldExecution.sourceValue = *concrete;
+        fieldExecution.child = kernelResult->child;
+      } else {
+        const auto kernelResult =
+            dualj::source::detail::
+                movePrepareAndActivateNextAggregateFieldKernel(
+                    *typeContext_, valuesView, cleanupView, graphView, state,
+                    *fused, *provenance);
+        if (!kernelResult.has_value()) {
+          failField("frozen Move kernel rejected the source under its "
+                    "preconditions");
+          break;
+        }
+        if (kernelResult->rehomedCleanup.has_value())
+          for (auto &obligation : frame.cleanup)
+            if (obligation.value == *concrete && obligation.active &&
+                std::holds_alternative<BindingId>(obligation.carrier) &&
+                std::get<BindingId>(obligation.carrier) == transferCarrier) {
+              obligation = *kernelResult->rehomedCleanup;
+              break;
+            }
+        // Only a NAMED source binding has a frame entry to update; an
+        // evaluator-owned temporary's synthetic carrier is not a
+        // binding and needs no transition record.
+        if (runtime != nullptr) {
+          runtime->fact = kernelResult->sourceAfter;
+          runtime->diagnostic = kernelResult->sourceDiagnostic;
+          runtime->lastMovedValue = *concrete;
+        }
+        state = kernelResult->state;
+        fieldExecution.activated = true;
+        fieldExecution.mode = AssignmentMode::Move;
+        fieldExecution.sourceValue = *concrete;
+        fieldExecution.child = kernelResult->child;
+      }
+      execution.fields.push_back(std::move(fieldExecution));
+    }
+
+    // Frozen failure path: reverse exactly-once cleanup of the
+    // successful prefix; no partially complete aggregate becomes
+    // source-visible, and NO parent artifact of any kind exists.
+    const auto runFailureCleanup =
+        [&](const semantics::AggregateConstructionState &failingState) {
+          const auto failing = enterAggregateConstructionFailure(
+              failingState,
+              AggregateConstructionFailureKind::InvalidConstructionState);
+          if (!failing.has_value())
+            return;
+          const auto cleaned = cleanupFailedAggregateConstruction(
+              *typeContext_, frame.values, frame.cleanup,
+              frame.aggregateChildCleanup, frame.aggregateGraph, *failing);
+          if (!cleaned.has_value())
+            return;
+          for (const auto &retired : cleaned->retiredExternalCleanup)
+            for (auto &obligation : frame.cleanup)
+              if (obligation.value == retired.value)
+                obligation.active = false;
+          for (const auto &retired : cleaned->retiredChildObligations)
+            for (auto &obligation : frame.aggregateChildCleanup)
+              if (obligation.child == retired.child)
+                obligation.active = false;
+          execution.state = cleaned->state;
+        };
+
+    if (failed) {
+      runFailureCleanup(state);
+      result.incomplete = true;
+      frame.constructions.push_back(std::move(execution));
+      return result;
+    }
+
+    if (abstractConstruction) {
+      // A concrete prefix may already have been activated before a later RHS
+      // selected the flow-backed lane. Retire that construction-private
+      // prefix exactly once; it cannot be published into an abstract parent.
+      // RHS effects themselves are not rolled back or re-evaluated.
+      if (!state.activations.empty()) {
+        runFailureCleanup(state);
+        execution.state.reset();
+      }
+      execution.flowBackedComplete = true;
+      const auto targetType =
+          semantics::SemanticType::nominal(expr->target->instance);
+      const auto targetSemantics = typeContext_->typeSemantics(targetType);
+      if (!targetSemantics.has_value()) {
+        result.incomplete = true;
+        frame.constructions.push_back(std::move(execution));
+        return result;
+      }
+      if (reachable && demanded)
+        result.normals.push_back(TypedValue{
+            FunctionResultValueType::mvm(targetType),
+            FunctionResultOwnership::Owned,
+            FunctionResultRelation::semanticallyIndependent(), std::nullopt,
+            targetSemantics->assignmentMode == AssignmentMode::Move
+                ? TransferKind::Move
+                : TransferKind::Copy,
+            std::nullopt, std::nullopt, node.span,
+            ArgumentAuthorityWitness::evaluationOwned(), true});
+      frame.constructions.push_back(std::move(execution));
+      return result;
+    }
+
+    execution.stagedComplete = true; // all activations applied
+
+    // ----------------------------------------------------------------
+    // FINALIZATION BARRIER -> CompleteUnpublished (5B.2-R).
+    //
+    // Only now, with every schema field active, may the parent
+    // candidate be proposed (CF-R1 deferred parent identity). The
+    // candidate is a finalization-local evaluator mint: not a
+    // reservation, not a ValueInstance, not registry-visible, granting
+    // no authority. No other value-producing operation can interleave
+    // (serialized evaluator premise; the barrier below is one
+    // synchronous sequence — candidate proposal, freshness, prospective
+    // graph/state validation, and publication commit).
+    // ----------------------------------------------------------------
+    execution.finalization.reached = true;
+    const auto candidate = newValue(frame);
+    const auto proposal = dualj::source::proposeAggregateFinalization(
+        *typeContext_, frame.values, frame.cleanup,
+        frame.aggregateChildCleanup, frame.aggregateGraph, state, candidate);
+    if (!proposal.has_value()) {
+      // Finalization rejection: zero parent delta; the activated
+      // fields are cleaned through the frozen failure path exactly
+      // once. The candidate never became a ValueInstance.
+      execution.finalization.phase = state.phase; // Constructing
+      runFailureCleanup(state);
+      result.incomplete = true;
+      frame.constructions.push_back(std::move(execution));
+      return result;
+    }
+    execution.finalization.completeUnpublished = true;
+    execution.finalization.phase = proposal->state.phase;
+    execution.finalization.parentCandidate = candidate;
+    execution.finalization.prospectiveGraph =
+        proposal->prospectiveGraph.record;
+
+    // ----------------------------------------------------------------
+    // ATOMIC PUBLICATION -> Published (5B.2-R). One all-or-none delta:
+    // parent ValueRecord + AggregateValueRecord + re-anchored child
+    // obligations + (iff the authoritative TypeSemantics requires
+    // cleanup) exactly one parent external CleanupObligation carried by
+    // the evaluator-owned synthetic non-lexical BindingId — never the
+    // construction StagingId. Parent V is born exactly here.
+    // ----------------------------------------------------------------
+    const auto temporaryCarrier = newBinding(frame);
+    const auto delta = dualj::source::publishAggregateConstruction(
+        *typeContext_, frame.values, frame.cleanup,
+        frame.aggregateChildCleanup, frame.aggregateGraph, *proposal,
+        temporaryCarrier, frame.scope);
+    if (!delta.has_value()) {
+      runFailureCleanup(state);
+      result.incomplete = true;
+      frame.constructions.push_back(std::move(execution));
+      return result;
+    }
+
+    // Apply the publication delta as ONE block — no observer may see
+    // the parent record without the graph, the graph without the
+    // record, duplicated child cleanup authority, parent cleanup
+    // without the published parent, or a half-applied graph.
+    frame.values.push_back(delta->parentRecord);
+    frame.aggregateGraph.push_back(delta->graphRecord);
+    for (const auto &obligation : delta->childObligations)
+      frame.aggregateChildCleanup.push_back(obligation);
+    for (const auto &retired : delta->retiredStagingObligations)
+      for (auto &obligation : frame.cleanup)
+        if (obligation.value == retired.value && obligation.active &&
+            std::holds_alternative<StagingId>(obligation.carrier) &&
+            std::get<StagingId>(obligation.carrier) == execution.staging)
+          obligation.active = false;
+    if (delta->parentExternalCleanup.has_value())
+      frame.cleanup.push_back(*delta->parentExternalCleanup);
+    frame.provenance.push_back(
+        ValueLifetimeProvenance::localRoot(candidate));
+
+    state = delta->state; // Published
+    execution.state = state;
+    execution.publication.published = true;
+    execution.publication.parentValue = candidate;
+    execution.publication.temporaryCarrier = temporaryCarrier;
+    execution.publication.parentCleanupObligationCreated =
+        delta->parentExternalCleanup.has_value();
+
+    const auto targetSemantics =
+        typeContext_->typeSemantics(state.targetType);
+    if (!targetSemantics.has_value()) {
+      // Unreachable (publication derived the same semantics); fail
+      // closed rather than guess a result lane.
+      result.incomplete = true;
+      frame.constructions.push_back(std::move(execution));
+      return result;
+    }
+    // The ordinary published DualJ expression value: nominal
+    // SemanticType, Owned, exact sourceValue = parent V, carried by the
+    // destinationless synthetic temporary adapter. TypedValue is not
+    // registry state; it is the ordinary consumer-facing result.
+    const TypedValue published{
+        FunctionResultValueType::mvm(state.targetType),
+        FunctionResultOwnership::Owned,
+        FunctionResultRelation::semanticallyIndependent(),
+        std::nullopt,
+        targetSemantics->assignmentMode == AssignmentMode::Move
+            ? TransferKind::Move
+            : TransferKind::Copy,
+        temporaryCarrier,
+        candidate,
+        node.span};
+
+    if (reachable && demanded) {
+      result.normals.push_back(published);
+    } else {
+      // An unconsumed construction temporary: its lifetime ends at
+      // this full-expression/discard boundary. Discharge the whole
+      // aggregate exactly once through the frozen retirement kernel
+      // (external obligation iff required + subtree child
+      // obligations). Cleanup-free values create and discharge
+      // nothing; no fake no-op responsibility is invented.
+      const auto retirement = dualj::source::retireAggregateCleanup(
+          *typeContext_, frame.values, frame.cleanup,
+          frame.aggregateChildCleanup, frame.aggregateGraph, candidate,
+          temporaryCarrier);
+      if (!retirement.has_value()) {
+        result.incomplete = true;
+        frame.constructions.push_back(std::move(execution));
+        return result;
+      }
+      if (retirement->retiredExternalCleanup.has_value())
+        for (auto &obligation : frame.cleanup)
+          if (obligation.value == candidate)
+            obligation.active = false;
+      for (const auto &retired : retirement->retiredChildObligations)
+        for (auto &obligation : frame.aggregateChildCleanup)
+          if (obligation.child == retired.child)
+            obligation.active = false;
+    }
+    frame.constructions.push_back(std::move(execution));
+    return result;
+  }
+
+private:
+  void analyzeFunction(const SourceSyntaxNode &function) {
+    const auto outputIndex = functions_.size();
+    functions_.emplace_back();
+
+    Frame frame;
+    const bool signatureComplete = prepareFrame(function, frame);
 
     Effect body;
     if (!function.children.empty())
@@ -1004,9 +2245,44 @@ private:
          frame.flow->completeness == SourceFlowCompleteness::Incomplete))
       body.incomplete = true;
 
+    if (body.unresolved.has_value()) {
+      for (const auto &source : body.unresolved->alternatives) {
+        bool targetFound = false;
+        for (const auto &target : frame.resultAlternatives)
+          if (target.payloadType == source.payloadType &&
+              target.role == source.role) {
+            targetFound = true;
+            break;
+          }
+        if (!targetFound) {
+          addDiagnostic(
+              frame, SourceDiagnosticKind::DirectResultForwardingMismatch,
+              body.unresolved->span,
+              "tail direct forwarding requires exact canonical payload and role targets");
+          body.incomplete = true;
+          continue;
+        }
+        auto payload = materializeAlternativePayload(
+            frame, source.payloadType, body.unresolved->span);
+        if (!payload.has_value()) {
+          body.incomplete = true;
+          continue;
+        }
+        auto observation =
+            adaptResult(*payload, SourceResultOrigin::NormalTail, frame);
+        if (!observation.has_value()) {
+          body.incomplete = true;
+          continue;
+        }
+        observation->role = source.role;
+        body.exits.push_back(std::move(*observation));
+      }
+      body.normals.clear();
+    }
+
     for (const auto &value : body.normals) {
       const auto observation =
-          adaptResult(value, SourceResultOrigin::NormalTail, frame);
+          adaptProducedResult(value, SourceResultOrigin::NormalTail, frame);
       if (observation.has_value())
         body.exits.push_back(*observation);
       else
@@ -1033,18 +2309,29 @@ private:
         syntaxComplete_ && signatureComplete && !body.incomplete
             ? FunctionExitCoverage::Complete
             : FunctionExitCoverage::Incomplete;
-    std::vector<FunctionResultExitObservation> step230;
-    step230.reserve(body.exits.size());
+    std::vector<FunctionResultExitObservation> exitObservations;
+    exitObservations.reserve(body.exits.size());
     for (const auto &observation : body.exits)
-      step230.push_back(observation.step230);
-    auto evidence = analyzeFunctionResultExitObservations(step230, coverage);
+      exitObservations.push_back(observation.exitObservation);
+    auto evidence =
+        analyzeFunctionResultExitObservations(exitObservations, coverage);
     std::optional<FunctionResultExpectationCheck> check;
-    if (evidence.has_value())
+    const bool alternativeContract =
+        frame.resultAlternatives.size() != 1 ||
+        (!frame.resultAlternatives.empty() &&
+         frame.resultAlternatives.front().role ==
+             FunctionResultAlternativeRole::Error);
+    if (evidence.has_value() && !alternativeContract)
       check = checkFunctionResultExpectation(frame.expectation,
                                              evidence->completion);
-    diagnoseExpectation(check, frame.expectation, body.exits, frame);
+    if (!alternativeContract)
+      diagnoseExpectation(check, frame.expectation, body.exits, frame);
 
-    if (coverage == FunctionExitCoverage::Incomplete &&
+    // TD-04 closure: when the parse is incomplete the syntax stream already
+    // owns every user-facing primary; a coverage-derived diagnostic here
+    // would be a causally downstream cascade. Likewise a frame that already
+    // carries its own primary needs no completeness summary.
+    if (coverage == FunctionExitCoverage::Incomplete && syntaxComplete_ &&
         frame.diagnostics.empty())
       addDiagnostic(frame, SourceDiagnosticKind::AnalysisIncomplete,
                     function.span, "source result coverage is incomplete");
@@ -1072,6 +2359,10 @@ private:
                                      std::move(check),
                                      std::move(frame.diagnostics),
                                      std::move(finalBindings),
+                                     std::move(frame.constructions),
+                                     std::move(frame.aggregateGraph),
+                                     std::move(frame.aggregateChildCleanup),
+                                     std::move(frame.cleanup),
                                      activeCleanupCount,
                                      retiredCleanupCount,
                                      frame.values.size(),
@@ -1089,8 +2380,9 @@ private:
     std::optional<SourceResultOrigin> resultOrigin;
     if (expectation.valueType.has_value()) {
       for (const auto &observation : observations) {
-        if (observation.step230.completion.valueType.has_value() &&
-            observation.step230.completion.valueType != expectation.valueType) {
+        if (observation.exitObservation.completion.valueType.has_value() &&
+            observation.exitObservation.completion.valueType !=
+                expectation.valueType) {
           span = observation.span;
           resultOrigin = observation.origin;
           break;
@@ -1124,12 +2416,40 @@ private:
   }
 
   [[nodiscard]] std::optional<SourceResultObservation>
+  adaptProducedResult(const TypedValue &value, SourceResultOrigin origin,
+                      Frame &frame) {
+    // Preserve the frozen legacy single-result diagnostic and formation path.
+    // A singleton NORMAL contract is not a result-alternatives protocol.
+    if (frame.resultAlternatives.size() == 1 &&
+        frame.resultAlternatives.front().role ==
+            FunctionResultAlternativeRole::Normal)
+      return adaptResult(value, origin, frame);
+    const FunctionResultAlternative *selected = nullptr;
+    for (const auto &alternative : frame.resultAlternatives)
+      if (alternative.payloadType == value.type) {
+        selected = &alternative;
+        break;
+      }
+    if (selected == nullptr) {
+      addDiagnostic(frame, SourceDiagnosticKind::ResultAlternativeTypeMismatch,
+                    value.span,
+                    "ordinary result payload matches no declared result alternative",
+                    origin);
+      return std::nullopt;
+    }
+    auto observation = adaptResult(value, origin, frame);
+    if (observation.has_value())
+      observation->role = selected->role;
+    return observation;
+  }
+
+  [[nodiscard]] std::optional<SourceResultObservation>
   adaptResult(const TypedValue &value, SourceResultOrigin origin,
               Frame &frame) {
     auto make = [&](FunctionResultOwnership ownership,
                     FunctionResultRelation relation,
                     std::optional<ValueInstanceId> lifetime) {
-      const auto step230 = origin == SourceResultOrigin::NormalTail
+      const auto exitObservation = origin == SourceResultOrigin::NormalTail
                                ? FunctionResultExitObservation::normalTail(
                                      value.type, ownership, relation, lifetime)
                                : FunctionResultExitObservation::explicitReturn(
@@ -1137,7 +2457,7 @@ private:
       return SourceResultObservation{
           origin,
           value.span,
-          step230,
+          exitObservation,
           SourceResultObservation::CarrierKind::None,
           SourceResultObservation::CarrierTransfer::None,
           std::nullopt,
@@ -1196,6 +2516,36 @@ private:
       return std::nullopt;
     }
 
+    if (value.abstractTemporary) {
+      // SourceControlFlowAnalysis proved this destinationless construction
+      // temporary and its transfer law on the actual structured edge. It has
+      // no lexical carrier and deliberately no representative concrete
+      // identity; contract evidence records the transfer without inventing
+      // either one.
+      if (value.type.kind != FunctionResultValueTypeKind::Mvm ||
+          !value.type.mvmType->isNominal() ||
+          value.ownership != FunctionResultOwnership::Owned ||
+          value.sourceBinding.has_value() || value.sourceValue.has_value() ||
+          (value.transfer != TransferKind::Copy &&
+           value.transfer != TransferKind::Move) ||
+          value.authorityWitness.kind !=
+              ArgumentAuthorityWitness::Kind::EvaluationOwned) {
+        addDiagnostic(frame, SourceDiagnosticKind::ResultTransferUnavailable,
+                      value.span,
+                      "abstract construction result authority is invalid");
+        return std::nullopt;
+      }
+      auto observation =
+          make(FunctionResultOwnership::Owned,
+               FunctionResultRelation::semanticallyIndependent(),
+               std::nullopt);
+      observation.carrierTransfer =
+          value.transfer == TransferKind::Copy
+              ? SourceResultObservation::CarrierTransfer::Copy
+              : SourceResultObservation::CarrierTransfer::Move;
+      return observation;
+    }
+
     if (value.sourceBinding.has_value() && !value.sourceValue.has_value() &&
         value.type.kind == FunctionResultValueTypeKind::Mvm) {
       // SourceControlFlowAnalysis proved definite availability, while the
@@ -1231,6 +2581,119 @@ private:
     const BindingFact source{*value.sourceBinding, *value.type.mvmType,
                              InitState::Initialized,
                              IdentityState::exact(*value.sourceValue)};
+    if (value.type.mvmType->isNominal()) {
+      // Phase 5B.2-R: the narrow nominal-acceptance bridge into the
+      // existing Step-230 result-staging/lifetime authority. The
+      // published nominal TypedValue enters the SAME observation law
+      // (normalTail/explicitReturn + expectation check); only the
+      // concrete staging adapter is nominal-aware, because
+      // stageOwnedFunctionResult is builtin-only. Step 230 is not
+      // redesigned: Move keeps the exact parent V and rehomes its
+      // external obligation to a dedicated result StagingId (the frozen
+      // CalleeStaging shape); Copy mints a fresh aggregate through the
+      // frozen whole-aggregate Copy.
+      if (typeContext_ == nullptr) {
+        addDiagnostic(frame, SourceDiagnosticKind::ResultTransferUnavailable,
+                      value.span, "nominal result lacks a type authority");
+        return std::nullopt;
+      }
+      const auto nominalSemantics =
+          typeContext_->typeSemantics(*value.type.mvmType);
+      if (!nominalSemantics.has_value()) {
+        addDiagnostic(frame, SourceDiagnosticKind::ResultTransferUnavailable,
+                      value.span,
+                      "nominal result type semantics are unavailable");
+        return std::nullopt;
+      }
+      if (mode == FunctionResultTransferMode::Copy) {
+        if (nominalSemantics->requiresCleanup) {
+          addDiagnostic(
+              frame, SourceDiagnosticKind::ResultTransferUnavailable,
+              value.span, "cleanup-requiring Copy nominal result is deferred");
+          return std::nullopt;
+        }
+        const auto freshParent = newValue(frame);
+        const auto copied = dualj::source::copyAggregateValue(
+            *typeContext_, frame.values, frame.aggregateGraph,
+            *value.sourceValue, freshParent,
+            [&]() { return newValue(frame); });
+        if (!copied.has_value()) {
+          addDiagnostic(
+              frame, SourceDiagnosticKind::ResultTransferUnavailable,
+              value.span, "whole-aggregate Copy result rejected state");
+          return std::nullopt;
+        }
+        frame.values.insert(frame.values.end(),
+                            copied->createdValues.begin(),
+                            copied->createdValues.end());
+        for (const auto &record : copied->records)
+          frame.aggregateGraph.push_back(record);
+        appendCopiedAggregateProvenance(frame, copied->records);
+        for (const auto &obligation : copied->childObligations)
+          frame.aggregateChildCleanup.push_back(obligation);
+        auto observation =
+            make(FunctionResultOwnership::Owned,
+                 FunctionResultRelation::semanticallyIndependent(),
+                 std::nullopt);
+        observation.carrierKind =
+            SourceResultObservation::CarrierKind::ConcreteValue;
+        observation.carrierTransfer =
+            SourceResultObservation::CarrierTransfer::Copy;
+        observation.concreteValue = freshParent;
+        return observation;
+      }
+      // Move: the exact parent V crosses the boundary as itself. The
+      // temporary's external obligation (iff required) rehomes from the
+      // synthetic carrier to a dedicated result StagingId; the source
+      // adapter is no longer an active owner afterwards.
+      if (nominalSemantics->requiresCleanup) {
+        bool authorityFound = false;
+        for (auto &obligation : frame.cleanup) {
+          if (obligation.value != *value.sourceValue)
+            continue;
+          if (!obligation.active || obligation.scope != frame.scope ||
+              !std::holds_alternative<BindingId>(obligation.carrier) ||
+              std::get<BindingId>(obligation.carrier) !=
+                  *value.sourceBinding) {
+            addDiagnostic(
+                frame, SourceDiagnosticKind::ResultTransferUnavailable,
+                value.span,
+                "nominal result lacks active temporary cleanup authority");
+            return std::nullopt;
+          }
+          obligation.carrier = newStaging(frame);
+          authorityFound = true;
+          break;
+        }
+        if (!authorityFound) {
+          addDiagnostic(
+              frame, SourceDiagnosticKind::ResultTransferUnavailable,
+              value.span,
+              "nominal result has no active external cleanup authority");
+          return std::nullopt;
+        }
+      } else {
+        for (const auto &obligation : frame.cleanup)
+          if (obligation.value == *value.sourceValue) {
+            addDiagnostic(
+                frame, SourceDiagnosticKind::ResultTransferUnavailable,
+                value.span,
+                "cleanup-free nominal result carries a fake obligation");
+            return std::nullopt;
+          }
+      }
+      auto observation =
+          make(FunctionResultOwnership::Owned,
+               FunctionResultRelation::sameValueInstanceAs(
+                   *value.sourceValue),
+               std::nullopt);
+      observation.carrierKind =
+          SourceResultObservation::CarrierKind::ConcreteValue;
+      observation.carrierTransfer =
+          SourceResultObservation::CarrierTransfer::Move;
+      observation.concreteValue = *value.sourceValue;
+      return observation;
+    }
     const auto staged =
         stageOwnedFunctionResult(frame.values, frame.cleanup, source, mode,
                                  newStaging(frame), frame.scope, fresh);
@@ -1282,6 +2745,15 @@ private:
       return analyzeReturn(node, reachable, frame);
     case SourceSyntaxKind::Discard:
       return analyzeDiscard(node, demanded, reachable, frame);
+    case SourceSyntaxKind::Try:
+      return analyzeTry(node, demanded, reachable, frame);
+    case SourceSyntaxKind::ResultHandler:
+      return analyzeResultHandler(node, demanded, reachable, frame);
+    case SourceSyntaxKind::ResultCase: {
+      Effect effect;
+      effect.incomplete = true;
+      return effect;
+    }
     case SourceSyntaxKind::Assignment:
       if (node.quantityOccurrence.has_value() &&
           node.quantityOccurrence->useKind !=
@@ -1291,6 +2763,10 @@ private:
       return analyzeAssignment(node, demanded, reachable, frame);
     case SourceSyntaxKind::VariableDeclaration:
       return analyzeVariableDeclaration(node, demanded, reachable, frame);
+    case SourceSyntaxKind::CompoundAssignment:
+      return analyzeCompoundAssignment(node, demanded, reachable, frame);
+    case SourceSyntaxKind::IncrementStatement:
+      return analyzeIncrementStatement(node, demanded, reachable, frame);
     case SourceSyntaxKind::For:
     case SourceSyntaxKind::While:
       return analyzeLoop(node, demanded, reachable, frame);
@@ -1321,6 +2797,19 @@ private:
                              FunctionResultValueType::mvm(MvmTypeKind::Bool),
                              node.span, TransferKind::Copy),
           demanded, reachable);
+    // String v0: every literal evaluation produces a FRESH owned String
+    // value (no interning in 0.0.1). The payload bytes were already
+    // decoded and UTF-8-validated by the lexer; this layer owns the
+    // value identity only.
+    case SourceSyntaxKind::StringLiteral:
+      if (!reachable)
+        return Effect{};
+      return valueEffect(
+          registerOwnedValue(frame,
+                             FunctionResultValueType::mvm(
+                                 MvmTypeKind::String),
+                             node.span, TransferKind::Copy),
+          demanded, reachable);
     case SourceSyntaxKind::UnitLiteral:
       return valueEffect(unitValue(node.span), demanded, reachable);
     case SourceSyntaxKind::Identifier:
@@ -1333,6 +2822,14 @@ private:
       return analyzeCall(node, demanded, reachable, frame);
     case SourceSyntaxKind::Binary:
       return analyzeBinary(node, demanded, reachable, frame);
+    // Phase 5B.2: the real construction evaluator (explicit
+    // NominalConstruction AST form).
+    case SourceSyntaxKind::NominalConstruction:
+      return evaluateConstruction(node, demanded, reachable, frame);
+    // Struct v0 Closure S2: logical field projection (one Binding-root
+    // Place, one terminal extraction; no intermediate evaluation).
+    case SourceSyntaxKind::FieldAccess:
+      return analyzeFieldAccess(node, demanded, reachable, frame);
     case SourceSyntaxKind::StructDeclaration:
     case SourceSyntaxKind::Error: {
       Effect effect;
@@ -1366,8 +2863,10 @@ private:
       auto item = analyzeNode(*node.children[i], final && demanded,
                               continuation, frame);
       const bool next = continuation && item.normalReachable;
-      if (final && next && demanded)
+      if (final && next && demanded) {
         result.normals = std::move(item.normals);
+        result.unresolved = std::move(item.unresolved);
+      }
       mergeAbrupt(result, std::move(item));
       continuation = next;
     }
@@ -1442,10 +2941,45 @@ private:
     result.discipline.usesExplicitDiscard =
         operand.discipline.usesExplicitDiscard;
     result.exits = std::move(operand.exits);
+    if (operand.unresolved.has_value() && reachable) {
+      for (const auto &source : operand.unresolved->alternatives) {
+        const FunctionResultAlternative *target = nullptr;
+        for (const auto &candidate : frame.resultAlternatives)
+          if (candidate.payloadType == source.payloadType &&
+              candidate.role == source.role) {
+            target = &candidate;
+            break;
+          }
+        if (target == nullptr) {
+          addDiagnostic(
+              frame, SourceDiagnosticKind::DirectResultForwardingMismatch,
+              operand.unresolved->span,
+              "direct result forwarding requires exact canonical payload and role targets");
+          result.incomplete = true;
+          continue;
+        }
+        auto payload = materializeAlternativePayload(
+            frame, source.payloadType, operand.unresolved->span);
+        if (!payload.has_value()) {
+          result.incomplete = true;
+          continue;
+        }
+        auto observation = adaptResult(
+            *payload, SourceResultOrigin::ExplicitReturn, frame);
+        if (!observation.has_value()) {
+          result.incomplete = true;
+          continue;
+        }
+        observation->role = source.role;
+        result.exits.push_back(std::move(*observation));
+      }
+      result.normalReachable = false;
+      return result;
+    }
     if (reachable) {
       for (const auto &value : operand.normals) {
-        const auto observation =
-            adaptResult(value, SourceResultOrigin::ExplicitReturn, frame);
+        const auto observation = adaptProducedResult(
+            value, SourceResultOrigin::ExplicitReturn, frame);
         if (observation.has_value())
           result.exits.push_back(*observation);
         else
@@ -1461,6 +2995,10 @@ private:
                                       Frame &frame) {
     Effect operand =
         analyzeNode(*node.children.front(), true, reachable, frame);
+    // `discard call()` consumes whichever one semantic alternative is active.
+    // Static analysis acknowledges the closed set without materializing every
+    // payload; the Reference Executor performs the one active cleanup.
+    operand.unresolved.reset();
     Effect result;
     mergeAbrupt(result, Effect{false,
                                {},
@@ -1495,9 +3033,269 @@ private:
     return result;
   }
 
+  [[nodiscard]] std::optional<TypedValue>
+  materializeAlternativePayload(Frame &frame, FunctionResultValueType type,
+                                SourceSpan span) {
+    if (type.kind == FunctionResultValueTypeKind::Unit)
+      return unitValue(span);
+    if (!type.mvmType.has_value())
+      return std::nullopt;
+    const auto semantics = authoritativeTypeSemantics(*type.mvmType);
+    if (!semantics.has_value()) {
+      addDiagnostic(frame, SourceDiagnosticKind::ResultTransferUnavailable,
+                    span, "result alternative transport semantics are unavailable");
+      return std::nullopt;
+    }
+    return instantiateOwnedResult(
+        frame, type, span,
+        semantics->assignmentMode == AssignmentMode::Move
+            ? TransferKind::Move
+            : TransferKind::Copy);
+  }
+
+  [[nodiscard]] Effect analyzeTry(const SourceSyntaxNode &node, bool demanded,
+                                  bool reachable, Frame &frame) {
+    auto operand = analyzeNode(*node.children.front(), true, reachable, frame);
+    if (!operand.unresolved.has_value())
+      return operand; // redundant try on an ordinary -> A call is identity
+
+    Effect result;
+    result.exits = std::move(operand.exits);
+    result.diverges = operand.diverges;
+    result.breakTransfer = operand.breakTransfer;
+    result.continueTransfer = operand.continueTransfer;
+    result.incomplete = operand.incomplete;
+    result.discipline = operand.discipline;
+
+    std::vector<FunctionResultAlternative> normals;
+    for (const auto &alternative : operand.unresolved->alternatives)
+      if (alternative.role == FunctionResultAlternativeRole::Normal)
+        normals.push_back(alternative);
+    if (normals.size() != 1) {
+      addDiagnostic(frame, SourceDiagnosticKind::TryRequiresOneNormalAlternative,
+                    node.span,
+                    "try requires exactly one NORMAL result alternative");
+      result.incomplete = true;
+      return result;
+    }
+
+    for (const auto &alternative : operand.unresolved->alternatives) {
+      if (alternative.role != FunctionResultAlternativeRole::Error)
+        continue;
+      bool targetFound = false;
+      for (const auto &target : frame.resultAlternatives)
+        if (target.payloadType == alternative.payloadType &&
+            target.role == FunctionResultAlternativeRole::Error) {
+          targetFound = true;
+          break;
+        }
+      if (!targetFound) {
+        addDiagnostic(frame, SourceDiagnosticKind::MissingErrorPropagationTarget,
+                      node.span,
+                      "cannot propagate ERROR alternative: enclosing function lacks the exact ERROR target");
+        result.incomplete = true;
+        continue;
+      }
+      auto payload = materializeAlternativePayload(
+          frame, alternative.payloadType, node.span);
+      if (!payload.has_value()) {
+        result.incomplete = true;
+        continue;
+      }
+      auto observation =
+          adaptResult(*payload, SourceResultOrigin::ExplicitReturn, frame);
+      if (!observation.has_value()) {
+        result.incomplete = true;
+        continue;
+      }
+      observation->role = FunctionResultAlternativeRole::Error;
+      result.exits.push_back(std::move(*observation));
+    }
+
+    auto value = materializeAlternativePayload(frame, normals.front().payloadType,
+                                               node.span);
+    result.normalReachable = reachable && value.has_value();
+    if (result.normalReachable && demanded)
+      result.normals.push_back(std::move(*value));
+    if (!value.has_value())
+      result.incomplete = true;
+    return result;
+  }
+
+  [[nodiscard]] Effect analyzeResultHandler(const SourceSyntaxNode &node,
+                                            bool demanded, bool reachable,
+                                            Frame &frame) {
+    auto invocation = analyzeNode(*node.children.front(), true, reachable, frame);
+    // TD-05 closure: the handler adapter consumes exactly ONE canonical
+    // declared-protocol descriptor carried by the call analysis. It never
+    // re-synthesizes source-declared protocol shape from runtime normals.
+    std::vector<FunctionResultAlternative> declared;
+    if (invocation.declaredProtocol.has_value())
+      declared = invocation.declaredProtocol->alternatives;
+
+    Effect result;
+    result.exits = std::move(invocation.exits);
+    result.diverges = invocation.diverges;
+    result.incomplete = invocation.incomplete;
+    result.discipline = invocation.discipline;
+    const bool trivialSingleNormalProtocol =
+        declared.size() == 1 &&
+        declared.front().role == FunctionResultAlternativeRole::Normal;
+    if (trivialSingleNormalProtocol) {
+      addDiagnostic(
+          frame, SourceDiagnosticKind::ResultHandlerTrivialOrdinaryCall,
+          node.span,
+          "handle requires a nontrivial result protocol; an ordinary single-NORMAL call is used directly");
+      result.incomplete = true;
+      return result;
+    }
+    if (declared.empty()) {
+      addDiagnostic(frame, SourceDiagnosticKind::UnresolvedResultAlternatives,
+                    node.span,
+                    "handle operand has no statically declared alternatives");
+      result.incomplete = true;
+      return result;
+    }
+
+    std::vector<bool> covered(declared.size(), false);
+    const auto branchEntry = saveConcreteIterationState(frame);
+    bool anyFallthrough = false;
+    for (std::size_t index = 1; index < node.children.size(); ++index) {
+      restoreConcreteIterationState(frame, branchEntry);
+      const auto &branch = *node.children[index];
+      if (branch.resultAlternatives.size() != 1) {
+        result.incomplete = true;
+        continue;
+      }
+      const auto &selector = branch.resultAlternatives.front();
+      const auto selectorType =
+          resolveSourceSemanticType(selector.payloadType, typeContext_);
+      if (!selectorType.has_value()) {
+        addDiagnostic(frame, SourceDiagnosticKind::UnresolvedSourceType,
+                      selector.span,
+                      "handle case payload type is unresolved");
+        result.incomplete = true;
+        continue;
+      }
+      const auto selectorRole =
+          selector.role == SourceResultAlternativeRole::Error
+              ? FunctionResultAlternativeRole::Error
+              : FunctionResultAlternativeRole::Normal;
+      std::optional<std::size_t> match;
+      std::optional<std::size_t> typeOnlyMatch;
+      for (std::size_t candidate = 0; candidate < declared.size(); ++candidate) {
+        if (declared[candidate].payloadType != *selectorType)
+          continue;
+        typeOnlyMatch = candidate;
+        if (declared[candidate].role == selectorRole)
+          match = candidate;
+      }
+      if (!match.has_value()) {
+        addDiagnostic(frame,
+                      typeOnlyMatch.has_value()
+                          ? SourceDiagnosticKind::ResultHandlerRoleMismatch
+                          : SourceDiagnosticKind::ResultHandlerExtraCase,
+                      selector.span,
+                      typeOnlyMatch.has_value()
+                          ? "handle case role does not match the declared alternative"
+                          : "handle case is not present in the callable contract");
+        result.incomplete = true;
+        continue;
+      }
+      if (covered[*match]) {
+        addDiagnostic(frame, SourceDiagnosticKind::ResultHandlerDuplicateCase,
+                      selector.span,
+                      "result alternative is handled more than once");
+        result.incomplete = true;
+        continue;
+      }
+      covered[*match] = true;
+
+      const bool unit = selectorType->kind == FunctionResultValueTypeKind::Unit;
+      if (unit && branch.nameSpan.has_value()) {
+        addDiagnostic(frame, SourceDiagnosticKind::UnitResultBinder,
+                      *branch.nameSpan,
+                      "Unit result alternatives do not bind a payload");
+        result.incomplete = true;
+      }
+      if (!unit) {
+        auto payload = materializeAlternativePayload(frame, *selectorType,
+                                                     selector.span);
+        if (!payload.has_value()) {
+          result.incomplete = true;
+        } else if (branch.nameSpan.has_value()) {
+          const auto *declaration = lexicalDeclarationAt(
+              *branch.nameSpan,
+              SourceLexicalDeclarationKind::ResultCaseBinder,
+              frame.lexicalCallable);
+          if (declaration == nullptr || !declaration->binding.has_value() ||
+              !selectorType->mvmType.has_value()) {
+            result.incomplete = true;
+          } else {
+            if (payload->sourceValue.has_value())
+              for (auto &obligation : frame.cleanup)
+                if (obligation.value == *payload->sourceValue &&
+                    obligation.active)
+                  obligation.carrier = *declaration->binding;
+            frame.bindings.push_back(Binding{
+                branch.text, declaration->scope,
+                BindingFact{*declaration->binding, *selectorType->mvmType,
+                            InitState::Initialized,
+                            payload->sourceValue.has_value()
+                                ? IdentityState::exact(*payload->sourceValue)
+                                : IdentityState::unknown()},
+                std::nullopt, std::nullopt, std::nullopt});
+          }
+        } else if (payload->sourceValue.has_value()) {
+          // Binderless alternatives are explicitly consumed before the body.
+          for (auto &obligation : frame.cleanup)
+            if (obligation.value == *payload->sourceValue && obligation.active)
+              obligation.active = false;
+        }
+      }
+
+      auto branchEffect = analyzeNode(*branch.children.front(), false,
+                                      reachable, frame);
+      anyFallthrough = anyFallthrough || branchEffect.normalReachable;
+      mergeAbrupt(result, std::move(branchEffect));
+    }
+    restoreConcreteIterationState(frame, branchEntry);
+    for (std::size_t index = 0; index < covered.size(); ++index)
+      if (!covered[index]) {
+        addDiagnostic(frame, SourceDiagnosticKind::ResultHandlerMissingCase,
+                      node.span,
+                      "handle statement is missing a declared alternative");
+        result.incomplete = true;
+      }
+    result.normalReachable = reachable && anyFallthrough;
+    if (result.normalReachable && demanded)
+      result.normals.push_back(unitValue(node.span));
+    return result;
+  }
+
   void appendCopiedValue(Frame &frame, const ValueRecord &value) {
     frame.values.push_back(value);
     frame.provenance.push_back(ValueLifetimeProvenance::localRoot(value.value));
+  }
+
+  // Local-root provenance for a whole-aggregate Copy delta: ONE entry
+  // per fresh identity. A nested fresh value appears both as the parent
+  // of its own record and as a child of its owner record; the
+  // provenance registry records it exactly once (first occurrence).
+  void appendCopiedAggregateProvenance(
+      Frame &frame, std::span<const AggregateValueRecord> records) {
+    const auto recordRoot = [&frame](ValueInstanceId value) {
+      for (const auto &existing : frame.provenance)
+        if (existing.value == value)
+          return;
+      frame.provenance.push_back(
+          ValueLifetimeProvenance::localRoot(value));
+    };
+    for (const auto &record : records) {
+      recordRoot(record.value);
+      for (const auto &child : record.children)
+        recordRoot(child.value);
+    }
   }
 
   [[nodiscard]] bool
@@ -1563,6 +3361,21 @@ private:
                                     std::nullopt,
                                 }
                               : *destinationPosition;
+    const bool destinationHadNoCurrentValue =
+        destination.fact.init == InitState::Uninitialized &&
+        destination.fact.identity.kind() == IdentityState::Kind::None;
+    const auto establishInstalledCurrentCapability = [&]() {
+      // REPAIR-C: successful initialization/reinitialization establishes a
+      // capability for the newly installed current value.  This is narrowly
+      // conditioned on the destination's prior no-value state and on the
+      // canonical transfer having produced an Initialized, non-None fact;
+      // invalid/expired RHS expressions are rejected before this function is
+      // reached and therefore cannot be laundered by this transition.
+      if (destinationHadNoCurrentValue &&
+          destination.fact.init == InitState::Initialized &&
+          destination.fact.identity.kind() != IdentityState::Kind::None)
+        destination.capabilityValidity = CallCapabilityValidity::Valid;
+    };
 
     if (destination.fact.type != source.type) {
       addDiagnostic(frame, SourceDiagnosticKind::AssignmentTypeMismatch, span,
@@ -1570,8 +3383,7 @@ private:
       return false;
     }
 
-    const auto sourceSemantics =
-        semantics::intrinsicTypeSemantics(source.type);
+    const auto sourceSemantics = authoritativeTypeSemantics(source.type);
     if (!sourceSemantics.has_value()) {
       addDiagnostic(frame, SourceDiagnosticKind::AssignmentTransferUnavailable,
                     span, "assignment source type semantics are unavailable");
@@ -1579,6 +3391,125 @@ private:
     }
 
     const auto mode = sourceSemantics->assignmentMode;
+    if (source.type.asNominal().has_value()) {
+      // Phase 5B.2-R: whole-aggregate assignment lane. Move preserves
+      // the SAME parent V (no fresh aggregate clone; cleanup carrier
+      // rehomes through the frozen whole-aggregate Move); Copy mints a
+      // fresh aggregate recursively through the frozen whole-aggregate
+      // Copy. The published temporary source stays distinct under
+      // Copy. No Struct-specific value channel is invented.
+      if (source.binding == destination.fact.binding) {
+        addDiagnostic(frame,
+                      SourceDiagnosticKind::AssignmentTransferUnavailable,
+                      span, "aggregate self-assignment is not yet authorized");
+        return false;
+      }
+      // A cleanup-requiring Copy aggregate would need an authoritative
+      // cleanup domain for the fresh parent; v0 formation makes this
+      // unreachable (every cleanup-requiring field type is Move-mode).
+      // Fail closed — never a guessed obligation.
+      if (mode == AssignmentMode::Copy && sourceSemantics->requiresCleanup) {
+        addDiagnostic(frame,
+                      SourceDiagnosticKind::AssignmentTransferUnavailable,
+                      span,
+                      "cleanup-requiring Copy aggregate assignment is "
+                      "deferred");
+        return false;
+      }
+      // Overwrite: retire the destination's whole aggregate exactly
+      // once (external obligation iff required + subtree child
+      // obligations), then the destination is uninitialized for the
+      // frozen kernels.
+      if (destination.fact.init == InitState::Initialized) {
+        const auto oldValue = destination.fact.identity.exactValue();
+        if (!oldValue.has_value()) {
+          addDiagnostic(
+              frame, SourceDiagnosticKind::AssignmentTransferUnavailable,
+              span,
+              "initialized aggregate destination lacks an exact value");
+          return false;
+        }
+        const auto retirement = dualj::source::retireAggregateCleanup(
+            *typeContext_, frame.values, frame.cleanup,
+            frame.aggregateChildCleanup, frame.aggregateGraph, *oldValue,
+            destination.fact.binding);
+        if (!retirement.has_value()) {
+          addDiagnostic(
+              frame, SourceDiagnosticKind::AssignmentTransferUnavailable,
+              span, "aggregate overwrite retirement rejected state");
+          return false;
+        }
+        if (retirement->retiredExternalCleanup.has_value())
+          for (auto &obligation : frame.cleanup)
+            if (obligation.value == *oldValue)
+              obligation.active = false;
+        for (const auto &retired : retirement->retiredChildObligations)
+          for (auto &obligation : frame.aggregateChildCleanup)
+            if (obligation.child == retired.child)
+              obligation.active = false;
+        destination.fact =
+            declareUninitializedBinding(destination.fact.binding, source.type)
+                .binding;
+        destination.diagnostic.reset();
+        destination.borrowedParameter.reset();
+        destination.lastMovedValue.reset();
+      }
+      if (mode == AssignmentMode::Copy) {
+        const auto freshParent = newValue(frame);
+        const auto copied = dualj::source::copyAggregateValue(
+            *typeContext_, frame.values, frame.aggregateGraph,
+            *source.identity.exactValue(), freshParent,
+            [&]() { return newValue(frame); });
+        if (!copied.has_value()) {
+          addDiagnostic(frame,
+                        SourceDiagnosticKind::AssignmentTransferUnavailable,
+                        span, "frozen whole-aggregate Copy rejected state");
+          return false;
+        }
+        frame.values.insert(frame.values.end(),
+                            copied->createdValues.begin(),
+                            copied->createdValues.end());
+        for (const auto &record : copied->records)
+          frame.aggregateGraph.push_back(record);
+        appendCopiedAggregateProvenance(frame, copied->records);
+        for (const auto &obligation : copied->childObligations)
+          frame.aggregateChildCleanup.push_back(obligation);
+        destination.fact =
+            BindingFact{destination.fact.binding, source.type,
+                        InitState::Initialized,
+                        IdentityState::exact(freshParent)};
+      } else {
+        const auto moved = dualj::source::moveAggregateValue(
+            *typeContext_, frame.values, frame.cleanup, frame.aggregateGraph,
+            source, destination.fact);
+        if (!moved.has_value()) {
+          addDiagnostic(frame,
+                        SourceDiagnosticKind::AssignmentTransferUnavailable,
+                        span, "frozen whole-aggregate Move rejected state");
+          return false;
+        }
+        if (moved->transferredExternalCleanup.has_value() &&
+            !replaceCleanupObligation(
+                frame, *moved->transferredExternalCleanup)) {
+          addDiagnostic(frame,
+                        SourceDiagnosticKind::AssignmentTransferUnavailable,
+                        span, "aggregate Move cleanup rehoming rejected state");
+          return false;
+        }
+        destination.fact = moved->destination;
+        updateMovedSource(frame, moved->source, moved->sourceDiagnostic,
+                          moved->movedValue);
+      }
+      destination.diagnostic.reset();
+      destination.borrowedParameter.reset();
+      destination.lastMovedValue.reset();
+      establishInstalledCurrentCapability();
+      if (firstBinding)
+        frame.bindings.push_back(std::move(destination));
+      else
+        *destinationPosition = destination;
+      return true;
+    }
     if (source.binding == destination.fact.binding) {
       if (mode == AssignmentMode::Copy) {
         const auto copied = selfAssignCopyWithFreshValue(
@@ -1609,6 +3540,7 @@ private:
         destination.borrowedParameter.reset();
         destination.lastMovedValue.reset();
       }
+      establishInstalledCurrentCapability();
       *destinationPosition = destination;
       return true;
     }
@@ -1679,6 +3611,7 @@ private:
                         moved->movedValue);
     }
 
+    establishInstalledCurrentCapability();
     if (firstBinding)
       frame.bindings.push_back(std::move(destination));
     else
@@ -1751,6 +3684,12 @@ private:
                                          bool demanded, bool reachable,
                                          Frame &frame) {
     auto rhs = analyzeNode(*node.children.front(), true, reachable, frame);
+    if (rhs.unresolved.has_value()) {
+      addDiagnostic(frame, SourceDiagnosticKind::UnresolvedResultAlternatives,
+                    rhs.unresolved->span,
+                    "unresolved result call cannot be assigned as an ordinary value");
+      rhs.incomplete = true;
+    }
     Effect result;
     if (!reachable) {
       rhs.normals.clear();
@@ -1811,14 +3750,17 @@ private:
   }
 
   [[nodiscard]] Effect analyzeVariableDeclaration(const SourceSyntaxNode &node,
-                                                  bool demanded, bool reachable,
-                                                  Frame &frame) {
-    const auto *declaration = lexicalDeclarationAt(
-        node.nameSpan.value_or(node.span),
-        SourceLexicalDeclarationKind::ExplicitVariable, frame.lexicalCallable);
+                                                   bool demanded, bool reachable,
+                                                   Frame &frame) {
+    // TYPE-FIRST 0.0.1: ONE TypeExpr is resolved once and shared by
+    // every declarator. Each declarator then runs the SAME frozen
+    // single-variable declaration/initialization authority in source
+    // order: its initializer resolves BEFORE its own name is declared,
+    // so earlier declarators are visible to later initializers while the
+    // declarator's own name is not (unchanged self-reference law).
     std::optional<FunctionResultValueType> type;
     if (node.resultType.has_value())
-      type = resolveSemanticType(*node.resultType);
+      type = resolveSourceSemanticType(*node.resultType, typeContext_);
     if (!type.has_value()) {
       addDiagnostic(frame, SourceDiagnosticKind::UnresolvedSourceType,
                     node.resultType.has_value() ? node.resultType->span
@@ -1832,67 +3774,293 @@ private:
     }
 
     Effect result;
-    if (!reachable) {
-      if (!node.children.empty()) {
-        auto initializer =
-            analyzeNode(*node.children.front(), true, false, frame);
-        initializer.normals.clear();
-        mergeAbrupt(result, std::move(initializer));
+    bool continuation = reachable;
+    for (const auto &declarator : node.declarators) {
+      Effect item;
+      const auto *declaration = lexicalDeclarationAt(
+          declarator.nameSpan, SourceLexicalDeclarationKind::ExplicitVariable,
+          frame.lexicalCallable);
+      if (!continuation) {
+        if (declarator.initializer) {
+          auto initializer =
+              analyzeNode(*declarator.initializer, true, false, frame);
+          initializer.normals.clear();
+          mergeAbrupt(item, std::move(initializer));
+        }
+        mergeAbrupt(result, std::move(item));
+        continue;
       }
-      return result;
-    }
-
-    if (declaration == nullptr || !declaration->valid ||
-        !declaration->binding.has_value() || !type.has_value()) {
-      result.normalReachable = true;
-      if (demanded)
-        result.normals.push_back(unitValue(node.span));
-      return result;
-    }
-
-    if (frame.abstractFlowMode && frame.structuredControlDepth != 0) {
-      bool continuation = true;
-      if (!node.children.empty()) {
-        auto rhs = analyzeNode(*node.children.front(), true, reachable, frame);
-        continuation = rhs.normalReachable;
+      if (declaration == nullptr || !declaration->valid ||
+          !declaration->binding.has_value() || !type.has_value()) {
+        item.normalReachable = true;
+        mergeAbrupt(result, std::move(item));
+        continue;
+      }
+      if (frame.abstractFlowMode && frame.structuredControlDepth != 0) {
+        bool itemNormal = true;
+        if (declarator.initializer) {
+          auto rhs = analyzeNode(*declarator.initializer, true, continuation,
+                                 frame);
+          if (rhs.unresolved.has_value()) {
+            addDiagnostic(frame,
+                          SourceDiagnosticKind::UnresolvedResultAlternatives,
+                          rhs.unresolved->span,
+                          "unresolved result call cannot initialize an ordinary binding");
+            rhs.incomplete = true;
+          }
+          itemNormal = rhs.normalReachable;
+          rhs.normals.clear();
+          mergeAbrupt(item, std::move(rhs));
+        }
+        item.normalReachable = itemNormal;
+        continuation = itemNormal;
+        mergeAbrupt(result, std::move(item));
+        continue;
+      }
+      if (findNamedBindingById(frame, *declaration->binding) == nullptr) {
+        const auto declared =
+            declareUninitializedBinding(*declaration->binding, *type->mvmType);
+        frame.bindings.push_back(Binding{declarator.name, declaration->scope,
+                                         declared.binding,
+                                         declared.diagnostic, std::nullopt,
+                                         std::nullopt});
+      }
+      bool initialized = declarator.initializer == nullptr;
+      if (declarator.initializer) {
+        auto rhs =
+            analyzeNode(*declarator.initializer, true, continuation, frame);
+        if (rhs.unresolved.has_value()) {
+          addDiagnostic(frame,
+                        SourceDiagnosticKind::UnresolvedResultAlternatives,
+                        rhs.unresolved->span,
+                        "unresolved result call cannot initialize an ordinary binding");
+          rhs.incomplete = true;
+        }
+        const bool uniform = !rhs.unresolved.has_value() &&
+            requireUniform(rhs.normals, declarator.nameSpan, frame);
+        if (!rhs.unresolved.has_value() && rhs.normalReachable && uniform &&
+            rhs.normals.size() == 1) {
+          if (frame.abstractFlowMode &&
+              !rhs.normals.front().sourceValue.has_value())
+            initialized =
+                flowAssignmentAccepted(node, *declaration->binding, frame);
+          else
+            initialized = applyCanonicalAssignment(
+                *declaration->binding, declarator.name, declaration->scope,
+                rhs.normals.front(), declarator.nameSpan, frame);
+        }
         rhs.normals.clear();
-        mergeAbrupt(result, std::move(rhs));
+        mergeAbrupt(item, std::move(rhs));
       }
-      result.normalReachable = continuation;
-      if (result.normalReachable && demanded)
-        result.normals.push_back(unitValue(node.span));
-      return result;
+      item.normalReachable = initialized;
+      if (!initialized)
+        item.incomplete = true;
+      continuation = initialized;
+      mergeAbrupt(result, std::move(item));
     }
-
-    if (findNamedBindingById(frame, *declaration->binding) == nullptr) {
-      const auto declared =
-          declareUninitializedBinding(*declaration->binding, *type->mvmType);
-      frame.bindings.push_back(Binding{node.text, declaration->scope,
-                                       declared.binding, declared.diagnostic,
-                                       std::nullopt, std::nullopt});
-    }
-
-    bool initialized = node.children.empty();
-    if (!node.children.empty()) {
-      auto rhs = analyzeNode(*node.children.front(), true, reachable, frame);
-      const bool uniform = requireUniform(rhs.normals, node.span, frame);
-      if (rhs.normalReachable && uniform && rhs.normals.size() == 1) {
-        if (frame.abstractFlowMode &&
-            !rhs.normals.front().sourceValue.has_value())
-          initialized =
-              flowAssignmentAccepted(node, *declaration->binding, frame);
-        else
-          initialized = applyCanonicalAssignment(
-              *declaration->binding, node.text, declaration->scope,
-              rhs.normals.front(), node.span, frame);
-      }
-      rhs.normals.clear();
-      mergeAbrupt(result, std::move(rhs));
-    }
-    result.normalReachable = initialized;
+    result.normalReachable = continuation;
     if (result.normalReachable && demanded)
       result.normals.push_back(unitValue(node.span));
-    if (!initialized)
+    return result;
+  }
+
+  // TYPE-FIRST 0.0.1 `x op= rhs`: one EXISTING initialized assignable
+  // binding target (never implicit-first-binding), one frozen underlying
+  // operator on the target's fixed type, one exact-type write-back
+  // through the frozen canonical assignment authority. Outward Unit —
+  // compound assignment is never a value-producing expression. No
+  // second arithmetic type checker exists: operand-type legality mirrors
+  // the frozen binary authority (matching types, Int64/Float64
+  // arithmetic only, String/Bool/Vector/nominal rejected).
+  [[nodiscard]] Effect analyzeCompoundAssignment(const SourceSyntaxNode &node,
+                                                 bool demanded, bool reachable,
+                                                 Frame &frame) {
+    auto rhs = analyzeNode(*node.children.front(), true, reachable, frame);
+    if (rhs.unresolved.has_value()) {
+      addDiagnostic(frame, SourceDiagnosticKind::UnresolvedResultAlternatives,
+                    rhs.unresolved->span,
+                    "unresolved result call cannot be a compound-assignment operand");
+      rhs.incomplete = true;
+    }
+    Effect result;
+    if (!reachable) {
+      rhs.normals.clear();
+      mergeAbrupt(result, std::move(rhs));
+      return result;
+    }
+    const bool uniform = requireUniform(rhs.normals, node.span, frame);
+    bool assigned = false;
+    const auto *resolution =
+        lexicalResolution(node, SourceLexicalUseKind::AssignmentTarget);
+    if (reachable && rhs.normalReachable && uniform &&
+        rhs.normals.size() == 1) {
+      if (resolution == nullptr ||
+          resolution->kind == SourceLexicalResolutionKind::Unresolved) {
+        addDiagnostic(frame, SourceDiagnosticKind::UnknownIdentifier,
+                      node.nameSpan.value_or(node.span),
+                      "compound assignment target has no visible binding");
+      } else if (resolution->kind != SourceLexicalResolutionKind::LocalBinding ||
+                 !resolution->binding.has_value()) {
+        // InvalidAssignmentTarget / CaptureCandidate were diagnosed by the
+        // lexical layer with the authoritative category.
+      } else {
+        auto *target = findNamedBindingById(frame, *resolution->binding);
+        if (target == nullptr && frame.abstractFlowMode) {
+          // Abstract lane: a binding declared inside structured control
+          // (e.g. a nested loop's one-time header initializer) deliberately
+          // has NO concrete binding fact — concrete registries carry one
+          // representative iteration only, so the control-flow fixed point
+          // is the authoritative fact source there (the SAME law the
+          // identifier lane already applies). Init/type legality mirror
+          // the concrete checks exactly; a missing or uninitialized flow
+          // fact is diagnosed by the control-flow authority, never
+          // duplicated here.
+          const auto *flow = flowFactBefore(node, *resolution->binding, frame);
+          if (flow != nullptr && flow->core.init == InitState::Initialized) {
+            if (rhs.normals.front().type !=
+                FunctionResultValueType::mvm(flow->core.type)) {
+              addDiagnostic(frame, SourceDiagnosticKind::InvalidOperandType,
+                            node.span,
+                            "compound assignment operand type does not match "
+                            "the binding's fixed type");
+            } else if (flow->core.type != MvmTypeKind::Int64 &&
+                       flow->core.type != MvmTypeKind::Float64) {
+              addDiagnostic(frame, SourceDiagnosticKind::InvalidOperandType,
+                            node.span,
+                            "compound assignment has no authorized arithmetic "
+                            "for this binding type");
+            } else {
+              assigned =
+                  flowAssignmentAccepted(node, *resolution->binding, frame);
+            }
+          }
+        } else if (target == nullptr) {
+          addDiagnostic(frame,
+                        SourceDiagnosticKind::AssignmentTransferUnavailable,
+                        node.span,
+                        "compound assignment target has no concrete binding "
+                        "fact");
+        } else if (target->fact.init != InitState::Initialized) {
+          addDiagnostic(frame, SourceDiagnosticKind::UseOfUninitializedBinding,
+                        node.nameSpan.value_or(node.span),
+                        "compound assignment target is not initialized");
+        } else if (rhs.normals.front().type !=
+                   FunctionResultValueType::mvm(target->fact.type)) {
+          addDiagnostic(frame, SourceDiagnosticKind::InvalidOperandType,
+                        node.span,
+                        "compound assignment operand type does not match the "
+                        "binding's fixed type");
+        } else if (target->fact.type != MvmTypeKind::Int64 &&
+                   target->fact.type != MvmTypeKind::Float64) {
+          addDiagnostic(frame, SourceDiagnosticKind::InvalidOperandType,
+                        node.span,
+                        "compound assignment has no authorized arithmetic for "
+                        "this binding type");
+        } else if (frame.abstractFlowMode) {
+          assigned = flowAssignmentAccepted(node, *resolution->binding, frame);
+        } else {
+          // ONE resolved target identity, one computed fresh value, one
+          // assignment-back — never `x = x op rhs` textual re-resolution.
+          const auto computed = registerOwnedValue(
+              frame, FunctionResultValueType::mvm(target->fact.type),
+              node.span, TransferKind::Copy);
+          assigned = applyCanonicalAssignment(
+              *resolution->binding, node.text, resolution->useScope, computed,
+              node.span, frame);
+        }
+      }
+    } else if (reachable && rhs.normalReachable && rhs.normals.size() != 1) {
+      addDiagnostic(frame, SourceDiagnosticKind::AssignmentTransferUnavailable,
+                    node.span,
+                    "compound assignment requires one precise operand value "
+                    "fact");
+    }
+    result.normalReachable =
+        reachable && rhs.normalReachable && uniform && assigned;
+    if (result.normalReachable && demanded)
+      result.normals.push_back(unitValue(node.span));
+    rhs.normals.clear();
+    mergeAbrupt(result, std::move(rhs));
+    if (!uniform || (reachable && rhs.normalReachable && !assigned))
+      result.incomplete = true;
+    return result;
+  }
+
+  // TYPE-FIRST 0.0.1 `i++` / `i--`: statement-only mutation sugar.
+  // Increment type domain audit result: Int64 ONLY. The unit increment
+  // is the frozen Int64 + Int64 authority applied to the constant 1;
+  // Float64 has no exact-type unit-increment authority without
+  // inventing numeric-literal conversion, so Float64 ++/-- is Invalid.
+  // Outward Unit; never a value expression; chaining is not a form the
+  // parser builds.
+  [[nodiscard]] Effect analyzeIncrementStatement(const SourceSyntaxNode &node,
+                                                 bool demanded, bool reachable,
+                                                 Frame &frame) {
+    Effect result;
+    if (!reachable)
+      return result;
+    bool mutated = false;
+    const auto *resolution =
+        lexicalResolution(node, SourceLexicalUseKind::AssignmentTarget);
+    if (resolution == nullptr ||
+        resolution->kind == SourceLexicalResolutionKind::Unresolved) {
+      addDiagnostic(frame, SourceDiagnosticKind::UnknownIdentifier,
+                    node.nameSpan.value_or(node.span),
+                    "postfix increment target has no visible binding");
+    } else if (resolution->kind != SourceLexicalResolutionKind::LocalBinding ||
+               !resolution->binding.has_value()) {
+      // InvalidAssignmentTarget / CaptureCandidate were diagnosed by the
+      // lexical layer with the authoritative category.
+    } else {
+      auto *target = findNamedBindingById(frame, *resolution->binding);
+      if (target == nullptr && frame.abstractFlowMode) {
+        // Abstract lane: a binding declared inside structured control
+        // (e.g. a nested loop's one-time header initializer) deliberately
+        // has NO concrete binding fact — concrete registries carry one
+        // representative iteration only, so the control-flow fixed point
+        // is the authoritative fact source there (the SAME law the
+        // identifier lane already applies). Init/type legality mirror the
+        // concrete checks exactly; a missing or uninitialized flow fact
+        // is diagnosed by the control-flow authority, never duplicated
+        // here.
+        const auto *flow = flowFactBefore(node, *resolution->binding, frame);
+        if (flow != nullptr && flow->core.init == InitState::Initialized) {
+          if (flow->core.type != MvmTypeKind::Int64) {
+            addDiagnostic(frame, SourceDiagnosticKind::InvalidOperandType,
+                          node.nameSpan.value_or(node.span),
+                          "postfix increment/decrement requires an Int64 binding");
+          } else {
+            mutated = flowAssignmentAccepted(node, *resolution->binding, frame);
+          }
+        }
+      } else if (target == nullptr) {
+        addDiagnostic(frame,
+                      SourceDiagnosticKind::AssignmentTransferUnavailable,
+                      node.span,
+                      "postfix increment target has no concrete binding fact");
+      } else if (target->fact.init != InitState::Initialized) {
+        addDiagnostic(frame, SourceDiagnosticKind::UseOfUninitializedBinding,
+                      node.nameSpan.value_or(node.span),
+                      "postfix increment target is not initialized");
+      } else if (target->fact.type != MvmTypeKind::Int64) {
+        addDiagnostic(frame, SourceDiagnosticKind::InvalidOperandType,
+                      node.nameSpan.value_or(node.span),
+                      "postfix increment/decrement requires an Int64 binding");
+      } else if (frame.abstractFlowMode) {
+        mutated = flowAssignmentAccepted(node, *resolution->binding, frame);
+      } else {
+        const auto computed = registerOwnedValue(
+            frame, FunctionResultValueType::mvm(MvmTypeKind::Int64), node.span,
+            TransferKind::Copy);
+        mutated = applyCanonicalAssignment(
+            *resolution->binding, node.text, resolution->useScope, computed,
+            node.span, frame);
+      }
+    }
+    result.normalReachable = reachable && mutated;
+    if (result.normalReachable && demanded)
+      result.normals.push_back(unitValue(node.span));
+    if (reachable && !mutated)
       result.incomplete = true;
     return result;
   }
@@ -1941,8 +4109,26 @@ private:
 
   [[nodiscard]] Effect analyzeLoop(const SourceSyntaxNode &node, bool demanded,
                                    bool reachable, Frame &frame) {
-    auto header = analyzeNode(*node.children.front(), true, reachable, frame);
     Effect result;
+    bool loopReachable = reachable;
+    if (node.kind == SourceSyntaxKind::While && node.whileInitializer) {
+      // One-time header initializer: ORDINARY statement semantics (the
+      // Assignment path), evaluated once before the condition. It owns
+      // no new binding/assignment rules: first binding vs existing
+      // binding, TypeSemantics, Copy/Move, and cleanup follow the
+      // frozen analyzeAssignment machinery exactly. If the initializer
+      // does not complete normally, the loop never runs.
+      auto initializer =
+          analyzeNode(*node.whileInitializer, false, reachable, frame);
+      const bool initializerNormal = initializer.normalReachable;
+      mergeAbrupt(result, std::move(initializer));
+      if (!initializerNormal) {
+        result.normalReachable = false;
+        return result;
+      }
+    }
+    auto header =
+        analyzeNode(*node.children.front(), true, loopReachable, frame);
     // Header evaluation belongs to the enclosing callable path. Everything
     // created after this point belongs to one possible body iteration and is
     // removed from callable-persistent normal state when the body scope exits.
@@ -2001,7 +4187,7 @@ private:
           addDiagnostic(
               frame, SourceDiagnosticKind::IterationSemanticsUnsupported,
               node.children.front()->span,
-              "iterable has no supported Step 232 iteration semantics");
+              "iterable has no supported iteration semantics");
           bodySemanticsKnown = false;
           result.incomplete = true;
           break;
@@ -2097,18 +4283,57 @@ private:
         effect.incomplete = true;
         return effect;
       }
+      if (found != nullptr && found->fact.type != flow->core.type) {
+        addDiagnostic(frame, SourceDiagnosticKind::AnalysisIncomplete,
+                      node.span,
+                      "abstract and concrete binding types disagree");
+        Effect effect;
+        effect.incomplete = true;
+        return effect;
+      }
       if (found != nullptr && frame.functionSyntax != nullptr &&
           !bindingAssignedInStructuredControl(*frame.functionSyntax,
-                                              *resolution->binding, node.span))
-        return valueEffect(typedValueForBinding(*found, node.span), demanded,
-                           reachable);
+                                              *resolution->binding,
+                                              node.span)) {
+        const auto concrete = typedValueForBinding(*found, node.span);
+        if (concrete.has_value())
+          return valueEffect(*concrete, demanded, reachable);
+
+        // A concrete representative may legitimately remain
+        // Uninitialized(None) when the fixed-point flow has established the
+        // binding through an abstract value. Any other missing-exact shape is
+        // an internal inconsistency and must fail closed rather than being
+        // laundered through the abstract adapter.
+        if (found->fact.init != InitState::Uninitialized ||
+            found->fact.identity.kind() != IdentityState::Kind::None) {
+          addDiagnostic(frame, SourceDiagnosticKind::AnalysisIncomplete,
+                        node.span,
+                        "concrete binding lacks a valid exact current value");
+          Effect effect;
+          effect.incomplete = true;
+          return effect;
+        }
+      }
       const auto type = FunctionResultValueType::mvm(flow->core.type);
+      // Struct v0 Closure S5: the abstract identifier lane derives the
+      // transfer from the AUTHORITATIVE TypeSemantics (shared program
+      // type context, intrinsic fallback) — the same law the concrete
+      // lane applies (typedValueForBinding). The old hardcoded builtin
+      // table misclassified Owned Move-mode NOMINALS as Copy, so a
+      // structured-control function reading a Move aggregate would
+      // record a Copy carrier transfer against the frozen Move law.
+      // Unavailable semantics fail closed as Unknown, never as a
+      // guessed lane.
+      const auto transferSemantics =
+          authoritativeTypeSemantics(flow->core.type);
       const auto transfer =
-          flow->core.type == MvmTypeKind::VectorFloat64
-              ? flow->ownership == SourceOwnershipFlowState::Owned
-                    ? TransferKind::Move
-                    : TransferKind::Unknown
-              : TransferKind::Copy;
+          !transferSemantics.has_value()
+              ? TransferKind::Unknown
+              : (transferSemantics->assignmentMode == AssignmentMode::Move
+                     ? (flow->ownership == SourceOwnershipFlowState::Owned
+                            ? TransferKind::Move
+                            : TransferKind::Unknown)
+                     : TransferKind::Copy);
       return valueEffect(
           TypedValue{type, FunctionResultOwnership::Owned,
                      FunctionResultRelation::semanticallyIndependent(),
@@ -2146,16 +4371,35 @@ private:
       effect.incomplete = true;
       return effect;
     }
-    return valueEffect(typedValueForBinding(*found, node.span), demanded,
-                       reachable);
+    const auto concrete = typedValueForBinding(*found, node.span);
+    if (!concrete.has_value()) {
+      addDiagnostic(frame, SourceDiagnosticKind::AnalysisIncomplete, node.span,
+                    "initialized binding lacks an exact concrete value");
+      Effect effect;
+      effect.incomplete = true;
+      return effect;
+    }
+    return valueEffect(*concrete, demanded, reachable);
   }
 
   [[nodiscard]] Effect analyzeBinary(const SourceSyntaxNode &node,
                                      bool demanded, bool reachable,
                                      Frame &frame) {
     auto lhs = analyzeNode(*node.children[0], true, reachable, frame);
+    if (lhs.unresolved.has_value()) {
+      addDiagnostic(frame, SourceDiagnosticKind::UnresolvedResultAlternatives,
+                    lhs.unresolved->span,
+                    "unresolved result call cannot be a binary operand");
+      lhs.incomplete = true;
+    }
     auto rhs = analyzeNode(*node.children[1], true,
                            reachable && lhs.normalReachable, frame);
+    if (rhs.unresolved.has_value()) {
+      addDiagnostic(frame, SourceDiagnosticKind::UnresolvedResultAlternatives,
+                    rhs.unresolved->span,
+                    "unresolved result call cannot be a binary operand");
+      rhs.incomplete = true;
+    }
     Effect result;
     const bool operandsNormal = lhs.normalReachable && rhs.normalReachable;
     std::optional<FunctionResultValueType> type;
@@ -2167,11 +4411,16 @@ private:
                               node.text == "==" || node.text == "!=";
       const bool arithmetic = node.text == "+" || node.text == "-" ||
                               node.text == "*" || node.text == "/";
-      if (comparison)
-        type = FunctionResultValueType::mvm(MvmTypeKind::Bool);
-      else if (arithmetic &&
-               (mvm == MvmTypeKind::Int64 || mvm == MvmTypeKind::Float64))
-        type = lhs.normals[0].type;
+      // String v0 has NO operators: comparison/concatenation fail closed
+      // through the ordinary operand-type authority (the flow layer
+      // carries the authoritative Invalid verdict).
+      if (mvm != MvmTypeKind::String) {
+        if (comparison)
+          type = FunctionResultValueType::mvm(MvmTypeKind::Bool);
+        else if (arithmetic &&
+                 (mvm == MvmTypeKind::Int64 || mvm == MvmTypeKind::Float64))
+          type = lhs.normals[0].type;
+      }
     }
     if (operandsNormal && !type.has_value()) {
       addDiagnostic(frame, SourceDiagnosticKind::InvalidOperandType, node.span,
@@ -2191,16 +4440,50 @@ private:
 
   [[nodiscard]] Effect analyzeCall(const SourceSyntaxNode &node, bool demanded,
                                    bool reachable, Frame &frame) {
+    // Phase 5B.1-A + 5B.2: the ONE shared zero-clause classification
+    // is authoritative for call RESULT semantics. ZeroFieldConstruction
+    // enters the REAL construction evaluator (5B.2); Ambiguous fails
+    // closed with the FLOW's canonical diagnostic only (no duplicate
+    // here, no call resolution, no stale UnknownCallable).
+    if (constructions_ != nullptr && node.children.empty()) {
+      const auto classification = constructions_->classifyCallLike(node);
+      if (classification ==
+          SourceCallLikeClassification::ZeroFieldConstruction)
+        return evaluateConstruction(node, demanded, reachable, frame);
+      if (classification == SourceCallLikeClassification::Ambiguous) {
+        Effect result;
+        result.incomplete = true;
+        return result;
+      }
+    }
     Effect result;
     std::vector<TypedValue> arguments;
+    // PARAM-BOUNDARY-SURFACE: per-slot acknowledgement facts, parallel
+    // to `arguments`. The marker itself is inert during evaluation — it
+    // is consumed only by the boundary validation below.
+    std::vector<bool> consumeAcknowledgements;
     bool continuation = reachable;
+    std::size_t childIndex = 0;
     for (const auto &child : node.children) {
+      const bool acknowledged =
+          childIndex < node.argumentIntents.size() &&
+          node.argumentIntents[childIndex].kind ==
+              SourceCallBoundaryIntentKind::ConsumeAcknowledged;
+      ++childIndex;
       auto argument = analyzeNode(*child, true, continuation, frame);
+      if (argument.unresolved.has_value()) {
+        addDiagnostic(frame, SourceDiagnosticKind::UnresolvedResultAlternatives,
+                      argument.unresolved->span,
+                      "nested result call must be resolved at its own callable boundary");
+        argument.incomplete = true;
+      }
       continuation = continuation && argument.normalReachable;
-      if (argument.normals.size() == 1)
+      if (argument.normals.size() == 1) {
         arguments.push_back(argument.normals[0]);
-      else if (argument.normalReachable)
+        consumeAcknowledgements.push_back(acknowledged);
+      } else if (argument.normalReachable) {
         result.incomplete = true;
+      }
       argument.normals.clear();
       mergeAbrupt(result, std::move(argument));
     }
@@ -2260,13 +4543,34 @@ private:
       else if (resolved.status ==
                CallableResolutionStatus::BorrowedResultRootUnavailable)
         resolutionDiagnostic = SourceDiagnosticKind::BorrowedResultLifetimeUnknown;
-      addDiagnostic(frame, resolutionDiagnostic, node.span,
-                    resolved.message.empty()
-                        ? "call has no complete canonical callable contract"
-                        : resolved.message);
+      // TD-04 closure: on an incomplete parse a completeness-derived
+      // resolution failure ("no complete provisional contract") is causally
+      // downstream of the syntax primaries and stays silent; genuine
+      // name/lifetime primaries still surface.
+      const bool downstreamOfSyntax =
+          !syntaxComplete_ &&
+          resolutionDiagnostic ==
+              SourceDiagnosticKind::ExpressionEffectUnavailable;
+      if (!downstreamOfSyntax)
+        addDiagnostic(frame, resolutionDiagnostic, node.span,
+                      resolved.message.empty()
+                          ? "call has no complete canonical callable contract"
+                          : resolved.message);
       result.incomplete = true;
       return result;
     }
+
+    // TD-05: a resolved trivial single-NORMAL contract is published to the
+    // handler adapter as its canonical declared protocol (the contract
+    // constructor normalizes an ordinary result type to exactly one NORMAL
+    // alternative). Nontrivial contracts are published below only after the
+    // full application succeeds, preserving failure-path diagnostics.
+    if (resolved.callable->contract.hasTrivialSingleNormalResultContract())
+      result.declaredProtocol = Effect::UnresolvedResult{
+          std::vector<FunctionResultAlternative>{
+              resolved.callable->contract.resultAlternatives().begin(),
+              resolved.callable->contract.resultAlternatives().end()},
+          node.span};
 
     auto ownsCleanup = [&](ValueInstanceId value) {
       for (const auto &obligation : frame.cleanup)
@@ -2290,7 +4594,8 @@ private:
     }
     std::vector<EvaluatedCallArgument> observations;
     observations.reserve(arguments.size());
-    for (const auto &argument : arguments) {
+    for (std::size_t i = 0; i < arguments.size(); ++i) {
+      const auto &argument = arguments[i];
       const auto value = argument.sourceValue.has_value()
                              ? IdentityState::exact(*argument.sourceValue)
                              : IdentityState::unknown();
@@ -2300,6 +4605,11 @@ private:
       const bool named = argument.sourceBinding.has_value() &&
                          findNamedBindingById(frame,
                                               *argument.sourceBinding) != nullptr;
+      // Struct v0 Closure S4: the caller layer supplies the
+      // authoritative TypeSemantics (shared program type context,
+      // intrinsic fallback) with each argument.
+      // STEP236-AFRESH: the semantic authority witness produced by the
+      // same operation that produced the argument value.
       observations.push_back(EvaluatedCallArgument{
           argument.type, value, root, argument.sourceBinding,
           argument.ownership == FunctionResultOwnership::Owned
@@ -2307,7 +4617,26 @@ private:
               : CallArgumentOwnership::Borrowed,
           argument.sourceValue.has_value() &&
               ownsCleanup(*argument.sourceValue),
-          !named, CallCapabilityValidity::Valid, argument.span});
+          !named, CallCapabilityValidity::Valid, argument.span,
+          argument.type.kind == FunctionResultValueTypeKind::Mvm
+              ? authoritativeTypeSemantics(*argument.type.mvmType)
+              : std::optional<TypeSemantics>{},
+          std::make_shared<ArgumentAuthorityWitness>(
+              argument.authorityWitness),
+          i < consumeAcknowledgements.size() && consumeAcknowledgements[i]});
+    }
+    // DualJ PARAM-BOUNDARY-SURFACE: the unexpected-acknowledgement
+    // check is a pure contract-vs-intent predicate and runs BEFORE the
+    // kernel (frozen §15). No authority facts, no state change; the
+    // marker is never a request to select another callable.
+    if (const auto violation = checkUnexpectedTransferAcknowledgement(
+            resolved.callable->contract, observations)) {
+      addDiagnostic(
+          frame,
+          SourceDiagnosticKind::UnexpectedOwnershipTransferAcknowledgement,
+          violation->span, violation->message);
+      result.incomplete = true;
+      return result;
     }
     const auto applied = applyCanonicalCallSite(
         *resolved.callable, observations, callerState, node.span);
@@ -2332,11 +4661,29 @@ private:
       case CallSiteDiagnosticKind::UseAfterConsume:
         kind = SourceDiagnosticKind::UseAfterConsume;
         break;
+      case CallSiteDiagnosticKind::ArgumentAuthorityExpired:
+        kind = SourceDiagnosticKind::ArgumentAuthorityExpired;
+        break;
       case CallSiteDiagnosticKind::ResultRelationUnavailable:
         kind = SourceDiagnosticKind::ResultRelationUnavailable;
         break;
       }
       addDiagnostic(frame, kind, diagnostic.span, diagnostic.message);
+      result.incomplete = true;
+      return result;
+    }
+
+    // DualJ PARAM-BOUNDARY-SURFACE: the missing-acknowledgement law runs
+    // ONLY after the kernel's Phase A succeeded (frozen §13/§14): every
+    // independent transfer-authority blocker already produced its own
+    // diagnostic inside the kernel. The successful kernel result is
+    // discarded on violation, so the rejection changes zero caller state.
+    if (const auto violation = checkMissingTransferAcknowledgement(
+            resolved.callable->contract, observations)) {
+      addDiagnostic(
+          frame,
+          SourceDiagnosticKind::MissingOwnershipTransferAcknowledgement,
+          violation->span, violation->message);
       result.incomplete = true;
       return result;
     }
@@ -2392,6 +4739,26 @@ private:
           obligation.active = false;
     }
 
+    if (resolved.callable->contract.hasNontrivialResultContract()) {
+      result.normalReachable = true;
+      result.unresolved = Effect::UnresolvedResult{
+          std::vector<FunctionResultAlternative>{
+              resolved.callable->contract.resultAlternatives().begin(),
+              resolved.callable->contract.resultAlternatives().end()},
+          node.span};
+      // TD-05: the same canonical descriptor is what the handler adapter
+      // consumes; there is no second protocol representation.
+      result.declaredProtocol = result.unresolved;
+      if (!demanded) {
+        addDiagnostic(
+            frame, SourceDiagnosticKind::UnresolvedResultAlternatives,
+            node.span,
+            "call has unresolved result alternatives; use try, handle, discard, or exact direct forwarding");
+        result.incomplete = true;
+      }
+      return result;
+    }
+
     if (application.completion != CallableCompletion::NormalOnly)
       result.diverges = true;
     if (application.completion == CallableCompletion::AlwaysDiverges)
@@ -2404,11 +4771,19 @@ private:
     } else if (produced.contract.ownership == ResultOwnership::Owned &&
                produced.contract.relation.kind() ==
                    ResultRelation::Kind::SemanticallyIndependent) {
-      value = registerOwnedValue(
+      // Struct v0 Closure S3: the ONE generic call-result instantiation
+      // authority (builtin delegates to registerOwnedValue; nominal
+      // aggregates instantiate a fresh caller graph).
+      const auto instantiated = instantiateOwnedResult(
           frame, produced.type, node.span,
           produced.transfer == FunctionResultTransferMode::Move
               ? TransferKind::Move
               : TransferKind::Copy);
+      if (!instantiated.has_value()) {
+        result.incomplete = true;
+        return result;
+      }
+      value = *instantiated;
     } else if (produced.contract.ownership == ResultOwnership::Owned) {
       const auto root = produced.actualRoot->exactValue();
       if (!root.has_value()) {
@@ -2427,20 +4802,36 @@ private:
       value = TypedValue{produced.type, FunctionResultOwnership::Owned,
                          FunctionResultRelation::sameValueInstanceAs(*root),
                          std::nullopt, TransferKind::Move, carrier, *root,
-                         node.span};
+                         node.span,
+                         ArgumentAuthorityWitness::evaluationOwned()};
     } else {
       const auto root = produced.actualRoot->exactValue();
       if (!root.has_value()) {
         result.incomplete = true;
         return result;
       }
+      // STEP236-AFRESH: a borrowed call result folds the producer
+      // argument's OWN witness transitively from the producer
+      // application's relation facts — derived, never a manual list.
+      // S1-R1: the root is never an exact result identity for ViewOf.
+      std::shared_ptr<ArgumentAuthorityWitness> folded;
+      if (const auto parameter =
+              produced.contract.relation.parameterIndex();
+          parameter.has_value() &&
+          parameter->value() < observations.size())
+        folded = observations[parameter->value()].authorityWitness;
+      const auto borrowedWitness =
+          folded
+              ? ArgumentAuthorityWitness::borrowed(std::move(folded), *root)
+              : ArgumentAuthorityWitness::evaluationOwned();
       value = TypedValue{
           produced.type, FunctionResultOwnership::Borrowed,
           produced.contract.relation.kind() ==
                   ResultRelation::Kind::SameValueInstanceAsParameter
               ? FunctionResultRelation::sameValueInstanceAs(*root)
               : FunctionResultRelation::viewOf(*root),
-          *root, TransferKind::Borrow, std::nullopt, std::nullopt, node.span};
+          *root, TransferKind::Borrow, std::nullopt, std::nullopt, node.span,
+          borrowedWitness};
     }
     result.normalReachable = true;
     if (demanded)
@@ -2508,6 +4899,8 @@ private:
   std::vector<SourceDiagnostic> &programDiagnostics_;
   bool syntaxComplete_;
   const semantics::CanonicalCallableContract *declaredOverride_ = nullptr;
+  const SourceNominalConstructionResolution *constructions_ = nullptr;
+  const SourceProgramTypeContext *typeContext_ = nullptr;
 };
 
 } // namespace
@@ -2536,9 +4929,76 @@ SourceResultProducerFlowAuthority::resolveIteration(
 }
 
 std::optional<FunctionResultValueType>
-resolveSourceSemanticType(const SourceTypeReferenceSyntax &type) {
-  return resolveSemanticType(type);
+resolveSourceSemanticType(const SourceTypeReferenceSyntax &type,
+                          const SourceProgramTypeContext *typeContext) {
+  if (type.spelling == "Unit")
+    return FunctionResultValueType::unit();
+  if (typeContext != nullptr) {
+    const auto semantic = typeContext->resolveTypeSpelling(type.spelling);
+    if (!semantic.has_value())
+      return std::nullopt;
+    return FunctionResultValueType::mvm(*semantic);
+  }
+  // Context-less consumers keep the legacy builtin-only evidence path:
+  // nominal spellings resolve to nothing and the signature fails closed.
+  const auto builtin = resolveBuiltinTypeSpelling(type.spelling);
+  if (!builtin.has_value())
+    return std::nullopt;
+  return FunctionResultValueType::mvm(*builtin);
 }
+
+namespace detail {
+
+SourceFunctionResultAnalysis analyzeDualJSourceFunctionResultImpl(
+    const SourceSemanticAuthorities &authorities,
+    const SourceControlFlowAuthority &callAuthority,
+    const SourceLexicalResolutionResult &lexical,
+    const SourceControlFlowAnalysisResult &controlFlow,
+    const SourceSyntaxNode &function, bool syntaxComplete,
+    const semantics::CanonicalCallableContract *declared,
+    const SourceNominalConstructionResolution *constructions,
+    const SourceProgramTypeContext *typeContext) {
+  std::vector<SourceFunctionResultAnalysis> functions;
+  std::vector<SourceDiagnostic> programDiagnostics;
+  return Analyzer{authorities, callAuthority, lexical, controlFlow, functions,
+                  programDiagnostics, syntaxComplete, declared, constructions,
+                  typeContext}
+      .analyzeSingle(function);
+}
+
+SourceProgramResultAnalysis
+analyzeDualJSourceResultsImpl(
+    const SourceParseResult &parsed,
+    SourceLexicalResolutionResult lexical,
+    const SourceSemanticAuthorities &authorities,
+    const SourceNominalConstructionResolution *constructions,
+    const SourceProgramTypeContext *typeContext) {
+  SourceProgramResultAnalysis result;
+  result.syntaxDiagnostics = parsed.diagnostics;
+  result.lexical = std::move(lexical);
+  // Front-end construction invalidity is surfaced ONCE here at the
+  // program level (the evaluator and flow never re-emit it). The S()
+  // ambiguity stays flow-owned and is deliberately NOT copied here.
+  if (constructions != nullptr)
+    for (const auto &construction : constructions->constructions)
+      for (const auto &diagnostic : construction.diagnostics)
+        result.programDiagnostics.push_back(SourceDiagnostic{
+            SourceDiagnosticKind::InvalidConstruction, diagnostic.span,
+            diagnostic.message});
+  const SourceResultProducerFlowAuthority flowAuthority{authorities};
+  result.controlFlow =
+      detail::analyzeSourceControlFlowImpl(parsed, result.lexical,
+                                           flowAuthority,
+                                           authorities.canonicalInternalCallables,
+                                           constructions, typeContext);
+  Analyzer{authorities, flowAuthority, result.lexical, result.controlFlow,
+           result.functions, result.programDiagnostics, parsed.complete(),
+           nullptr, constructions, typeContext}
+      .analyzeRoots(parsed);
+  return result;
+}
+
+} // namespace detail
 
 SourceFunctionResultAnalysis analyzeDualJSourceFunctionResult(
     const SourceSemanticAuthorities &authorities,
@@ -2546,37 +5006,69 @@ SourceFunctionResultAnalysis analyzeDualJSourceFunctionResult(
     const SourceLexicalResolutionResult &lexical,
     const SourceControlFlowAnalysisResult &controlFlow,
     const SourceSyntaxNode &function, bool syntaxComplete,
-    const semantics::CanonicalCallableContract *declared) {
-  std::vector<SourceFunctionResultAnalysis> functions;
-  std::vector<SourceDiagnostic> programDiagnostics;
-  return Analyzer{authorities, callAuthority, lexical, controlFlow, functions,
-                  programDiagnostics, syntaxComplete, declared}
-      .analyzeSingle(function);
+    const semantics::CanonicalCallableContract *declared,
+    const SourceNominalConstructionResolution *constructions,
+    const SourceProgramTypeContext &typeContext) {
+  return detail::analyzeDualJSourceFunctionResultImpl(
+      authorities, callAuthority, lexical, controlFlow, function,
+      syntaxComplete, declared, constructions, &typeContext);
+}
+
+SourceFunctionResultAnalysis analyzeDualJSourceFunctionResultIntrinsicOnly(
+    const SourceSemanticAuthorities &authorities,
+    const SourceControlFlowAuthority &callAuthority,
+    const SourceLexicalResolutionResult &lexical,
+    const SourceControlFlowAnalysisResult &controlFlow,
+    const SourceSyntaxNode &function, bool syntaxComplete,
+    const semantics::CanonicalCallableContract *declared,
+    const SourceNominalConstructionResolution *constructions) {
+  return detail::analyzeDualJSourceFunctionResultImpl(
+      authorities, callAuthority, lexical, controlFlow, function,
+      syntaxComplete, declared, constructions, nullptr);
 }
 
 SourceProgramResultAnalysis
-analyzeDualJSourceResults(const SourceParseResult &parsed,
-                          SourceLexicalResolutionResult lexical,
-                          const SourceSemanticAuthorities &authorities) {
-  SourceProgramResultAnalysis result;
-  result.syntaxDiagnostics = parsed.diagnostics;
-  result.lexical = std::move(lexical);
-  const SourceResultProducerFlowAuthority flowAuthority{authorities};
-  result.controlFlow =
-      analyzeSourceControlFlow(parsed, result.lexical, flowAuthority,
-                               authorities.canonicalInternalCallables);
-  Analyzer{authorities, flowAuthority, result.lexical, result.controlFlow,
-           result.functions, result.programDiagnostics, parsed.complete()}
-      .analyzeRoots(parsed);
-  return result;
+analyzeDualJSourceResults(
+    const SourceParseResult &parsed,
+    SourceLexicalResolutionResult lexical,
+    const SourceSemanticAuthorities &authorities,
+    const SourceNominalConstructionResolution *constructions,
+    const SourceProgramTypeContext &typeContext) {
+  return detail::analyzeDualJSourceResultsImpl(parsed, std::move(lexical),
+                                               authorities, constructions,
+                                               &typeContext);
 }
 
 SourceProgramResultAnalysis
-analyzeDualJSourceResults(std::string_view source,
-                          const SourceSemanticAuthorities &authorities) {
+analyzeDualJSourceResultsIntrinsicOnly(
+    const SourceParseResult &parsed,
+    SourceLexicalResolutionResult lexical,
+    const SourceSemanticAuthorities &authorities,
+    const SourceNominalConstructionResolution *constructions) {
+  return detail::analyzeDualJSourceResultsImpl(parsed, std::move(lexical),
+                                               authorities, constructions,
+                                               nullptr);
+}
+
+SourceProgramResultAnalysis
+analyzeDualJSourceResults(
+    std::string_view source, const SourceSemanticAuthorities &authorities,
+    const SourceNominalConstructionResolution *constructions,
+    const SourceProgramTypeContext &typeContext) {
   auto parsed = parseDualJSource(source);
-  return analyzeDualJSourceResults(
-      parsed, resolveSourceSyntaxLexically(parsed), authorities);
+  return detail::analyzeDualJSourceResultsImpl(
+      parsed, resolveSourceSyntaxLexically(parsed), authorities,
+      constructions, &typeContext);
+}
+
+SourceProgramResultAnalysis
+analyzeDualJSourceResultsIntrinsicOnly(
+    std::string_view source, const SourceSemanticAuthorities &authorities,
+    const SourceNominalConstructionResolution *constructions) {
+  auto parsed = parseDualJSource(source);
+  return detail::analyzeDualJSourceResultsImpl(
+      parsed, resolveSourceSyntaxLexically(parsed), authorities,
+      constructions, nullptr);
 }
 
 } // namespace dualj::source

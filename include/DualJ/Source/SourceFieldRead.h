@@ -5,11 +5,13 @@
 #include "DualJ/Semantics/Place.h"
 #include "DualJ/Semantics/PlaceAuthority.h"
 #include "DualJ/Semantics/SemanticTypes.h"
+#include "DualJ/Source/SourceAggregateSemantics.h"
 #include "DualJ/Source/SourceControlFlowAnalysis.h"
 #include "DualJ/Source/SourcePlaceAuthority.h"
 #include "DualJ/Source/SourceProgramTypeContext.h"
 
 #include <optional>
+#include <span>
 
 namespace dualj::source {
 
@@ -27,6 +29,52 @@ struct SourceFieldReadSemantics {
   friend bool operator==(const SourceFieldReadSemantics&,
                          const SourceFieldReadSemantics&) = default;
 };
+
+
+// Struct v0 Closure S2: resolve a source field chain (outermost segment
+// first) into the frozen FieldPath + projected terminal type. Every
+// segment's spelling resolves against the AUTHORITATIVE nominal
+// descriptor of the type produced by the previous segments — never by
+// source ordinal, parser position, offset, alphabetical order, or
+// runtime child index. Unknown fields, non-nominal intermediates, and
+// invalid projections fail closed.
+struct SourceFieldPathResolution {
+  semantics::FieldPath path;
+  semantics::SemanticType terminalType;
+};
+
+[[nodiscard]] inline std::optional<SourceFieldPathResolution>
+resolveSourceFieldPath(
+    const SourceProgramTypeContext &typeContext,
+    semantics::SemanticType rootType,
+    std::span<const SourceSyntaxNode *const> outerToInner) {
+  if (!rootType.asNominal().has_value())
+    return std::nullopt;
+  semantics::FieldPath path;
+  semantics::SemanticType current = rootType;
+  for (const auto *segment : outerToInner) {
+    if (segment == nullptr)
+      return std::nullopt;
+    const auto *descriptor =
+        findAuthoritativeNominalDescriptor(typeContext, current);
+    if (descriptor == nullptr)
+      return std::nullopt;
+    std::optional<semantics::FieldId> resolved;
+    for (const auto &field : descriptor->fields)
+      if (field.name == segment->text) {
+        resolved = field.id;
+        break;
+      }
+    if (!resolved.has_value())
+      return std::nullopt;
+    path = path.extended(*resolved);
+    const auto projected = typeContext.projectType(rootType, path);
+    if (!projected.has_value())
+      return std::nullopt;
+    current = *projected;
+  }
+  return SourceFieldPathResolution{path, current};
+}
 
 // Derive the field-read semantics of a field place. Fail-closed
 // (std::nullopt) on every defect:

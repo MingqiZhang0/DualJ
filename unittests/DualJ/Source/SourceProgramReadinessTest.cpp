@@ -247,6 +247,24 @@ sameEdges(const SourceProgramSemanticAnalysis &lhs,
            SourceProgramDiagnosticDisposition::SourceInvalid},
           {SourceSyntaxDiagnosticKind::UnmatchedElse,
            SourceProgramDiagnosticDisposition::SourceInvalid},
+          // TD-02 closure: the remaining enumerators complete this table to
+          // 100% of SourceSyntaxDiagnosticKind. When -Werror=switch forces a
+          // production classifier update for a NEW enumerator, add its
+          // expected disposition here in the same change.
+          {SourceSyntaxDiagnosticKind::ExpectedFieldInitializer,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+          {SourceSyntaxDiagnosticKind::NestedStructDeclarationUnsupported,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+          {SourceSyntaxDiagnosticKind::ColonDeclarationSyntaxRemoved,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+          {SourceSyntaxDiagnosticKind::UnterminatedStringLiteral,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+          {SourceSyntaxDiagnosticKind::RawNewlineInStringLiteral,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+          {SourceSyntaxDiagnosticKind::UnknownStringEscape,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
+          {SourceSyntaxDiagnosticKind::InvalidStringLiteralUtf8,
+           SourceProgramDiagnosticDisposition::SourceInvalid},
       };
   for (const auto &[kind, disposition] : syntaxCases) {
     ok &= expect(classifySourceProgramDiagnostic(kind) == disposition);
@@ -329,6 +347,30 @@ sameEdges(const SourceProgramSemanticAnalysis &lhs,
           {SourceDiagnosticKind::UseAfterConsume, invalid},
           {SourceDiagnosticKind::ResultRelationUnavailable, unavailable},
           {SourceDiagnosticKind::AnalysisIncomplete, unavailable},
+          // TD-02 closure: the remaining enumerators complete this table to
+          // 100% of SourceDiagnosticKind (see the syntax table note).
+          {SourceDiagnosticKind::ArgumentAuthorityExpired, invalid},
+          {SourceDiagnosticKind::ConstructionEvaluationUnavailable,
+           unavailable},
+          {SourceDiagnosticKind::AmbiguousCallConstructionHead, invalid},
+          {SourceDiagnosticKind::InvalidConstruction, invalid},
+          {SourceDiagnosticKind::FieldProjectionUnavailable, invalid},
+          {SourceDiagnosticKind::MissingOwnershipTransferAcknowledgement,
+           invalid},
+          {SourceDiagnosticKind::UnexpectedOwnershipTransferAcknowledgement,
+           invalid},
+          {SourceDiagnosticKind::DuplicateResultAlternative, invalid},
+          {SourceDiagnosticKind::ResultAlternativeTypeMismatch, invalid},
+          {SourceDiagnosticKind::UnresolvedResultAlternatives, invalid},
+          {SourceDiagnosticKind::TryRequiresOneNormalAlternative, invalid},
+          {SourceDiagnosticKind::MissingErrorPropagationTarget, invalid},
+          {SourceDiagnosticKind::ResultHandlerMissingCase, invalid},
+          {SourceDiagnosticKind::ResultHandlerExtraCase, invalid},
+          {SourceDiagnosticKind::ResultHandlerDuplicateCase, invalid},
+          {SourceDiagnosticKind::ResultHandlerRoleMismatch, invalid},
+          {SourceDiagnosticKind::ResultHandlerTrivialOrdinaryCall, invalid},
+          {SourceDiagnosticKind::UnitResultBinder, invalid},
+          {SourceDiagnosticKind::DirectResultForwardingMismatch, invalid},
       };
   for (const auto &[kind, disposition] : sourceCases) {
     ok &= expect(classifySourceProgramDiagnostic(kind) == disposition);
@@ -355,8 +397,30 @@ sameEdges(const SourceProgramSemanticAnalysis &lhs,
            invalid},
           {SourceContractFormationDiagnosticKind::CallableStructureUnavailable,
            unavailable},
+          // TD-02 closure: completes the table to 100% of
+          // SourceContractFormationDiagnosticKind (see the syntax table note).
+          {SourceContractFormationDiagnosticKind::
+               BoundaryOwnershipDeclarationMismatch,
+           invalid},
       };
   for (const auto &[kind, disposition] : formationCases) {
+    ok &= expect(classifySourceProgramDiagnostic(kind) == disposition);
+    ++classificationCertificates;
+  }
+
+  // TD-02 closure: every nominal formation diagnostic is a source validity
+  // error; this table is 100% of SourceNominalFormationDiagnosticKind.
+  const std::vector<std::pair<SourceNominalFormationDiagnosticKind,
+                              SourceProgramDiagnosticDisposition>>
+      nominalCases{
+          {SourceNominalFormationDiagnosticKind::DuplicateNominalTypeName,
+           invalid},
+          {SourceNominalFormationDiagnosticKind::DuplicateFieldName, invalid},
+          {SourceNominalFormationDiagnosticKind::UnknownFieldType, invalid},
+          {SourceNominalFormationDiagnosticKind::RecursiveByValueTypeCycle,
+           invalid},
+      };
+  for (const auto &[kind, disposition] : nominalCases) {
     ok &= expect(classifySourceProgramDiagnostic(kind) == disposition);
     ++classificationCertificates;
   }
@@ -456,26 +520,15 @@ namespace {
   }
 
   {
-    // Inferred Unit: a legal ordinary function, never an eligible entry.
+    // Missing result annotation is source-invalid under the frozen contract.
     const auto program = analyze(fixture("program_main_inferred.duj"));
     ++realSourceFixtures;
-    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
-    const auto main = findFunctionSymbol(program, "main", true);
-    ok &= expect(main.has_value());
-    const auto *function = program.findFunctionAnalysis(*main);
-    ok &= expect(function != nullptr &&
-                 function->expectation.kind ==
-                     FunctionResultExpectationKind::Infer);
-    const auto eligibility = evaluateSourceEntryEligibility(program, *main);
-    ok &= expect(eligibility.failures ==
-                 std::vector{SourceEntryEligibilityFailure::
-                                 ExplicitReturnRequired});
+    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Invalid);
     const auto readiness = analyzeProgramExecutionReadiness(
         program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
     ok &= expect(!readiness.ready());
     ok &= expect(hasReadinessDiagnostic(
-        readiness, SourceProgramReadinessDiagnosticKind::
-                       ExplicitReturnContractRequired));
+        readiness, SourceProgramReadinessDiagnosticKind::UnitInvalid));
   }
 
   {
@@ -676,7 +729,7 @@ namespace {
     // Quantity identifiers are ordinary bindings for program purposes.
     const std::string_view source =
         "function main() -> Unit\n"
-        "    \\\\psi : Int64\n"
+        "    Int64 \\\\psi\n"
         "    \\\\psi = 1\n"
         "    ()\n"
         "end\n";
@@ -716,7 +769,7 @@ namespace {
           }
           if (unavailable) {
             source += "function bad_unavailable() -> Unit\n"
-                      "    x : Int64\n"
+                      "    Int64 x\n"
                       "    x = 1\n"
                       "    discard x\n"
                       "    ()\n"
@@ -764,9 +817,10 @@ namespace {
 
 [[nodiscard]] bool eligibilityMatrixHold() {
   bool ok = true;
-  enum class ResultForm { Infer, Unit, Float64, Int64, Bool };
+  SyntheticExecutionCapabilityAuthority supportAll{true};
+  enum class ResultForm { Missing, Unit, Float64, Int64, Bool };
   const std::vector<std::pair<ResultForm, std::string>> results{
-      {ResultForm::Infer, ""},
+      {ResultForm::Missing, ""},
       {ResultForm::Unit, " -> Unit"},
       {ResultForm::Float64, " -> Float64"},
       {ResultForm::Int64, " -> Int64"},
@@ -781,7 +835,7 @@ namespace {
             body = "missing()";
           } else {
             switch (form) {
-            case ResultForm::Infer:
+            case ResultForm::Missing:
             case ResultForm::Unit:
               body = "()";
               break;
@@ -798,12 +852,24 @@ namespace {
           }
           const std::string entry =
               std::string{"function entry"} +
-              (parameterized ? "(x : Int64)" : "()") + annotation + "\n    " +
+              (parameterized ? "(Int64 x)" : "()") + annotation + "\n    " +
               body + "\nend\n";
           const std::string source =
               nested ? "function outer() -> Unit\n    " + entry + "    ()\nend\n"
                      : entry;
           const auto program = analyze(source);
+          if (form == ResultForm::Missing) {
+            ok &= expect(program.unitStatus ==
+                         CompilationUnitCheckStatus::Invalid);
+            const auto readiness = analyzeProgramExecutionReadiness(
+                program, SourceEntrySelectionRequest::defaultRootMain(),
+                supportAll);
+            ok &= expect(!readiness.ready());
+            ok &= expect(hasReadinessDiagnostic(
+                readiness, SourceProgramReadinessDiagnosticKind::UnitInvalid));
+            ++eligibilityMatrixCases;
+            continue;
+          }
           const auto symbol = findFunctionSymbol(program, "entry", false);
           ok &= expect(symbol.has_value());
           if (!symbol.has_value())
@@ -814,9 +880,6 @@ namespace {
           if (parameterized)
             expected.push_back(
                 SourceEntryEligibilityFailure::HasSourceParameters);
-          if (form == ResultForm::Infer)
-            expected.push_back(
-                SourceEntryEligibilityFailure::ExplicitReturnRequired);
           if (form == ResultForm::Float64 || form == ResultForm::Int64 ||
               form == ResultForm::Bool)
             expected.push_back(
@@ -863,19 +926,19 @@ namespace {
   bool ok = true;
   const std::string validSource =
       "function used() -> Unit\n    ()\nend\n\n"
-      "function unused(x : Float64) -> Float64\n    x * x\nend\n\n"
+      "function unused(Float64 x) -> Float64\n    x * x\nend\n\n"
       "function main() -> Unit\n    used()\nend\n";
   const std::string invalidSource =
       "function broken() -> Unit\n    missing()\nend\n\n" + validSource;
   const std::string unavailableSource =
       "function shaky() -> Unit\n"
-      "    x : Int64\n"
+      "    Int64 x\n"
       "    x = 1\n"
       "    discard x\n"
       "    ()\n"
       "end\n\n" +
       validSource;
-  const std::string inferredSource = "function main()\n    ()\nend\n";
+  const std::string omittedResultSource = "function main()\n    ()\nend\n";
 
   const std::vector<std::pair<std::string, CompilationUnitCheckStatus>>
       sources{
@@ -963,15 +1026,16 @@ namespace {
       }
 
   {
-    // Ineligible selection axis: an inferred-result main under every engine.
-    const auto program = analyze(inferredSource);
+    // Missing result syntax is invalid before entry eligibility is considered.
+    const auto program = analyze(omittedResultSource);
     SyntheticExecutionCapabilityAuthority supportAll{true};
     const auto readiness = analyzeProgramExecutionReadiness(
         program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
-    ok &= expect(!readiness.ready() &&
-                 hasReadinessDiagnostic(
-                     readiness, SourceProgramReadinessDiagnosticKind::
-                                    ExplicitReturnContractRequired));
+    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Invalid);
+    ok &= expect(!readiness.ready() && hasReadinessDiagnostic(
+                                         readiness,
+                                         SourceProgramReadinessDiagnosticKind::
+                                             UnitInvalid));
     ++readinessMatrixCases;
   }
   return ok;
@@ -1171,7 +1235,7 @@ namespace {
     // provisional declared contract records f -> f. The graph layer never
     // feeds back into contract solving.
     const std::string_view source =
-        "function f(n : Int64) -> Int64\n    f(n)\nend\n\n"
+        "function f(Int64 n) -> Int64\n    f(n)\nend\n\n"
         "function main() -> Unit\n    ()\nend\n";
     auto parsed = parseDualJSource(source);
     auto lexical = resolveSourceSyntaxLexically(parsed);
@@ -1486,7 +1550,7 @@ static_assert(!std::is_integral_v<ProgramAnalysisInstanceId>);
     // Cross-program same-numeric-symbol adversary: both programs give main
     // the same CallableSymbolId value, but provenance separates them.
     const std::string programB =
-        mainUnit + "\nfunction extra(x : Int64) -> Int64\n    x + 1\nend\n";
+        mainUnit + "\nfunction extra(Int64 x) -> Int64\n    x + 1\nend\n";
     const auto a = analyze(mainUnit);
     const auto b = analyze(programB);
     const auto certA = analyzeProgramExecutionReadiness(
@@ -1521,10 +1585,10 @@ static_assert(!std::is_integral_v<ProgramAnalysisInstanceId>);
   }
 
   {
-    // Ineligible entry: no certificate, hence no provenance artifact.
-    const auto inferred = analyze(fixture("program_main_inferred.duj"));
+    // Invalid omitted-result source: no certificate or provenance artifact.
+    const auto omitted = analyze(fixture("program_main_inferred.duj"));
     const auto readiness = analyzeProgramExecutionReadiness(
-        inferred, SourceEntrySelectionRequest::defaultRootMain(),
+        omitted, SourceEntrySelectionRequest::defaultRootMain(),
         supportAll);
     ok &= expect(!readiness.ready() && !readiness.certificate.has_value());
     ++realSourceFixtures;
@@ -1593,14 +1657,18 @@ static_assert(!std::is_integral_v<ProgramAnalysisInstanceId>);
     // Sequential near-wrap: last issuable value is UINT64_MAX - 1; the
     // sentinel is detected before any mutation and sticks.
     std::atomic<std::uint64_t> counter{max - 2};
-    const auto first = detail::tryClaimProgramAnalysisIssuanceValue(counter);
+    const auto first =
+        dualj::source::detail::tryClaimProgramAnalysisIssuanceValue(counter);
     ok &= expect(first.has_value() && *first == max - 2 &&
                  counter == max - 1);
-    const auto second = detail::tryClaimProgramAnalysisIssuanceValue(counter);
+    const auto second =
+        dualj::source::detail::tryClaimProgramAnalysisIssuanceValue(counter);
     ok &= expect(second.has_value() && *second == max - 1 && counter == max);
-    const auto third = detail::tryClaimProgramAnalysisIssuanceValue(counter);
+    const auto third =
+        dualj::source::detail::tryClaimProgramAnalysisIssuanceValue(counter);
     ok &= expect(!third.has_value() && counter == max);
-    const auto fourth = detail::tryClaimProgramAnalysisIssuanceValue(counter);
+    const auto fourth =
+        dualj::source::detail::tryClaimProgramAnalysisIssuanceValue(counter);
     ok &= expect(!fourth.has_value() && counter == max);
     ok &= expect(counter != 0 && counter != 1);
     ++provenanceExhaustionCases;
@@ -1613,7 +1681,8 @@ static_assert(!std::is_integral_v<ProgramAnalysisInstanceId>);
     bool anySuccess = false;
     for (int attempt = 0; attempt < 100; ++attempt)
       anySuccess |=
-          detail::tryClaimProgramAnalysisIssuanceValue(counter).has_value();
+          dualj::source::detail::tryClaimProgramAnalysisIssuanceValue(counter)
+              .has_value();
     ok &= expect(!anySuccess && counter == max);
     ++provenanceExhaustionCases;
   }
@@ -1621,7 +1690,8 @@ static_assert(!std::is_integral_v<ProgramAnalysisInstanceId>);
   {
     // A zero state fails closed and is never claimed from.
     std::atomic<std::uint64_t> counter{0};
-    const auto claimed = detail::tryClaimProgramAnalysisIssuanceValue(counter);
+    const auto claimed =
+        dualj::source::detail::tryClaimProgramAnalysisIssuanceValue(counter);
     ok &= expect(!claimed.has_value() && counter == 0);
     ++provenanceExhaustionCases;
   }
@@ -1642,7 +1712,8 @@ static_assert(!std::is_integral_v<ProgramAnalysisInstanceId>);
         ready.fetch_add(1, std::memory_order_relaxed);
         while (!start.load(std::memory_order_relaxed)) {
         }
-        results[t] = detail::tryClaimProgramAnalysisIssuanceValue(counter);
+        results[t] =
+            dualj::source::detail::tryClaimProgramAnalysisIssuanceValue(counter);
       });
     while (ready.load(std::memory_order_relaxed) != kThreads) {
     }
@@ -1678,7 +1749,8 @@ static_assert(!std::is_integral_v<ProgramAnalysisInstanceId>);
         }
         for (int i = 0; i < kClaims; ++i) {
           const auto value =
-              detail::tryClaimProgramAnalysisIssuanceValue(counter);
+              dualj::source::detail::tryClaimProgramAnalysisIssuanceValue(
+                  counter);
           if (value.has_value())
             claimed[t].push_back(*value);
         }

@@ -1,0 +1,37 @@
+function parseLike(Bool chooseError) -> Int64 ? String!
+    if chooseError
+        "bad"
+    else
+        42
+    end
+end
+
+function viaTry(Bool chooseError) -> Int64 ? String!
+    return try parseLike(chooseError)
+end
+
+function forward(Bool chooseError) -> String! ? Int64
+    return parseLike(chooseError)
+end
+
+function runHandler(Bool chooseError) -> Unit
+    handle viaTry(chooseError)
+    case String! error
+        println(error)
+    case Int64 value
+        println_int(value)
+    end
+end
+
+function main() -> Unit
+    runHandler(false)
+    runHandler(true)
+    discard parseLike(false)
+    discard parseLike(true)
+    handle forward(false)
+    case Int64 value
+        println_int(value)
+    case String!
+        ()
+    end
+end

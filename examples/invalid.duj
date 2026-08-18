@@ -1,0 +1,11 @@
+struct Pair
+    Int64 x, y
+end
+
+function sum(Pair p) -> Int64
+    p.x + p.y
+end
+
+function main() -> Unit
+    discard sum(20, 22)
+end
