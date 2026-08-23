@@ -139,7 +139,7 @@ end
 [[nodiscard]] std::optional<CallableSymbolId>
 findSymbol(const SourceProgramSemanticAnalysis &program,
            std::string_view name) {
-  for (const auto &declaration : program.analysis.program.lexical.declarations)
+  for (const auto &declaration : program.analysis().program.lexical.declarations)
     if (declaration.kind == SourceLexicalDeclarationKind::FunctionSymbol &&
         declaration.name == name && declaration.symbol.has_value())
       return declaration.symbol;
@@ -162,7 +162,7 @@ invokeInt64(const ReferenceProgramPreparation &preparation,
 int main() {
   bool ok = true;
   const auto analysis = analyze();
-  ok &= expect(analysis.unitStatus == CompilationUnitCheckStatus::Valid);
+  ok &= expect(analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
   const auto preparation = prepareReferenceProgram(analysis);
 
   const auto initOnce = findSymbol(analysis, "init_once");

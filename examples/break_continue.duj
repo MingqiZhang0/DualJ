@@ -10,6 +10,6 @@ function main() -> Unit
             break
         end
 
-        println_int(i)
+        println(i)
     end
 end

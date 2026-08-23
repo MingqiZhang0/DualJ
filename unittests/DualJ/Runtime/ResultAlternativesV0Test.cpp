@@ -37,12 +37,12 @@ SourceProgramSemanticAnalysis analyze(std::string_view source) {
 std::optional<CallableSymbolId>
 findSymbol(const SourceProgramSemanticAnalysis &program,
            std::string_view name) {
-  for (const auto &declaration : program.analysis.program.lexical.declarations) {
+  for (const auto &declaration : program.analysis().program.lexical.declarations) {
     if (declaration.kind != SourceLexicalDeclarationKind::FunctionSymbol ||
         declaration.name != name || !declaration.symbol.has_value())
       continue;
     const auto *scope =
-        program.analysis.program.lexical.findScope(declaration.scope);
+        program.analysis().program.lexical.findScope(declaration.scope);
     if (scope != nullptr && scope->kind == SourceLexicalScopeKind::ProgramRoot)
       return declaration.symbol;
   }
@@ -51,7 +51,7 @@ findSymbol(const SourceProgramSemanticAnalysis &program,
 
 bool hasDiagnostic(const SourceProgramSemanticAnalysis &program,
                    SourceDiagnosticKind kind) {
-  for (const auto &function : program.analysis.program.functions)
+  for (const auto &function : program.analysis().program.functions)
     for (const auto &diagnostic : function.diagnostics)
       if (diagnostic.kind == kind)
         return true;
@@ -119,7 +119,7 @@ bool sameSemanticAlternative(
 
 void expectInvalid(std::string_view source, SourceDiagnosticKind kind) {
   const auto program = analyze(source);
-  expect(program.unitStatus == CompilationUnitCheckStatus::Invalid);
+  expect(program.unitStatus() == CompilationUnitCheckStatus::Invalid);
   expect(hasDiagnostic(program, kind));
 }
 
@@ -178,7 +178,7 @@ function choose(Bool error) -> Int64 ? Bool!
     end
 end
 )duj");
-    expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
     const auto symbol = findSymbol(program, "choose");
     const auto *record = symbol ? program.findFormationRecord(*symbol) : nullptr;
     expect(record != nullptr && record->contract.has_value());
@@ -293,7 +293,7 @@ function discardReordered(Bool error) -> Unit
     discard reordered(error)
 end
 )duj");
-    expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
 
     const auto orderedNormal = invokeBool(program, "ordered", false);
     const auto reorderedNormal = invokeBool(program, "reordered", false);
@@ -416,7 +416,7 @@ function outer(Bool error) -> Int64 ? Bool!
     return try choose(error)
 end
 )duj");
-    expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
     auto normal = invokeBool(program, "outer", false);
     auto error = invokeBool(program, "outer", true);
     expect(normal.isNormal() && normal.value &&
@@ -425,7 +425,7 @@ end
     expect(error.isNormal() && error.alternative &&
            error.alternative->role == FunctionResultAlternativeRole::Error);
     std::size_t visiblePropagationEdges = 0;
-    for (const auto &function : program.analysis.program.controlFlow.functions)
+    for (const auto &function : program.analysis().program.controlFlow.functions)
       for (const auto &edge : function.abrupt)
         if (edge.kind == SourceAbruptFlowKind::StructuredPropagation &&
             edge.resultAlternative.has_value() &&
@@ -448,7 +448,7 @@ function discharge() -> Bool
     end
 end
 )duj");
-    expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
     const auto preparation = prepareReferenceProgram(program);
     const auto symbol = findSymbol(program, "discharge");
     auto result = invokeValidatedCallable(preparation, *symbol, {});
@@ -471,7 +471,7 @@ function forward(Bool error) -> Bool! ? Int64
     return inner(error)
 end
 )duj");
-    expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
     auto normal = invokeBool(program, "forward", false);
     auto error = invokeBool(program, "forward", true);
     expect(normal.alternative && normal.alternative->role ==
@@ -516,7 +516,7 @@ function consumeUnit(Bool error) -> Unit
     end
 end
 )duj");
-    expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
     auto normal = invokeBool(program, "reordered", false);
     auto error = invokeBool(program, "reordered", true);
     expect(normal.value && normal.value->int64Value == 5);
@@ -548,7 +548,7 @@ function discardTry(Bool error) -> Unit ? Bool!
     discard try choose(error)
 end
 )duj");
-    expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
     auto assignError = invokeBool(program, "assign", true);
     auto compoundError = invokeBool(program, "compound", true);
     auto discardError = invokeBool(program, "discardTry", true);
@@ -591,7 +591,7 @@ function main() -> Unit
     end
 end
 )duj");
-    expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
     const auto preparation = prepareReferenceProgram(program);
     const ReferenceEngineCapabilityAuthority capability{preparation};
     const auto readiness = analyzeProgramExecutionReadiness(
@@ -682,7 +682,7 @@ function cleanupBearingFieldRead(Bool fail) -> Int64
     end
 end
 )duj");
-    expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
     expect(!hasDiagnostic(program, SourceDiagnosticKind::AnalysisIncomplete));
 
     const auto direct = invokeBool(program, "directFieldRead", false);
@@ -747,7 +747,7 @@ function read(Bool fail) -> Int64
     end
 end
 )duj");
-    expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
     expect(!hasDiagnostic(program, SourceDiagnosticKind::AnalysisIncomplete));
     const auto normal = invokeBool(program, "read", false);
     const auto error = invokeBool(program, "read", true);
@@ -819,7 +819,7 @@ function readTry() -> Int64
     end
 end
 )duj");
-    expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
     expect(!hasDiagnostic(program, SourceDiagnosticKind::UseAfterConsume));
     const auto typed = invokeNoArgs(program, "typedFreshChain");
     const auto scalar = invokeNoArgs(program, "scalarFreshChain");
@@ -856,7 +856,7 @@ function illegalReuse() -> Int64
     first.value
 end
 )duj");
-    expect(invalid.unitStatus == CompilationUnitCheckStatus::Invalid);
+    expect(invalid.unitStatus() == CompilationUnitCheckStatus::Invalid);
     expect(hasDiagnostic(invalid, SourceDiagnosticKind::UseAfterMove));
   }
 
@@ -884,9 +884,9 @@ function moveCleanupChain() -> Unit
     ()
 end
 )duj");
-    expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
     const SourceFunctionResultAnalysis *function = nullptr;
-    for (const auto &candidate : program.analysis.program.functions)
+    for (const auto &candidate : program.analysis().program.functions)
       if (candidate.name == "moveCleanupChain")
         function = &candidate;
     expect(function != nullptr && function->diagnostics.empty());
@@ -1062,7 +1062,7 @@ function main() -> Unit
     end
 end
 )duj");
-    expect(singleError.unitStatus == CompilationUnitCheckStatus::Valid);
+    expect(singleError.unitStatus() == CompilationUnitCheckStatus::Valid);
   }
   expectInvalid(R"duj(
 function g() -> Unit ? Bool!
@@ -1092,12 +1092,12 @@ end
   // The parser keeps !/? out of ordinary TypeExpr. Malformed forms are
   // syntax-invalid without crashing; they intentionally have no semantic
   // diagnostic-kind assertion.
-  expect(analyze("function f(String! x) -> Int64\n    1\nend\n").unitStatus ==
+  expect(analyze("function f(String! x) -> Int64\n    1\nend\n").unitStatus() ==
          CompilationUnitCheckStatus::Invalid);
-  expect(analyze("function f() -> Unit\n    String! x\nend\n").unitStatus ==
+  expect(analyze("function f() -> Unit\n    String! x\nend\n").unitStatus() ==
          CompilationUnitCheckStatus::Invalid);
   expect(analyze("function f(Vector<Int64 ? String> x) -> Unit\n    ()\nend\n")
-             .unitStatus == CompilationUnitCheckStatus::Invalid);
+             .unitStatus() == CompilationUnitCheckStatus::Invalid);
   expect(analyze(R"duj(
 function g() -> Int64
     1
@@ -1105,12 +1105,12 @@ end
 function f() -> Unit
     Int64 x = result g()
 end
-)duj").unitStatus == CompilationUnitCheckStatus::Invalid);
-  expect(analyze("function f() -> ? Int64\n    1\nend\n").unitStatus ==
+)duj").unitStatus() == CompilationUnitCheckStatus::Invalid);
+  expect(analyze("function f() -> ? Int64\n    1\nend\n").unitStatus() ==
          CompilationUnitCheckStatus::Invalid);
-  expect(analyze("function f() -> Int64 ?\n    1\nend\n").unitStatus ==
+  expect(analyze("function f() -> Int64 ?\n    1\nend\n").unitStatus() ==
          CompilationUnitCheckStatus::Invalid);
-  expect(analyze("function f() -> Int64!!\n    1\nend\n").unitStatus ==
+  expect(analyze("function f() -> Int64!!\n    1\nend\n").unitStatus() ==
          CompilationUnitCheckStatus::Invalid);
 
   std::cout << "Result Alternatives v0: " << assertions << " assertions, "

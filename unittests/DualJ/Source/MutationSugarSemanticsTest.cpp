@@ -80,12 +80,12 @@ analyze(std::string_view source) {
 findSymbol(const SourceProgramSemanticAnalysis &program,
            std::string_view name) {
   for (const auto &declaration :
-       program.analysis.program.lexical.declarations) {
+       program.analysis().program.lexical.declarations) {
     if (declaration.kind != SourceLexicalDeclarationKind::FunctionSymbol ||
         declaration.name != name || !declaration.symbol.has_value())
       continue;
     const auto *scope =
-        program.analysis.program.lexical.findScope(declaration.scope);
+        program.analysis().program.lexical.findScope(declaration.scope);
     if (scope == nullptr ||
         scope->kind != SourceLexicalScopeKind::ProgramRoot)
       continue;
@@ -136,7 +136,7 @@ function main() -> Unit
 end
 )duj";
   const auto analysis = analyze(source);
-  expect(analysis.unitStatus == CompilationUnitCheckStatus::Valid);
+  expect(analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
   const auto preparation = prepareReferenceProgram(analysis);
   const auto evolve = findSymbol(analysis, "evolve");
   expect(evolve.has_value() && preparation.isSupported(*evolve));
@@ -169,7 +169,7 @@ function main() -> Unit
 end
 )duj";
   const auto analysis = analyze(source);
-  expect(analysis.unitStatus == CompilationUnitCheckStatus::Valid);
+  expect(analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
   const auto preparation = prepareReferenceProgram(analysis);
   const auto pairValues = findSymbol(analysis, "pair_values");
   expect(pairValues.has_value() && preparation.isSupported(*pairValues));
@@ -196,7 +196,7 @@ function main() -> Unit
 end
 )duj";
   const auto analysis = analyze(source);
-  expect(analysis.unitStatus == CompilationUnitCheckStatus::Valid);
+  expect(analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
   const auto preparation = prepareReferenceProgram(analysis);
   const auto half = findSymbol(analysis, "half");
   expect(half.has_value() && preparation.isSupported(*half));
@@ -229,7 +229,7 @@ function main() -> Unit
 end
 )duj";
   const auto analysis = analyze(source);
-  expect(analysis.unitStatus == CompilationUnitCheckStatus::Valid);
+  expect(analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
   const auto preparation = prepareReferenceProgram(analysis);
   const ReferenceEngineCapabilityAuthority capability{preparation};
   const auto readiness = analyzeProgramExecutionReadiness(
@@ -266,7 +266,7 @@ function main() -> Unit
 end
 )duj";
   const auto analysis = analyze(source);
-  expect(analysis.unitStatus == CompilationUnitCheckStatus::Valid);
+  expect(analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
   const auto preparation = prepareReferenceProgram(analysis);
   const auto fibonacci = findSymbol(analysis, "fibonacci");
   expect(fibonacci.has_value() && preparation.isSupported(*fibonacci));
@@ -306,7 +306,7 @@ function main() -> Unit
 end
 )duj";
   const auto analysis = analyze(source);
-  expect(analysis.unitStatus == CompilationUnitCheckStatus::Valid);
+  expect(analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
   const auto preparation = prepareReferenceProgram(analysis);
   const auto pairSums = findSymbol(analysis, "pair_sums");
   expect(pairSums.has_value() && preparation.isSupported(*pairSums));
@@ -342,7 +342,7 @@ function main() -> Unit
 end
 )duj";
   const auto analysis = analyze(source);
-  expect(analysis.unitStatus == CompilationUnitCheckStatus::Valid);
+  expect(analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
   const auto preparation = prepareReferenceProgram(analysis);
   const ReferenceEngineCapabilityAuthority capability{preparation};
   const auto readiness = analyzeProgramExecutionReadiness(
@@ -409,7 +409,7 @@ bool mutNegatives() {
       {"compound-expression",
        "function main() -> Unit\n  Int64 x = 10\n  Int64 y = (x += 1)\nend\n"},
       {"compound-call-argument",
-       "function main() -> Unit\n  Int64 x = 10\n  println_int(x += 1)\nend\n"},
+       "function main() -> Unit\n  Int64 x = 10\n  println(x += 1)\nend\n"},
       // Postfix increment is a statement, never an expression.
       {"increment-expression",
        "function main() -> Unit\n  Int64 i = 0\n  Int64 x = i++\nend\n"},
@@ -425,7 +425,7 @@ bool mutNegatives() {
   };
   for (const auto &test : cases) {
     const auto analysis = analyze(test.source);
-    if (!expect(analysis.unitStatus == CompilationUnitCheckStatus::Invalid,
+    if (!expect(analysis.unitStatus() == CompilationUnitCheckStatus::Invalid,
                 std::source_location::current()))
       std::cerr << "negative case '" << test.name << "' was not Invalid\n";
   }
@@ -449,7 +449,7 @@ function main() -> Unit
 end
 )duj";
   const auto analysis = analyze(source);
-  expect(analysis.unitStatus == CompilationUnitCheckStatus::Valid);
+  expect(analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
   const auto preparation = prepareReferenceProgram(analysis);
   const auto halfInts = findSymbol(analysis, "half_ints");
   expect(halfInts.has_value());
@@ -484,7 +484,7 @@ function main() -> Unit
 end
 )duj";
   const auto analysis = analyze(source);
-  expect(analysis.unitStatus == CompilationUnitCheckStatus::Valid);
+  expect(analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
   const auto preparation = prepareReferenceProgram(analysis);
   const ReferenceEngineCapabilityAuthority capability{preparation};
   const auto readiness = analyzeProgramExecutionReadiness(

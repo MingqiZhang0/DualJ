@@ -19,7 +19,7 @@ namespace {
 // The canonical version-number authority. `dualj --version` prints the
 // three-line version block: this number, the fixed development-release
 // notice, and the fixed release-metadata line (never a dynamic date).
-constexpr std::string_view kToolVersion = "0.0.1";
+constexpr std::string_view kToolVersion = "0.0.2";
 constexpr std::string_view kDevelopmentReleaseNotice =
     "Internal development release. Features, behavior, and interfaces "
     "are subject to change.";
@@ -74,6 +74,10 @@ void printHelp(std::ostream &out) {
       {"dualj run <file.duj>", "execute main() with the reference engine"},
       {"dualj etu=<unit> run <file.duj>",
        "execute with a fixed execution-time display unit"},
+      {"dualj create <file.duj>", "create a new empty DualJ source file"},
+      {"dualj create -d <file.duj>",
+       "create a source file with the default main function"},
+      {"dualj c [-d] <file.duj>", "alias of dualj create"},
       {"dualj --help", "show this help"},
       {"dualj --where", "print the path of the running DualJ executable"},
       {"dualj --version", "show the tool version"},
@@ -104,7 +108,7 @@ void printHelp(std::ostream &out) {
       << "  custom log file follows the source argument\n"
       << "  failed DualJ operations are recorded in the log\n\n"
       // Human-readable exit-code descriptions. The NUMBERS are frozen
-      // (0/1/2/3/4/5/6/7/8/9/10); these strings are
+      // (0/1/2/3/4/5/6/7/8/9/10/11); these strings are
       // presentation only and never select or remap any code.
       << "EXIT CODES:\n";
   constexpr std::string_view kExitCodeDescriptions[] = {
@@ -119,6 +123,7 @@ void printHelp(std::ostream &out) {
       "execution cancelled by the host",
       "semantic analysis unavailable",
       "log file could not be created or written",
+      "source file could not be created",
   };
   // Exit-code numbers are right-aligned in a fixed two-digit field so the
   // single-digit and two-digit descriptions start in the same column.
@@ -385,6 +390,42 @@ int run(int argc, char **argv) {
             : dualj::tool::DualJToolLogSession::derivedLogPath(source);
     return runLogged(selected, executionTimeUnit, etuSpelling, source,
                      logPath);
+  }
+  if (command == "create" || command == "c") {
+    // create grammar (0.0.1), exact prefix order; `c` is an exact alias:
+    //   dualj create [-d] <file.duj>
+    // The -d option (default main template) is valid ONLY immediately
+    // after the command, never after the target: `dualj create x.duj -d`
+    // is invalid usage (exit 2), not a reordered interpretation.
+    // create/c share this ONE implementation path.
+    const auto createUsage = [] {
+      std::cerr << "dualj: create usage: dualj create [-d] <file.duj>\n";
+    };
+    int index = 2;
+    bool withDefaultMain = false;
+    if (index < argc && std::string_view(argv[index]) == "-d") {
+      withDefaultMain = true;
+      ++index;
+    }
+    if (index >= argc || index + 1 != argc) {
+      createUsage();
+      return usageError;
+    }
+    const std::string target = argv[index];
+    // DualJ source destinations only: the target must already carry the
+    // .duj extension. No silent rename, no silent append.
+    if (!std::string_view(target).ends_with(".duj")) {
+      std::cerr << "dualj: create target must be a .duj source file: "
+                << target << "\n";
+      return usageError;
+    }
+    const auto report =
+        dualj::tool::createDualJSourceFile(target, withDefaultMain);
+    if (!report.status.empty())
+      std::cout << report.status << "\n";
+    for (const auto &line : report.diagnostics)
+      std::cerr << line << "\n";
+    return dualJExitCode(report.kind);
   }
   Command selected;
   std::string path;

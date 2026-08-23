@@ -1,0 +1,3 @@
+function main() -> Unit
+    println_int(42)
+end

@@ -1,7 +1,7 @@
 function main() -> Unit
     while Int64 i = 1; i <= 3
         while Int64 j = 1; j <= 3
-            println_int(i * j)
+            println(i * j)
             j++
         end
         i++

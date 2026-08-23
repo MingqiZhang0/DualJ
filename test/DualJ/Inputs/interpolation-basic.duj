@@ -1,0 +1,6 @@
+function main() -> Unit
+    Int64 a = 2
+    Int64 b = 3
+    Int64 c = a + b
+    println($"{a} + {b} = {c}")
+end

@@ -1,0 +1,27 @@
+# DualJ 0.0.2 numeric classification fork example.
+#
+# Irrational * Irrational is a genuine computation-level result
+# alternative: the Numeric Classification Authority classifies the
+# OPERATION as Irrational ? Rational, and exact runtime evidence commits
+# exactly one authorized branch (sqrt(2)*sqrt(2) is the exact rational 2;
+# sqrt(2)*sqrt(3) is the exact irrational sqrt(6)). This is NOT a
+# persistent Rational ? Irrational binding (a later gate): the fork lives
+# in the computation result and is eliminated by handle/case.
+
+function multiply(Irrational x, Irrational y) -> Irrational ? Rational
+    x * y
+end
+
+function showBranch(Irrational a, Irrational b) -> Unit
+    handle multiply(a, b)
+    case Irrational value
+        println($"irrational: {value}")
+    case Rational value
+        println($"rational: {value}")
+    end
+end
+
+function main() -> Unit
+    showBranch(sqrt(2), sqrt(2))
+    showBranch(sqrt(2), sqrt(3))
+end

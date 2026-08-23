@@ -79,6 +79,12 @@ public:
   [[nodiscard]] SourceLexResult scan() {
     while (!finished())
       scanToken();
+    // EOF inside an interpolation hole: the hole's `}` never arrived.
+    // Report each still-open hole at its own span.
+    for (const auto &hole : interpolationHoles_)
+      report(SourceSyntaxDiagnosticKind::UnterminatedInterpolatedString,
+             hole.span, "interpolation hole is missing its closing '}'");
+    interpolationHoles_.clear();
     tokens_.push_back(
         SourceToken{SourceTokenKind::EndOfFile, {}, joined(place_, place_)});
     return SourceLexResult{std::move(tokens_), std::move(diagnostics_)};
@@ -146,6 +152,31 @@ private:
            "only one operator backslash or exactly two quantity backslashes are valid");
   }
 
+  // The ONE String escape decoder, shared by ordinary string literals
+  // and interpolated-string literal segments (N2 Gate C): \n \t \" \\
+  // only. Never create a second, subtly different escape table.
+  void scanStringEscape(std::string &decoded) {
+    const auto escapeBegin = place_;
+    take();
+    if (finished()) {
+      report(SourceSyntaxDiagnosticKind::UnknownStringEscape,
+             joined(escapeBegin, place_),
+             "dangling trailing backslash in string literal");
+      return;
+    }
+    switch (take()) {
+    case 'n': decoded.push_back('\n'); break;
+    case 't': decoded.push_back('\t'); break;
+    case '"': decoded.push_back('"'); break;
+    case '\\': decoded.push_back('\\'); break;
+    default:
+      report(SourceSyntaxDiagnosticKind::UnknownStringEscape,
+             joined(escapeBegin, place_),
+             "unknown escape sequence in string literal");
+      break;
+    }
+  }
+
   void scanString(SourcePosition begin) {
     take(); // opening quote
     std::string decoded;
@@ -166,26 +197,7 @@ private:
         decoded.push_back(take());
         continue;
       }
-
-      const auto escapeBegin = place_;
-      take();
-      if (finished()) {
-        report(SourceSyntaxDiagnosticKind::UnknownStringEscape,
-               joined(escapeBegin, place_),
-               "dangling trailing backslash in string literal");
-        break;
-      }
-      switch (take()) {
-      case 'n': decoded.push_back('\n'); break;
-      case 't': decoded.push_back('\t'); break;
-      case '"': decoded.push_back('"'); break;
-      case '\\': decoded.push_back('\\'); break;
-      default:
-        report(SourceSyntaxDiagnosticKind::UnknownStringEscape,
-               joined(escapeBegin, place_),
-               "unknown escape sequence in string literal");
-        break;
-      }
+      scanStringEscape(decoded);
     }
 
     if (!closed)
@@ -198,6 +210,96 @@ private:
              "string literal payload is not valid UTF-8");
     emit(SourceTokenKind::StringLiteral, begin, std::move(decoded));
   }
+
+  // N2 Gate C: `$"..."` interpolated String. `$"` opens it; the Start
+  // token is a pure marker, then each literal segment rides on a Middle
+  // (before a hole) or End (after the last hole, closes the string)
+  // token. A hole's `{`/`}` are consumed structurally and never emitted:
+  // the hole's expression appears as ordinary tokens scanned by the
+  // NORMAL scanner mode, so holes reuse the ordinary expression grammar.
+  void scanInterpolatedString(SourcePosition begin) {
+    take(); // $
+    take(); // opening quote
+    emit(SourceTokenKind::InterpolatedStringStart, begin, {});
+    scanInterpolationSegment();
+  }
+
+  // Scans one literal segment of an interpolated string up to the next
+  // hole open, the closing quote, or EOF/error. Emits Middle when a hole
+  // opens (and records the hole frame so the matching `}` resumes
+  // segment scanning) or End when the string closes.
+  void scanInterpolationSegment() {
+    const auto segmentBegin = place_;
+    std::string decoded;
+    bool closed = false;
+    while (!finished()) {
+      const char c = look();
+      if (c == '\n' || c == '\r') {
+        report(SourceSyntaxDiagnosticKind::RawNewlineInStringLiteral,
+               joined(segmentBegin, place_),
+               "string literal cannot span a physical source line");
+        break;
+      }
+      if (c == '"') {
+        take();
+        closed = true;
+        break;
+      }
+      if (c == '{') {
+        if (look(1) == '{') {
+          take();
+          take();
+          decoded.push_back('{');
+          continue;
+        }
+        // Hole open: consumed structurally, never a token. Record the
+        // brace depth so the MATCHING `}` (nested braces inside the hole
+        // keep the depth above ours) resumes segment scanning.
+        take();
+        interpolationHoles_.push_back({joined(segmentBegin, place_),
+                                       braceDepth_});
+        if (!validUtf8(decoded))
+          report(SourceSyntaxDiagnosticKind::InvalidStringLiteralUtf8,
+                 joined(segmentBegin, place_),
+                 "string literal payload is not valid UTF-8");
+        emit(SourceTokenKind::InterpolatedStringMiddle, segmentBegin,
+             std::move(decoded));
+        return;
+      }
+      if (c == '}') {
+        if (look(1) == '}') {
+          take();
+          take();
+          decoded.push_back('}');
+          continue;
+        }
+        report(SourceSyntaxDiagnosticKind::LoneClosingBraceInInterpolation,
+               joined(place_, SourcePosition{place_.offset + 1,
+                                             place_.line, place_.column + 1}),
+               "lone '}' inside an interpolated string; write '}}' for a "
+               "literal closing brace");
+        take();
+        continue;
+      }
+      if (c == '\\') {
+        scanStringEscape(decoded);
+        continue;
+      }
+      decoded.push_back(take());
+    }
+
+    if (!validUtf8(decoded))
+      report(SourceSyntaxDiagnosticKind::InvalidStringLiteralUtf8,
+             joined(segmentBegin, place_),
+             "string literal payload is not valid UTF-8");
+    if (!closed)
+      report(SourceSyntaxDiagnosticKind::UnterminatedInterpolatedString,
+             joined(segmentBegin, place_),
+             "interpolated string is missing its closing quote");
+    emit(SourceTokenKind::InterpolatedStringEnd, segmentBegin,
+         std::move(decoded));
+  }
+
 
   void scanIdentifier(SourcePosition begin) {
     take();
@@ -261,6 +363,12 @@ private:
       scanString(begin);
       return;
     }
+    // N2 Gate C: `$"` opens an interpolated String. A lone `$` stays an
+    // ordinary unknown character (no other meaning is reserved for it).
+    if (c == '$' && look(1) == '"') {
+      scanInterpolatedString(begin);
+      return;
+    }
     if (c == '\\') {
       scanBackslashes(begin);
       return;
@@ -283,8 +391,26 @@ private:
     switch (c) {
     case '(': emit(SourceTokenKind::LeftParen, begin); return;
     case ')': emit(SourceTokenKind::RightParen, begin); return;
-    case '{': emit(SourceTokenKind::LeftBrace, begin); return;
-    case '}': emit(SourceTokenKind::RightBrace, begin); return;
+    case '{':
+      ++braceDepth_;
+      emit(SourceTokenKind::LeftBrace, begin);
+      return;
+    case '}':
+      // N2 Gate C: a `}` at the brace depth of an open interpolation
+      // hole CLOSES the hole structurally (it is not a token); scanning
+      // resumes in the interpolated string's next literal segment.
+      // Nested braces inside the hole keep braceDepth_ above the hole's
+      // depth, so only the matching brace can close it.
+      if (!interpolationHoles_.empty() &&
+          braceDepth_ == interpolationHoles_.back().depth) {
+        interpolationHoles_.pop_back();
+        scanInterpolationSegment();
+        return;
+      }
+      if (braceDepth_ > 0)
+        --braceDepth_;
+      emit(SourceTokenKind::RightBrace, begin);
+      return;
     case '[': emit(SourceTokenKind::LeftBracket, begin); return;
     case ']': emit(SourceTokenKind::RightBracket, begin); return;
     case ',': emit(SourceTokenKind::Comma, begin); return;
@@ -369,6 +495,16 @@ private:
   SourcePosition place_{};
   std::vector<SourceToken> tokens_;
   std::vector<SourceSyntaxDiagnostic> diagnostics_;
+  // N2 Gate C: interpolation state. braceDepth_ tracks ordinary `{`
+  // tokens (hole-opening braces are consumed by the segment scanner and
+  // never counted); each open hole records the depth at which its `{`
+  // appeared, so only the structurally matching `}` closes it.
+  struct InterpolationHole {
+    SourceSpan span;
+    std::size_t depth;
+  };
+  std::size_t braceDepth_ = 0;
+  std::vector<InterpolationHole> interpolationHoles_;
 };
 
 [[nodiscard]] std::unique_ptr<SourceSyntaxNode>
@@ -695,7 +831,7 @@ private:
     if (accept(SourceTokenKind::Colon)) {
       error(SourceSyntaxDiagnosticKind::ColonDeclarationSyntaxRemoved,
             before().span,
-            "':' declaration syntax (name : Type) is removed; DualJ 0.0.1 declares bindings as 'Type name'");
+            "':' declaration syntax (name : Type) is removed; DualJ declares bindings as 'Type name'");
       static_cast<void>(typeReference());
       if (accept(SourceTokenKind::Equal))
         static_cast<void>(expressionValue());
@@ -870,7 +1006,7 @@ private:
         } else if (is(SourceTokenKind::Colon)) {
           error(SourceSyntaxDiagnosticKind::ColonDeclarationSyntaxRemoved,
                 here().span,
-                "':' declaration syntax (name : Type) is removed; DualJ 0.0.1 declares struct fields as 'Type name'");
+                "':' declaration syntax (name : Type) is removed; DualJ declares struct fields as 'Type name'");
           take();
           static_cast<void>(typeReference());
           abandonLine = true;
@@ -883,7 +1019,7 @@ private:
         if (!abandonLine) {
           if (accept(SourceTokenKind::Equal)) {
             error(SourceSyntaxDiagnosticKind::UnexpectedToken, before().span,
-                  "struct fields do not support initializers in 0.0.1");
+                  "struct fields do not support initializers in v0");
             static_cast<void>(expressionValue());
           }
           result->fields.push_back(std::move(field));
@@ -951,7 +1087,7 @@ private:
         if (is(SourceTokenKind::Colon)) {
           error(SourceSyntaxDiagnosticKind::ColonDeclarationSyntaxRemoved,
                 here().span,
-                "':' declaration syntax (name : Type) is removed; DualJ 0.0.1 declares parameters as 'Type name'");
+                "':' declaration syntax (name : Type) is removed; DualJ declares parameters as 'Type name'");
           take();
           static_cast<void>(typeReference());
           continue;
@@ -990,7 +1126,7 @@ private:
         } else if (is(SourceTokenKind::Colon)) {
           error(SourceSyntaxDiagnosticKind::ColonDeclarationSyntaxRemoved,
                 here().span,
-                "':' declaration syntax (name : Type) is removed; DualJ 0.0.1 declares parameters as 'Type name'");
+                "':' declaration syntax (name : Type) is removed; DualJ declares parameters as 'Type name'");
           take();
           static_cast<void>(typeReference());
           continue;
@@ -1347,6 +1483,42 @@ private:
     return result;
   }
 
+  // N2 Gate C: `$"..."` interpolated String. The Start token was
+  // consumed by the caller; the token shape is Start Middle(seg)
+  // hole-tokens Middle(seg) hole-tokens ... End(seg), where each
+  // Middle carries the decoded literal segment BEFORE its hole and End
+  // carries the final segment. Holes parse as ORDINARY expressions
+  // (expressionValue) — no mini-language, no textual re-scanning.
+  [[nodiscard]] std::unique_ptr<SourceSyntaxNode>
+  interpolatedString(const SourceToken &start) {
+    auto result = node(SourceSyntaxKind::InterpolatedString, start.span);
+    while (true) {
+      if (is(SourceTokenKind::EndOfFile)) {
+        error(SourceSyntaxDiagnosticKind::UnterminatedInterpolatedString,
+              start.span,
+              "interpolated string is missing its closing quote");
+        return result;
+      }
+      if (accept(SourceTokenKind::InterpolatedStringEnd)) {
+        result->stringSegments.push_back(before().text);
+        result->span.end = before().span.end;
+        return result;
+      }
+      if (!require(SourceTokenKind::InterpolatedStringMiddle,
+                   SourceSyntaxDiagnosticKind::UnexpectedToken,
+                   "expected an interpolated-string literal segment"))
+        return result;
+      result->stringSegments.push_back(before().text);
+      if (is(SourceTokenKind::InterpolatedStringMiddle) ||
+          is(SourceTokenKind::InterpolatedStringEnd)) {
+        error(SourceSyntaxDiagnosticKind::EmptyInterpolationHole,
+              here().span, "interpolation hole must contain an expression");
+        continue;
+      }
+      result->children.push_back(expressionValue());
+    }
+  }
+
   [[nodiscard]] std::unique_ptr<SourceSyntaxNode> primary() {
     if (accept(SourceTokenKind::KwTry)) {
       const auto start = before();
@@ -1362,6 +1534,8 @@ private:
     if (accept(SourceTokenKind::StringLiteral))
       return node(SourceSyntaxKind::StringLiteral, before().span,
                   before().text);
+    if (accept(SourceTokenKind::InterpolatedStringStart))
+      return interpolatedString(before());
     if (accept(SourceTokenKind::Integer))
       return node(SourceSyntaxKind::IntegerLiteral, before().span,
                   before().text);
@@ -1373,6 +1547,27 @@ private:
 
     if (accept(SourceTokenKind::Identifier)) {
       const auto name = before();
+      // Approximation Gate: approx.float32(x) / approx.float64(x) — a
+      // compiler-owned qualified intrinsic spelling recognized
+      // STRUCTURALLY at parse time. Exactly these two spellings: no
+      // namespaces, no member dispatch, no general dotted syntax. The
+      // resulting Call node's callee text is the dotted spelling, which
+      // no user-declared function can carry (identifiers cannot contain
+      // '.'), so the intrinsic can never shadow or be shadowed.
+      if (name.text == "approx" && is(SourceTokenKind::Dot) &&
+          cursor_ + 2 < tokens_.size() &&
+          tokens_[cursor_ + 1].kind == SourceTokenKind::Identifier &&
+          (tokens_[cursor_ + 1].text == "float32" ||
+           tokens_[cursor_ + 1].text == "float64") &&
+          tokens_[cursor_ + 2].kind == SourceTokenKind::LeftParen) {
+        take(); // .
+        const auto qualifier = take(); // float32 / float64
+        take();                        // (
+        SourceToken qualified = name;
+        qualified.text += "." + qualifier.text;
+        qualified.span = joined(name.span.begin, qualifier.span.end);
+        return call(qualified);
+      }
       if (!accept(SourceTokenKind::LeftParen))
         return node(SourceSyntaxKind::Identifier, name.span, name.text);
       if (is(SourceTokenKind::Identifier) &&
@@ -1429,12 +1624,20 @@ resolveBuiltinTypeSpelling(std::string_view spelling) {
     return BuiltinTypeKind::Int64;
   if (spelling == "Float64")
     return BuiltinTypeKind::Float64;
+  // Approximation Gate (0.0.2): IEEE-754 binary32 type spelling. Values
+  // arise only through approx.float32(exact); no literal syntax exists.
+  if (spelling == "Float32")
+    return BuiltinTypeKind::Float32;
   if (spelling == "Bool")
     return BuiltinTypeKind::Bool;
   if (spelling == "VectorFloat64")
     return BuiltinTypeKind::VectorFloat64;
   if (spelling == "String")
     return BuiltinTypeKind::String;
+  if (spelling == "Rational")
+    return BuiltinTypeKind::Rational;
+  if (spelling == "Irrational")
+    return BuiltinTypeKind::Irrational;
   return std::nullopt;
 }
 

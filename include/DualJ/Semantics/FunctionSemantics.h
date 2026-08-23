@@ -216,10 +216,13 @@ isWellFormed(SemanticType type) {
       builtin.has_value()) {
     switch (*builtin) {
     case BuiltinTypeKind::Float64:
+    case BuiltinTypeKind::Float32:
     case BuiltinTypeKind::Int64:
     case BuiltinTypeKind::Bool:
     case BuiltinTypeKind::VectorFloat64:
     case BuiltinTypeKind::String:
+    case BuiltinTypeKind::Rational:
+    case BuiltinTypeKind::Irrational:
       return true;
     }
 

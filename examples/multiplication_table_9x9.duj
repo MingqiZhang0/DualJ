@@ -1,10 +1,11 @@
 function main() -> Unit
     while Int64 row = 1; row <= 9
         while Int64 column = 1; column <= row
-            println_int(column * row)
+            print($"{column} * {row} = {column * row}    ")
             column++
         end
 
+        println("")
         row++
     end
 end

@@ -5,6 +5,10 @@
 #include <utility>
 
 #include "DualJ/Semantics/DataflowTransfer.h"
+#include "DualJ/Semantics/NumericClassificationAuthority.h"
+#include "DualJ/Source/ExactSqrtIntrinsic.h"
+#include "DualJ/Source/ApproximationIntrinsics.h"
+#include "DualJ/Source/OutputIntrinsics.h"
 #include "DualJ/Source/SourceFieldRead.h"
 #include "DualJ/Source/SourceNominalConstruction.h"
 #include "DualJ/Source/SourceProgramTypeContext.h"
@@ -591,6 +595,10 @@ private:
       result.value =
           Value{SourceFlowValueType::mvm(MvmTypeKind::String), std::nullopt};
       break;
+    // N2 Gate C: interpolated String.
+    case SourceSyntaxKind::InterpolatedString:
+      result = analyzeInterpolation(node, std::move(incoming));
+      break;
     case SourceSyntaxKind::UnitLiteral:
       result.normal = std::move(incoming);
       result.value = Value{SourceFlowValueType::unit(), std::nullopt};
@@ -743,6 +751,60 @@ private:
                             node.text == "==" || node.text == "!=";
     const bool arithmetic = node.text == "+" || node.text == "-" ||
                             node.text == "*" || node.text == "/";
+    // Numeric classification fork v0 (N1): when either operand is an
+    // exact-real classification class, the NumericClassificationAuthority
+    // — not the ordinary exact-type law — decides the outcome. The flow
+    // lane stays permissive: it records the same unresolved-outcome
+    // shape the nontrivial-call path produces (alternatives set, value
+    // absent) and never diagnoses a demanded-use violation; the producer
+    // lane is the rejecting authority.
+    if (lhs.value->type.kind == SourceFlowValueTypeKind::Mvm &&
+        rhs.value->type.kind == SourceFlowValueTypeKind::Mvm &&
+        lhs.value->type.mvmType.has_value() &&
+        rhs.value->type.mvmType.has_value() &&
+        (isNumericClassificationClass(*lhs.value->type.mvmType) ||
+         isNumericClassificationClass(*rhs.value->type.mvmType))) {
+      const auto operation = [&node]()
+          -> std::optional<NumericBinaryArithmeticOperator> {
+        if (node.text == "+")
+          return NumericBinaryArithmeticOperator::Add;
+        if (node.text == "-")
+          return NumericBinaryArithmeticOperator::Subtract;
+        if (node.text == "*")
+          return NumericBinaryArithmeticOperator::Multiply;
+        // Division (partiality is a completion question) and comparisons
+        // have no classification authority in v0.
+        return std::nullopt;
+      }();
+      const auto verdict =
+          operation.has_value()
+              ? classifyNumericBinaryOperation(*operation,
+                                               *lhs.value->type.mvmType,
+                                               *rhs.value->type.mvmType)
+              : std::nullopt;
+      if (!verdict.has_value()) {
+        diagnose(SourceControlFlowDiagnosticKind::InvalidOperandType,
+                 node.span,
+                 "binary expression lacks an authorized flow/type transfer");
+        result.completeness = SourceFlowCompleteness::Invalid;
+        return result;
+      }
+      if (verdict->isOrdinary()) {
+        result.value = Value{
+            SourceFlowValueType::mvm(verdict->ordinaryType()), std::nullopt};
+        return result;
+      }
+      // Genuine fork: mirror the nontrivial-call shape exactly — the two
+      // NORMAL alternatives in frozen presentation order, no value.
+      result.resultAlternatives = {
+          FunctionResultAlternative{
+              FunctionResultValueType::mvm(verdict->forkFirst()),
+              FunctionResultAlternativeRole::Normal, 0},
+          FunctionResultAlternative{
+              FunctionResultValueType::mvm(verdict->forkSecond()),
+              FunctionResultAlternativeRole::Normal, 1}};
+      return result;
+    }
     if (lhs.value->type != rhs.value->type ||
         lhs.value->type.kind != SourceFlowValueTypeKind::Mvm ||
         (!comparison && !arithmetic)) {
@@ -1013,6 +1075,44 @@ private:
     return expr.target->fields[i].type;
   }
 
+  // N2 Gate C: interpolated String `$"..."`. Holes are ordinary
+  // expressions analyzed strictly left-to-right; every hole must carry a
+  // single printable Mvm value (the ONE printable domain, shared with
+  // the print/println intrinsics). An unresolved-fork hole has no single
+  // value: the flow lane stays permissive (Incomplete) and the producer
+  // lane is the rejecting authority — interpolation NEVER eliminates a
+  // fork implicitly. The interpolation result is an ordinary String.
+  [[nodiscard]] Effect analyzeInterpolation(const SourceSyntaxNode &node,
+                                            SourceNormalFlow incoming) {
+    Effect result;
+    result.normal = std::move(incoming);
+    for (const auto &child : node.children) {
+      auto hole = analyze(*child, std::move(result.normal), true);
+      result.normal = std::move(hole.normal);
+      appendAbrupt(result.abrupt, std::move(hole.abrupt));
+      result.completeness =
+          mergeCompleteness(result.completeness, hole.completeness);
+      if (!result.normal.reachable())
+        return result;
+      if (!hole.value.has_value()) {
+        result.completeness = SourceFlowCompleteness::Incomplete;
+        return result;
+      }
+      if (hole.value->type.kind != SourceFlowValueTypeKind::Mvm ||
+          !hole.value->type.mvmType.has_value() ||
+          !isPrintableV0(*hole.value->type.mvmType)) {
+        diagnose(SourceControlFlowDiagnosticKind::CallArgumentMismatch,
+                 child->span,
+                 "interpolation hole type is not printable in v0");
+        result.completeness = SourceFlowCompleteness::Invalid;
+        return result;
+      }
+    }
+    result.value =
+        Value{SourceFlowValueType::mvm(MvmTypeKind::String), std::nullopt};
+    return result;
+  }
+
   [[nodiscard]] Effect analyzeCall(const SourceSyntaxNode &node,
                                    SourceNormalFlow incoming) {
     // Phase 5B.1-A + 5B.2: the ONE shared zero-clause classification
@@ -1074,11 +1174,90 @@ private:
         CallableResolutionStatus::UnknownCallable, std::nullopt, {}};
     if (callee != nullptr && callee->kind ==
                                  SourceLexicalResolutionKind::LexicalSymbol &&
-        callee->symbol.has_value())
+        callee->symbol.has_value()) {
       resolutionResult =
           authority_.resolveInternal(*callee->symbol, types, node.span);
-    else
+    } else {
+      // N1.4 exact-sqrt construction intrinsic (producer-parallel): the
+      // callee did not resolve to a user-declared function, so the ONE
+      // shared predicate decides. The flow lane carries the same
+      // value-dependent result class; invalid shapes fail closed with
+      // the same call-argument diagnostic.
+      const auto intrinsic = classifyExactSqrtCall(node);
+      if (intrinsic.kind ==
+          ExactSqrtCallClassification::Kind::Constructible) {
+        result.value =
+            Value{SourceFlowValueType::mvm(*intrinsic.resultClass.asBuiltin()),
+                  std::nullopt};
+        return result;
+      }
+      if (intrinsic.kind ==
+          ExactSqrtCallClassification::Kind::InvalidArgument) {
+        diagnose(SourceControlFlowDiagnosticKind::CallArgumentMismatch,
+                 node.span,
+                 "exact sqrt construction requires one nonnegative Int64 "
+                 "literal argument");
+        result.completeness = SourceFlowCompleteness::Invalid;
+        return result;
+      }
+      // N2 Gate B output intrinsics (producer-parallel): print/println
+      // with one printable argument produce Unit. The callee did not
+      // resolve to a user-declared function (the shadowing law); the ONE
+      // shared predicate decides printability from the argument's
+      // already-computed flow type. Presentation itself is a runtime
+      // concern; this lane only proves the source shape is legal.
+      const auto output = classifyOutputCall(
+          node, arguments.size() == 1 ? arguments.front().type.mvmType
+                                      : std::nullopt);
+      if (output.kind == OutputCallClassification::Kind::Printable) {
+        result.value = Value{SourceFlowValueType::unit(), std::nullopt};
+        return result;
+      }
+      if (output.kind == OutputCallClassification::Kind::InvalidArity) {
+        diagnose(SourceControlFlowDiagnosticKind::CallArgumentMismatch,
+                 node.span,
+                 "print/println require exactly one argument");
+        result.completeness = SourceFlowCompleteness::Invalid;
+        return result;
+      }
+      if (output.kind == OutputCallClassification::Kind::NotPrintable) {
+        diagnose(SourceControlFlowDiagnosticKind::CallArgumentMismatch,
+                 node.span,
+                 "print/println argument type is not printable in v0");
+        result.completeness = SourceFlowCompleteness::Invalid;
+        return result;
+      }
+      // Approximation Gate: approx.float32 / approx.float64 with one
+      // exact-domain argument produce the floating target type. The ONE
+      // shared predicate decides; a dotted callee can never resolve to a
+      // user function, so no shadowing analysis is needed.
+      const auto approx = classifyApproxCall(
+          node, arguments.size() == 1 ? arguments.front().type.mvmType
+                                      : std::nullopt);
+      if (approx.kind == ApproxCallClassification::Kind::Approximable) {
+        result.value =
+            Value{SourceFlowValueType::mvm(approx.target), std::nullopt};
+        return result;
+      }
+      if (approx.kind == ApproxCallClassification::Kind::InvalidArity) {
+        diagnose(SourceControlFlowDiagnosticKind::CallArgumentMismatch,
+                 node.span,
+                 "approx.float32/approx.float64 require exactly one "
+                 "argument");
+        result.completeness = SourceFlowCompleteness::Invalid;
+        return result;
+      }
+      if (approx.kind ==
+          ApproxCallClassification::Kind::NotApproximable) {
+        diagnose(SourceControlFlowDiagnosticKind::CallArgumentMismatch,
+                 node.span,
+                 "approx.* requires one exact numeric argument (Int64, "
+                 "Rational, or Irrational)");
+        result.completeness = SourceFlowCompleteness::Invalid;
+        return result;
+      }
       resolutionResult = authority_.resolveExternal(node.text, types, node.span);
+    }
 
     if (resolutionResult.status != CallableResolutionStatus::Resolved ||
         !resolutionResult.callable.has_value()) {
@@ -1523,9 +1702,33 @@ private:
                    *declaration->binding);
           result.completeness = SourceFlowCompleteness::Invalid;
         } else if (initializer->sourceBinding.has_value()) {
+          const auto initializerSemantics = typeSemantics(*type);
+
+          if (initializerSemantics.has_value() &&
+              initializerSemantics->assignmentMode == AssignmentMode::Move) {
+            const auto *source =
+                find(*result.normal.environment, *initializer->sourceBinding);
+
+            if (source != nullptr &&
+                source->ownership != SourceOwnershipFlowState::Owned) {
+              diagnose(
+                  SourceControlFlowDiagnosticKind::AssignmentTransferUnavailable,
+                  declarator.nameSpan,
+                  "Move initializer requires uniform owned authority",
+                  source->core.binding);
+              result.completeness = SourceFlowCompleteness::Unavailable;
+              return result;
+            }
+          }
+
           const auto before = coreEnvironment(*result.normal.environment);
-          const auto transferred = transferDataflowAssignment(
-              before, *initializer->sourceBinding, *declaration->binding);
+          const auto transferred =
+              initializerSemantics.has_value()
+                  ? transferDataflowAssignment(
+                        before, *initializer->sourceBinding,
+                        *declaration->binding, *initializerSemantics)
+                  : std::nullopt;
+
           if (!transferred.has_value()) {
             diagnose(
                 SourceControlFlowDiagnosticKind::AssignmentTransferUnavailable,
@@ -1536,26 +1739,21 @@ private:
             for (const auto &updated : transferred->bindings) {
               auto *item = find(*result.normal.environment, updated.binding);
               item->core = updated;
+
               if (updated.init == InitState::Initialized)
                 item->absentCauses = {};
             }
-            if (hasAssignmentMode(*type, AssignmentMode::Move)) {
+
+            if (initializerSemantics->assignmentMode == AssignmentMode::Move) {
               auto *source =
                   find(*result.normal.environment, *initializer->sourceBinding);
-              if (source->ownership != SourceOwnershipFlowState::Owned) {
-                diagnose(SourceControlFlowDiagnosticKind::
-                             AssignmentTransferUnavailable,
-                         declarator.nameSpan,
-                         "Move initializer requires uniform owned authority",
-                         source->core.binding);
-                result.completeness = SourceFlowCompleteness::Unavailable;
-                return result;
-              }
               auto *destination =
                   find(*result.normal.environment, *declaration->binding);
+
               destination->ownership = source->ownership;
               source->absentCauses = cause(SourceAbsentCause::MovedFrom,
                                            declarator.initializer->span);
+
               cleanup(SourceCleanupFlowActionKind::TransferCurrent,
                       SourceCleanupFlowEdgeKind::Normal,
                       *initializer->sourceBinding, declarator.nameSpan,

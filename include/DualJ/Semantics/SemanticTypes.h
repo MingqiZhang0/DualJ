@@ -25,6 +25,22 @@ enum class BuiltinTypeKind : std::uint8_t {
   // String v0 (0.0.1): immutable UTF-8 value, Move storage-backed
   // semantics (see builtinTypeSemantics). Not a scalar, not copyable.
   String,
+  // Numeric classification fork v0 (N1): compiler-owned mathematical
+  // semantic classes of exact real numbers. They are classification
+  // authorities, NOT runtime representations: no literal, no host
+  // floating-point payload, and no executor value ever carries one in
+  // v0. Rational is the exact rational class; Irrational is the exact
+  // real-but-not-rational class. They are disjoint by definition, and
+  // the NumericClassificationAuthority is the sole operation authority
+  // over them.
+  Rational,
+  Irrational,
+  // Approximation Gate (0.0.2): IEEE-754 binary32. A genuine scalar
+  // semantic type — NOT a DualJ Rational (a finite binary float is
+  // mathematically rational, but semantic type identity is not
+  // mathematical set membership). Created only through the explicit
+  // approx.float32(exact) intrinsic; no literal syntax in this gate.
+  Float32,
 };
 
 // Compatibility alias for the pre-universe name. BuiltinTypeKind is the
@@ -64,6 +80,8 @@ struct TypeSemantics {
 //   Int64:         Copy, no cleanup
 //   Bool:          Copy, no cleanup
 //   VectorFloat64: Move, cleanup
+//   Rational:      Copy, no cleanup (N1 provisional, see below)
+//   Irrational:    Copy, no cleanup (N1 provisional, see below)
 //
 // Copy/Move are source type semantics. This query therefore takes no
 // policy, target, device, runtime-size, or representation input, and it
@@ -72,6 +90,7 @@ struct TypeSemantics {
 builtinTypeSemantics(BuiltinTypeKind type) {
   switch (type) {
   case BuiltinTypeKind::Float64:
+  case BuiltinTypeKind::Float32:
   case BuiltinTypeKind::Int64:
   case BuiltinTypeKind::Bool:
     return TypeSemantics{AssignmentMode::Copy, false};
@@ -85,6 +104,22 @@ builtinTypeSemantics(BuiltinTypeKind type) {
   // obligations, exactly like the frozen VectorFloat64 entry.
   case BuiltinTypeKind::String:
     return TypeSemantics{AssignmentMode::Move, true};
+
+  // Numeric classification classes (N1): pure exact-real mathematical
+  // classes. Copy is the genuine semantic value behavior: mathematical
+  // values are freely duplicable, and Copy here asserts nothing about
+  // storage. The no-cleanup entry was re-examined when the N1.3/N1.4
+  // exact representation landed: the backend-ON runtime payload is an
+  // IMMUTABLE, reference-counted exact algebraic value whose finalization
+  // is owned by the runtime value store (release drops the reference;
+  // the payload frees its backend resources when the last reference
+  // goes). No per-value semantic cleanup obligation exists, so the
+  // entry stays {Copy, false} in BOTH build modes. TypeSemantics never
+  // answers representation questions; the reference-engine preparation
+  // gate rejects or accepts these types separately.
+  case BuiltinTypeKind::Rational:
+  case BuiltinTypeKind::Irrational:
+    return TypeSemantics{AssignmentMode::Copy, false};
   }
 
   std::abort();

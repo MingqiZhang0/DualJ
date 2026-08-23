@@ -4,8 +4,8 @@ end
 
 function main() -> Unit
     if isSmall(7)
-        println("true")
+        println(true)
     else
-        println("false")
+        println(false)
     end
 end

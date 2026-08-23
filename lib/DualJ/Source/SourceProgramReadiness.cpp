@@ -63,6 +63,11 @@ classifySourceProgramDiagnostic(SourceSyntaxDiagnosticKind kind) {
   case SourceSyntaxDiagnosticKind::RawNewlineInStringLiteral:
   case SourceSyntaxDiagnosticKind::UnknownStringEscape:
   case SourceSyntaxDiagnosticKind::InvalidStringLiteralUtf8:
+  // N2 Gate C: interpolated-String structural defects are the same
+  // disposition family as ordinary String literal defects.
+  case SourceSyntaxDiagnosticKind::UnterminatedInterpolatedString:
+  case SourceSyntaxDiagnosticKind::LoneClosingBraceInInterpolation:
+  case SourceSyntaxDiagnosticKind::EmptyInterpolationHole:
     return SourceProgramDiagnosticDisposition::SourceInvalid;
   }
   // TD-02 closure: every classifier switch is intentionally exhaustive with
@@ -277,7 +282,7 @@ CompilationUnitCheckStatus deriveCompilationUnitCheckStatus(
 const SourceCallableContractFormationRecord *
 SourceProgramSemanticAnalysis::findFormationRecord(
     CallableSymbolId symbol) const {
-  return analysis.formation.find(symbol);
+  return analysis_.formation.find(symbol);
 }
 
 const SourceFunctionResultAnalysis *
@@ -286,7 +291,7 @@ SourceProgramSemanticAnalysis::findFunctionAnalysis(
   const auto *record = findFormationRecord(symbol);
   if (record == nullptr)
     return nullptr;
-  for (const auto &function : analysis.program.functions)
+  for (const auto &function : analysis_.program.functions)
     if (function.span == record->span)
       return &function;
   return nullptr;
@@ -297,14 +302,14 @@ bool SourceProgramSemanticAnalysis::isRootLevelCallable(
   const auto *record = findFormationRecord(symbol);
   if (record == nullptr)
     return false;
-  const auto *callable = analysis.program.lexical.findCallable(record->span);
+  const auto *callable = analysis_.program.lexical.findCallable(record->span);
   if (callable == nullptr || !callable->declaration.has_value())
     return false;
   const auto *declaration =
-      analysis.program.lexical.findDeclaration(*callable->declaration);
+      analysis_.program.lexical.findDeclaration(*callable->declaration);
   if (declaration == nullptr)
     return false;
-  const auto *scope = analysis.program.lexical.findScope(declaration->scope);
+  const auto *scope = analysis_.program.lexical.findScope(declaration->scope);
   return scope != nullptr &&
          scope->kind == SourceLexicalScopeKind::ProgramRoot;
 }
@@ -314,44 +319,52 @@ SourceProgramSemanticAnalysis analyzeDualJSourceProgramSemantics(
     std::span<const std::pair<CallableSymbolId,
                               semantics::CanonicalCallableContract>>
         declaredContracts) {
-  SourceProgramSemanticAnalysis program;
-  program.instanceId = issueProgramAnalysisInstanceId();
+  const auto instanceId = issueProgramAnalysisInstanceId();
   // Step 240: the canonical factory runs the SAME production pipeline as
   // analyzeDualJSourceProgram (identical stage order, identical lineage
   // coupling) and additionally RETAINS the parse and nominal-construction
   // resolution artifacts the pipeline consumed. Execution preparation
   // projects authoritative facts from these retained artifacts; it never
-  // re-parses or re-resolves.
-  program.parsed =
-      std::make_shared<SourceParseResult>(parseDualJSource(source));
+  // re-parses or re-resolves. N1.5.1 third pass: everything is built in
+  // locals and committed through the ONE private constructor, so no
+  // caller-observable state is ever mutable after issuance.
+  auto parsed = std::make_shared<SourceParseResult>(parseDualJSource(source));
+  SourceProgramContractAnalysis contractAnalysis;
   auto typeContext = std::make_unique<SourceProgramTypeContext>();
-  typeContext->formNominalTypes(*program.parsed);
-  program.analysis.typeContext = std::move(typeContext);
-  auto lexical = resolveSourceSyntaxLexically(*program.parsed);
-  program.constructions =
+  typeContext->formNominalTypes(*parsed);
+  contractAnalysis.typeContext = std::move(typeContext);
+  auto lexical = resolveSourceSyntaxLexically(*parsed);
+  auto constructions =
       std::make_shared<SourceNominalConstructionResolution>(
-          resolveSourceNominalConstructions(*program.parsed, lexical,
-                                            *program.analysis.typeContext));
-  program.analysis.formation = formSourceCallableContracts(
-      *program.parsed, lexical, authorities, declaredContracts,
-      program.constructions.get(), *program.analysis.typeContext);
-  SourceSemanticAuthorities effective{authorities.callables,
-                                      authorities.discardability,
-                                      authorities.iteration,
-                                      authorities.canonicalCallables,
-                                      program.analysis.formation
-                                          .completeContractsSpan()};
-  program.analysis.program = analyzeDualJSourceResults(
-      *program.parsed, std::move(lexical), effective,
-      program.constructions.get(), *program.analysis.typeContext);
-  program.unitStatus = deriveCompilationUnitCheckStatus(program.analysis);
+          resolveSourceNominalConstructions(*parsed, lexical,
+                                            *contractAnalysis.typeContext));
+  contractAnalysis.formation = formSourceCallableContracts(
+      *parsed, lexical, authorities, declaredContracts, constructions.get(),
+      *contractAnalysis.typeContext);
+  SourceSemanticAuthorities effective{
+      authorities.callables, authorities.discardability, authorities.iteration,
+      authorities.canonicalCallables,
+      contractAnalysis.formation.completeContractsSpan()};
+  contractAnalysis.program = analyzeDualJSourceResults(
+      *parsed, std::move(lexical), effective, constructions.get(),
+      *contractAnalysis.typeContext);
+  const auto unitStatus = deriveCompilationUnitCheckStatus(contractAnalysis);
+  // N1.5.1 second pass: RETAIN the canonical external contract domain this
+  // lineage resolved against. Copied, not borrowed: the authorities' spans
+  // may not outlive the analysis. Runtime preparation validates host
+  // implementation bindings against these retained contracts; it never
+  // treats a binding's own declaration copy as contract authority.
+  std::vector<SourceCanonicalCallableDeclaration> externalDeclarations(
+      authorities.canonicalCallables.begin(),
+      authorities.canonicalCallables.end());
   // Call edges come exclusively from the applied-call evidence recorded by
   // the whole-program result analysis (post Step 236 application). The
   // caller identity is the formation record of the analyzing function,
   // keyed by the shared function span.
-  for (const auto &function : program.analysis.program.functions) {
+  std::vector<SourceProgramCallEdge> callEdges;
+  for (const auto &function : contractAnalysis.program.functions) {
     const SourceCallableContractFormationRecord *caller = nullptr;
-    for (const auto &record : program.analysis.formation.records)
+    for (const auto &record : contractAnalysis.formation.records)
       if (record.span == function.span) {
         caller = &record;
         break;
@@ -361,11 +374,14 @@ SourceProgramSemanticAnalysis analyzeDualJSourceProgramSemantics(
     for (const auto &effect : function.callEffects) {
       if (!effect.callable.has_value())
         continue;
-      program.callEdges.push_back(
+      callEdges.push_back(
           SourceProgramCallEdge{caller->symbol, *effect.callable, effect.span});
     }
   }
-  return program;
+  return SourceProgramSemanticAnalysis(
+      std::move(contractAnalysis), unitStatus, instanceId,
+      std::move(callEdges), std::move(parsed), std::move(constructions),
+      std::move(externalDeclarations));
 }
 
 // ---------------------------------------------------------------------------
@@ -423,13 +439,13 @@ SourceEntryResolution resolveProgramEntry(
   // It is resolved through ordinary Step 233 declaration evidence: a
   // FunctionSymbol declaration living in the program root scope. Nested or
   // shadowed spellings are different declarations and never candidates.
-  for (const auto &declaration : program.analysis.program.lexical.declarations) {
+  for (const auto &declaration : program.analysis().program.lexical.declarations) {
     if (declaration.kind != SourceLexicalDeclarationKind::FunctionSymbol ||
         declaration.name != "main" || !declaration.valid ||
         !declaration.symbol.has_value())
       continue;
     const auto *scope =
-        program.analysis.program.lexical.findScope(declaration.scope);
+        program.analysis().program.lexical.findScope(declaration.scope);
     if (scope == nullptr || scope->kind != SourceLexicalScopeKind::ProgramRoot)
       continue;
     return {SourceEntryResolutionKind::Selected, declaration.symbol};
@@ -458,7 +474,7 @@ SourceEntryEligibility evaluateSourceEntryEligibility(
   // Capture evidence: any capture-candidate use owned by this callable. A
   // root-level callable cannot capture under the current Step 233 structure,
   // but the check reads real evidence instead of assuming.
-  for (const auto &resolution : program.analysis.program.lexical.resolutions) {
+  for (const auto &resolution : program.analysis().program.lexical.resolutions) {
     if (resolution.callableOwner == record->callable &&
         resolution.kind == SourceLexicalResolutionKind::CaptureCandidate) {
       eligibility.failures.push_back(
@@ -468,7 +484,7 @@ SourceEntryEligibility evaluateSourceEntryEligibility(
   }
 
   std::size_t parameterCount = 0;
-  for (const auto &declaration : program.analysis.program.lexical.declarations)
+  for (const auto &declaration : program.analysis().program.lexical.declarations)
     if (declaration.kind == SourceLexicalDeclarationKind::Parameter &&
         declaration.callableOwner == record->callable)
       ++parameterCount;
@@ -525,7 +541,7 @@ SourceSemanticClosure evaluateSourceSemanticClosure(
     const SourceProgramSemanticAnalysis &program, CallableSymbolId entry) {
   SourceSemanticClosure closure;
   closure.reachability =
-      computeProgramReachability(entry, program.callEdges);
+      computeProgramReachability(entry, program.callEdges());
   for (const auto symbol : closure.reachability.reachableInternal) {
     const auto *record = program.findFormationRecord(symbol);
     if (record == nullptr ||
@@ -621,12 +637,12 @@ SourceProgramExecutionReadiness analyzeProgramExecutionReadiness(
 
   // Unit status gates everything, reachability-blind: neither Invalid nor
   // AnalysisUnavailable can be washed out by entry reachability.
-  if (program.unitStatus == CompilationUnitCheckStatus::Invalid) {
+  if (program.unitStatus() == CompilationUnitCheckStatus::Invalid) {
     fail(SourceProgramReadinessDiagnosticKind::UnitInvalid, std::nullopt,
          "compilation unit contains a source contradiction");
     return readiness;
   }
-  if (program.unitStatus == CompilationUnitCheckStatus::AnalysisUnavailable) {
+  if (program.unitStatus() == CompilationUnitCheckStatus::AnalysisUnavailable) {
     fail(SourceProgramReadinessDiagnosticKind::UnitAnalysisUnavailable,
          std::nullopt,
          "compilation unit contains semantics the compiler cannot currently "
@@ -696,9 +712,9 @@ SourceProgramExecutionReadiness analyzeProgramExecutionReadiness(
   if (!readiness.diagnostics.empty())
     return readiness;
 
-  readiness.certificate = SourceExecutionReadinessCertificate{
-      program.instanceId, entry, closure.reachability.reachableInternal,
-      closure.reachability.reachableExternal};
+  readiness.certificate = SourceExecutionReadinessCertificate(
+      program.instanceId(), entry, closure.reachability.reachableInternal,
+      closure.reachability.reachableExternal);
   return readiness;
 }
 

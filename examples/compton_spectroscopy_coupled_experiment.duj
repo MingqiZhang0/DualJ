@@ -1,4 +1,4 @@
-# DualJ 0.0.1 large coupled integration example
+# DualJ 0.0.2 large coupled integration example
 #
 # compton_spectroscopy_coupled_experiment_v3_9.duj
 #
@@ -52,7 +52,7 @@
 # SUBSYSTEM A: DETERMINISTIC SPECTROSCOPY CAMPAIGN
 # ============================================================================
 
-# DualJ 0.0.1 integration example:
+# DualJ 0.0.2 integration example:
 # deterministic spectroscopy-campaign controller.
 #
 # The numerical model is intentionally simple. The purpose of this file is to
@@ -470,8 +470,7 @@ function classifyMeasurement(consuming Measurement measurement, Float64 \\Delta)
 end
 
 function printMeasurementSummary(Measurement measurement) -> Unit
-    println("measurement")
-    println_int(measurement.detectedAtoms)
+    println($"measurement {measurement.detectedAtoms}")
 
     if measurement.accepted
         println("accepted")
@@ -483,8 +482,7 @@ end
 function printClassification(consuming Measurement measurement, Float64 \\Delta) -> Unit
     handle classifyMeasurement(consuming measurement, \\Delta)
     case Int64 score
-        println("integer quality score")
-        println_int(score)
+        println($"integer quality score {score}")
     case String! error
         println(error)
     case Bool!
@@ -536,8 +534,7 @@ end
 
 function campaignBanner(ExperimentConfig config) -> Unit
     println("DualJ spectroscopy campaign")
-    println("requested shots")
-    println_int(config.requestedShots)
+    println($"requested shots {config.requestedShots}")
 
     if config.compensationEnabled
         println("compensation enabled")
@@ -553,8 +550,7 @@ function runCampaign(ExperimentConfig config, Calibration calibration, Float64 \
     Int64 errors = 0
 
     while Int64 shot = 1; shot <= config.requestedShots
-        println("shot")
-        println_int(shot)
+        println($"shot {shot}")
 
         handle runShot(config, calibration, shot, \\psi, \\Delta)
         case Measurement measurement
@@ -566,8 +562,7 @@ function runCampaign(ExperimentConfig config, Calibration calibration, Float64 \
 
                 handle classifyMeasurement(consuming measurement, \\Delta)
                 case Int64 score
-                    println("quality")
-                    println_int(score)
+                    println($"quality {score}")
                 case String! error
                     rejected += 1
                     println(error)
@@ -593,14 +588,10 @@ function runCampaign(ExperimentConfig config, Calibration calibration, Float64 \
     end
 
     println("campaign complete")
-    println("completed")
-    println_int(completed)
-    println("accepted")
-    println_int(accepted)
-    println("rejected")
-    println_int(rejected)
-    println("errors")
-    println_int(errors)
+    println($"completed {completed}")
+    println($"accepted {accepted}")
+    println($"rejected {rejected}")
+    println($"errors {errors}")
 
     ()
 end
@@ -624,8 +615,7 @@ end
 function inspectDirectForwardingProbe(ExperimentConfig config, Calibration calibration, Float64 \\psi, Float64 \\Delta) -> Unit
     handle runDirectForwardingProbe(config, calibration, \\psi, \\Delta)
     case Measurement measurement
-        println("forwarding probe")
-        println_int(measurement.detectedAtoms)
+        println($"forwarding probe {measurement.detectedAtoms}")
     case String! error
         println(error)
     case Bool!
@@ -701,8 +691,7 @@ function printSourceEnergyLevelProcess() -> Unit
     println("The nominal 662 keV gamma is produced by a nuclear de-excitation in the source system.")
     println("The discrete energy-level change belongs to the source nucleus.")
     println("In this model the released transition energy becomes the incident gamma-photon energy.")
-    println("Nominal transition energy [eV]:")
-    println_int(662000)
+    println($"Nominal transition energy [eV]: {662000}")
     println("The later Compton collision is different: the recoil electron receives continuous kinetic energy.")
     println("Therefore the Compton event is not modeled as a discrete electron energy-level jump.")
 end
@@ -737,12 +726,11 @@ function printMicroscopicProcess() -> Unit
     println("Energy and two-dimensional momentum are checked independently below.")
     println("In a real material the electron can initially be bound and the atom can be ionized.")
     println("Binding energy and initial electron momentum produce corrections and spectral broadening.")
-    println("Those material corrections are intentionally outside this DualJ 0.0.1 example.")
+    println("Those material corrections are intentionally outside this DualJ 0.0.2 example.")
 end
 
 function printAcquisitionAtAngle(Int64 angleDeg) -> Unit
-    println("Set scattered-photon detector angle [deg]:")
-    println_int(angleDeg)
+    println($"Set scattered-photon detector angle [deg]: {angleDeg}")
     println("Acquire the scattered-photon spectrum.")
     println("Locate the scattered-photon energy feature.")
     println("Record its energy, width, background estimate, and counting statistics.")
@@ -1016,62 +1004,39 @@ end
 
 function printScatteringResultV2(ScatteringResultV2 result) -> Unit
     println("============================================================")
-    println("Scattered photon angle [deg]:")
-    println_int(result.photonAngleDeg)
+    println($"Scattered photon angle [deg]: {result.photonAngleDeg}")
 
     println("--- Photon before collision ---")
-    println("Incident photon energy [eV]:")
-    println_int(result.incidentEnergyEv)
-    println("Incident photon wavelength [fm]:")
-    println_int(result.incidentPhotonWavelengthFm)
+    println($"Incident photon energy [eV]: {result.incidentEnergyEv}")
+    println($"Incident photon wavelength [fm]: {result.incidentPhotonWavelengthFm}")
 
     println("--- Photon after collision ---")
-    println("Scattered photon energy [eV]:")
-    println_int(result.scatteredPhotonEnergyEv)
-    println("Scattered photon momentum magnitude [eV/c]:")
-    println_int(result.scatteredPhotonMomentumEvC)
-    println("Scattered photon px [eV/c]:")
-    println_int(result.scatteredPhotonPxEvC)
-    println("Scattered photon py [eV/c]:")
-    println_int(result.scatteredPhotonPyEvC)
-    println("Compton wavelength shift [fm]:")
-    println_int(result.wavelengthShiftFm)
-    println("Scattered photon wavelength from wavelength shift [fm]:")
-    println_int(result.scatteredPhotonWavelengthFm)
-    println("Scattered photon wavelength reconstructed from energy [fm]:")
-    println_int(result.scatteredPhotonWavelengthFromEnergyFm)
-    println("Photon wavelength consistency residual [fm]:")
-    println_int(result.photonWavelengthResidualFm)
+    println($"Scattered photon energy [eV]: {result.scatteredPhotonEnergyEv}")
+    println($"Scattered photon momentum magnitude [eV/c]: {result.scatteredPhotonMomentumEvC}")
+    println($"Scattered photon px [eV/c]: {result.scatteredPhotonPxEvC}")
+    println($"Scattered photon py [eV/c]: {result.scatteredPhotonPyEvC}")
+    println($"Compton wavelength shift [fm]: {result.wavelengthShiftFm}")
+    println($"Scattered photon wavelength from wavelength shift [fm]: {result.scatteredPhotonWavelengthFm}")
+    println($"Scattered photon wavelength reconstructed from energy [fm]: {result.scatteredPhotonWavelengthFromEnergyFm}")
+    println($"Photon wavelength consistency residual [fm]: {result.photonWavelengthResidualFm}")
 
     println("--- Recoil electron after collision ---")
-    println("Electron kinetic energy [eV]:")
-    println_int(result.electronKineticEnergyEv)
-    println("Electron total relativistic energy [eV]:")
-    println_int(result.electronTotalEnergyEv)
-    println("Electron px from momentum conservation [eV/c]:")
-    println_int(result.electronPxEvC)
-    println("Electron py from momentum conservation [eV/c]:")
-    println_int(result.electronPyEvC)
-    println("Electron momentum magnitude from vector conservation [eV/c]:")
-    println_int(result.electronMomentumVectorEvC)
-    println("Electron momentum magnitude from relativistic energy [eV/c]:")
-    println_int(result.electronMomentumRelEvC)
-    println("Electron momentum consistency residual [eV/c]:")
-    println_int(result.electronMomentumResidualEvC)
-    println("Electron recoil angle [deg, rounded theory lookup]:")
-    println_int(result.electronRecoilAngleDeg)
-    println("Electron de Broglie wavelength [fm]:")
-    println_int(result.electronDeBroglieWavelengthFm)
+    println($"Electron kinetic energy [eV]: {result.electronKineticEnergyEv}")
+    println($"Electron total relativistic energy [eV]: {result.electronTotalEnergyEv}")
+    println($"Electron px from momentum conservation [eV/c]: {result.electronPxEvC}")
+    println($"Electron py from momentum conservation [eV/c]: {result.electronPyEvC}")
+    println($"Electron momentum magnitude from vector conservation [eV/c]: {result.electronMomentumVectorEvC}")
+    println($"Electron momentum magnitude from relativistic energy [eV/c]: {result.electronMomentumRelEvC}")
+    println($"Electron momentum consistency residual [eV/c]: {result.electronMomentumResidualEvC}")
+    println($"Electron recoil angle [deg, rounded theory lookup]: {result.electronRecoilAngleDeg}")
+    println($"Electron de Broglie wavelength [fm]: {result.electronDeBroglieWavelengthFm}")
 
     println("--- Relativistic electron state ---")
-    println("Electron gamma x 1000000:")
-    println_int(result.electronGammaMicro)
-    println("Electron beta x 1000000:")
-    println_int(result.electronBetaMicro)
+    println($"Electron gamma x 1000000: {result.electronGammaMicro}")
+    println($"Electron beta x 1000000: {result.electronBetaMicro}")
 
     println("--- Conservation certificate ---")
-    println("Energy conservation residual [eV]:")
-    println_int(result.energyResidualEv)
+    println($"Energy conservation residual [eV]: {result.energyResidualEv}")
 end
 
 function printCalculationModel() -> Unit
@@ -1087,7 +1052,7 @@ function printCalculationModel() -> Unit
     println("Electron gamma is E_total/(m*c^2).")
     println("Electron beta is (p*c)/E_total.")
     println("Gamma and beta are printed as integers scaled by 1000000.")
-    println("Electron recoil angles are rounded theory values because DualJ 0.0.1 has no atan/trigonometric standard library.")
+    println("Electron recoil angles are rounded theory values because the current DualJ 0.0.2 standard environment does not yet provide atan or other trigonometric functions.")
     println("All reported wavelengths use femtometres.")
 end
 
@@ -1356,7 +1321,7 @@ function buildCoupledObservation(ExperimentConfig config, Calibration calibratio
     Int64 halfWidthEv = detectorWindowHalfWidthEv(broadeningClass)
 
     # Materialize the nominal field read as an ordinary Int64 value before
-    # binary arithmetic. This stays within the frozen 0.0.1 semantics and
+    # binary arithmetic. This stays within the current 0.0.2 semantics and
     # avoids asking the binary-operator classifier to combine a nominal
     # field projection directly with a local Int64 operand.
     Int64 scatteredEnergyEv = scattering.scatteredPhotonEnergyEv
@@ -1374,36 +1339,26 @@ function printCoupledObservation(CoupledObservation observation) -> Unit
 
     println("################################################################")
     println("COUPLED OBSERVATION")
-    println("target shot")
-    println_int(observation.shot)
-    println("photon angle [deg]")
-    println_int(observation.photonAngleDeg)
+    println($"target shot {observation.shot}")
+    println($"photon angle [deg] {observation.photonAngleDeg}")
 
     println("--- Target subsystem ---")
     printMeasurementSummary(measurement)
-    println("target quality weight x 1000000")
-    println_int(observation.targetQualityWeightMicro)
-    println("target broadening class")
-    println_int(observation.targetBroadeningClass)
+    println($"target quality weight x 1000000 {observation.targetQualityWeightMicro}")
+    println($"target broadening class {observation.targetBroadeningClass}")
 
     println("--- Calibration coupling ---")
-    println("calibration weight x 1000000")
-    println_int(observation.calibrationWeightMicro)
+    println($"calibration weight x 1000000 {observation.calibrationWeightMicro}")
 
     println("--- Full microscopic scattering state ---")
     printScatteringResultV2(scattering)
 
     println("--- Klein-Nishina / apparatus coupling ---")
-    println("Klein-Nishina angular shape x 1000000")
-    println_int(observation.kleinNishinaShapeMicro)
-    println("relative scattering yield proxy x 1000")
-    println_int(observation.expectedRelativeYieldMilli)
-    println("detector energy-window half width [eV]")
-    println_int(observation.detectorWindowHalfWidthEv)
-    println("detector energy-window low edge [eV]")
-    println_int(observation.detectorWindowLowEv)
-    println("detector energy-window high edge [eV]")
-    println_int(observation.detectorWindowHighEv)
+    println($"Klein-Nishina angular shape x 1000000 {observation.kleinNishinaShapeMicro}")
+    println($"relative scattering yield proxy x 1000 {observation.expectedRelativeYieldMilli}")
+    println($"detector energy-window half width [eV] {observation.detectorWindowHalfWidthEv}")
+    println($"detector energy-window low edge [eV] {observation.detectorWindowLowEv}")
+    println($"detector energy-window high edge [eV] {observation.detectorWindowHighEv}")
 
     println("--- Coupled certificate ---")
     if observation.coupledAccepted
@@ -1425,24 +1380,15 @@ function printCoupledCampaignSummary(CoupledCampaignSummary summary) -> Unit
     println("================================================================")
     println("COUPLED CAMPAIGN LEDGER")
     println("================================================================")
-    println("attempted")
-    println_int(summary.attempted)
-    println("completed")
-    println_int(summary.completed)
-    println("accepted")
-    println_int(summary.accepted)
-    println("rejected")
-    println_int(summary.rejected)
-    println("String errors")
-    println_int(summary.stringErrors)
-    println("Bool errors")
-    println_int(summary.boolErrors)
-    println("total relative yield proxy x 1000")
-    println_int(summary.totalRelativeYieldMilli)
-    println("maximum electron-momentum residual [eV/c]")
-    println_int(summary.maximumMomentumResidualEvC)
-    println("maximum photon-wavelength residual [fm]")
-    println_int(summary.maximumWavelengthResidualFm)
+    println($"attempted {summary.attempted}")
+    println($"completed {summary.completed}")
+    println($"accepted {summary.accepted}")
+    println($"rejected {summary.rejected}")
+    println($"String errors {summary.stringErrors}")
+    println($"Bool errors {summary.boolErrors}")
+    println($"total relative yield proxy x 1000 {summary.totalRelativeYieldMilli}")
+    println($"maximum electron-momentum residual [eV/c] {summary.maximumMomentumResidualEvC}")
+    println($"maximum photon-wavelength residual [fm] {summary.maximumWavelengthResidualFm}")
 end
 
 function emitCoupledCampaignSummary(Int64 attempted, Int64 completed, Int64 accepted, Int64 rejected, Int64 stringErrors, Int64 boolErrors, Int64 totalRelativeYieldMilli, Int64 maximumMomentumResidualEvC, Int64 maximumWavelengthResidualFm) -> Unit
@@ -1464,17 +1410,15 @@ function runCoupledCampaign(ExperimentConfig config, Calibration calibration, Fl
 
     println("================================================================")
     println("COUPLED SIX-ANGLE CAMPAIGN")
-    println("DualJ 0.0.1 diagnostic form: six explicit acquisition stages")
+    println("DualJ 0.0.2 diagnostic form: six explicit acquisition stages")
     println("The equivalent initialized-while form is kept as a separate compiler reproducer.")
     println("================================================================")
 
     println("----------------------------------------------------------------")
-    println("unrolled coupled campaign angle [deg]")
-    println_int(30)
+    println($"unrolled coupled campaign angle [deg] {30}")
     attempted += 1
     Int64 shot30 = sourceShotForAngle(30)
-    println("spectroscopy target shot")
-    println_int(shot30)
+    println($"spectroscopy target shot {shot30}")
 
     handle buildCoupledObservation(config, calibration, shot30, 30, \\psi, \\Delta)
     case CoupledObservation observation30
@@ -1496,20 +1440,17 @@ function runCoupledCampaign(ExperimentConfig config, Calibration calibration, Fl
         end
     case String! error30
         stringErrors += 1
-        println("coupled campaign String error")
-        println(error30)
+        println($"coupled campaign String error {error30}")
     case Bool!
         boolErrors += 1
         println("coupled campaign Bool error")
     end
 
     println("----------------------------------------------------------------")
-    println("unrolled coupled campaign angle [deg]")
-    println_int(60)
+    println($"unrolled coupled campaign angle [deg] {60}")
     attempted += 1
     Int64 shot60 = sourceShotForAngle(60)
-    println("spectroscopy target shot")
-    println_int(shot60)
+    println($"spectroscopy target shot {shot60}")
 
     handle buildCoupledObservation(config, calibration, shot60, 60, \\psi, \\Delta)
     case CoupledObservation observation60
@@ -1531,20 +1472,17 @@ function runCoupledCampaign(ExperimentConfig config, Calibration calibration, Fl
         end
     case String! error60
         stringErrors += 1
-        println("coupled campaign String error")
-        println(error60)
+        println($"coupled campaign String error {error60}")
     case Bool!
         boolErrors += 1
         println("coupled campaign Bool error")
     end
 
     println("----------------------------------------------------------------")
-    println("unrolled coupled campaign angle [deg]")
-    println_int(90)
+    println($"unrolled coupled campaign angle [deg] {90}")
     attempted += 1
     Int64 shot90 = sourceShotForAngle(90)
-    println("spectroscopy target shot")
-    println_int(shot90)
+    println($"spectroscopy target shot {shot90}")
 
     handle buildCoupledObservation(config, calibration, shot90, 90, \\psi, \\Delta)
     case CoupledObservation observation90
@@ -1566,20 +1504,17 @@ function runCoupledCampaign(ExperimentConfig config, Calibration calibration, Fl
         end
     case String! error90
         stringErrors += 1
-        println("coupled campaign String error")
-        println(error90)
+        println($"coupled campaign String error {error90}")
     case Bool!
         boolErrors += 1
         println("coupled campaign Bool error")
     end
 
     println("----------------------------------------------------------------")
-    println("unrolled coupled campaign angle [deg]")
-    println_int(120)
+    println($"unrolled coupled campaign angle [deg] {120}")
     attempted += 1
     Int64 shot120 = sourceShotForAngle(120)
-    println("spectroscopy target shot")
-    println_int(shot120)
+    println($"spectroscopy target shot {shot120}")
 
     handle buildCoupledObservation(config, calibration, shot120, 120, \\psi, \\Delta)
     case CoupledObservation observation120
@@ -1601,20 +1536,17 @@ function runCoupledCampaign(ExperimentConfig config, Calibration calibration, Fl
         end
     case String! error120
         stringErrors += 1
-        println("coupled campaign String error")
-        println(error120)
+        println($"coupled campaign String error {error120}")
     case Bool!
         boolErrors += 1
         println("coupled campaign Bool error")
     end
 
     println("----------------------------------------------------------------")
-    println("unrolled coupled campaign angle [deg]")
-    println_int(150)
+    println($"unrolled coupled campaign angle [deg] {150}")
     attempted += 1
     Int64 shot150 = sourceShotForAngle(150)
-    println("spectroscopy target shot")
-    println_int(shot150)
+    println($"spectroscopy target shot {shot150}")
 
     handle buildCoupledObservation(config, calibration, shot150, 150, \\psi, \\Delta)
     case CoupledObservation observation150
@@ -1636,20 +1568,17 @@ function runCoupledCampaign(ExperimentConfig config, Calibration calibration, Fl
         end
     case String! error150
         stringErrors += 1
-        println("coupled campaign String error")
-        println(error150)
+        println($"coupled campaign String error {error150}")
     case Bool!
         boolErrors += 1
         println("coupled campaign Bool error")
     end
 
     println("----------------------------------------------------------------")
-    println("unrolled coupled campaign angle [deg]")
-    println_int(180)
+    println($"unrolled coupled campaign angle [deg] {180}")
     attempted += 1
     Int64 shot180 = sourceShotForAngle(180)
-    println("spectroscopy target shot")
-    println_int(shot180)
+    println($"spectroscopy target shot {shot180}")
 
     handle buildCoupledObservation(config, calibration, shot180, 180, \\psi, \\Delta)
     case CoupledObservation observation180
@@ -1671,8 +1600,7 @@ function runCoupledCampaign(ExperimentConfig config, Calibration calibration, Fl
         end
     case String! error180
         stringErrors += 1
-        println("coupled campaign String error")
-        println(error180)
+        println($"coupled campaign String error {error180}")
     case Bool!
         boolErrors += 1
         println("coupled campaign Bool error")
@@ -1684,16 +1612,13 @@ end
 
 function printTargetQualificationProbe(ExperimentConfig config, Calibration calibration, Int64 shot, Float64 \\psi, Float64 \\Delta) -> Unit
     println("target qualification probe")
-    println("shot")
-    println_int(shot)
+    println($"shot {shot}")
 
     handle runShot(config, calibration, shot, \\psi, \\Delta)
     case Measurement measurement
         printMeasurementSummary(measurement)
-        println("quality weight x 1000000")
-        println_int(targetQualityWeightMicro(measurement))
-        println("broadening class")
-        println_int(targetBroadeningClass(measurement))
+        println($"quality weight x 1000000 {targetQualityWeightMicro(measurement)}")
+        println($"broadening class {targetBroadeningClass(measurement)}")
     case String! error
         println(error)
     case Bool!
@@ -1722,8 +1647,7 @@ function runCoupledFaultProbes(ExperimentConfig config, Calibration calibration,
         println("unexpected coupled success")
         printCoupledObservation(observation)
     case String! error
-        println("expected String error propagated through coupling")
-        println(error)
+        println($"expected String error propagated through coupling {error}")
     case Bool!
         println("unexpected Bool error")
     end
@@ -1734,8 +1658,7 @@ function runCoupledFaultProbes(ExperimentConfig config, Calibration calibration,
         println("unexpected coupled success")
         printCoupledObservation(observation)
     case String! error
-        println("unexpected String error")
-        println(error)
+        println($"unexpected String error {error}")
     case Bool!
         println("expected Bool error propagated through coupling")
     end
@@ -1746,8 +1669,7 @@ function runCoupledFaultProbes(ExperimentConfig config, Calibration calibration,
         println("unexpected coupled success")
         printCoupledObservation(observation)
     case String! error
-        println("expected Compton-domain String error propagated through coupling")
-        println(error)
+        println($"expected Compton-domain String error propagated through coupling {error}")
     case Bool!
         println("unexpected Bool error")
     end
@@ -1757,19 +1679,15 @@ function printCalibrationCouplingProbe(Calibration calibration) -> Unit
     println("================================================================")
     println("CALIBRATION COUPLING PROBE")
     println("================================================================")
-    println("verified calibration weight x 1000000")
-    println_int(calibrationWeightMicro(calibration))
+    println($"verified calibration weight x 1000000 {calibrationWeightMicro(calibration)}")
 
     Calibration medium = Calibration(offset=0.0,gain=1.0,confidence=0.70,usable=true)
     Calibration low = Calibration(offset=0.0,gain=1.0,confidence=0.40,usable=true)
     Calibration disabled = Calibration(offset=0.0,gain=1.0,confidence=0.90,usable=false)
 
-    println("medium-confidence calibration weight x 1000000")
-    println_int(calibrationWeightMicro(medium))
-    println("low-confidence calibration weight x 1000000")
-    println_int(calibrationWeightMicro(low))
-    println("disabled calibration weight x 1000000")
-    println_int(calibrationWeightMicro(disabled))
+    println($"medium-confidence calibration weight x 1000000 {calibrationWeightMicro(medium)}")
+    println($"low-confidence calibration weight x 1000000 {calibrationWeightMicro(low)}")
+    println($"disabled calibration weight x 1000000 {calibrationWeightMicro(disabled)}")
 end
 
 function runCoupledIntegrationLayer() -> Unit
@@ -1788,8 +1706,7 @@ function runCoupledIntegrationLayer() -> Unit
         runCoupledCampaign(config, calibration, \\psi, \\Delta)
         runCoupledFaultProbes(config, calibration, \\psi, \\Delta)
     case String! error
-        println("coupled integration calibration String error")
-        println(error)
+        println($"coupled integration calibration String error {error}")
     case Bool!
         println("coupled integration calibration Bool error")
     end

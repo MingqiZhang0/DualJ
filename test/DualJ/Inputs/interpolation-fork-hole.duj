@@ -1,0 +1,11 @@
+function valueOrError(Bool fail) -> Int64 ? String!
+    if fail
+        "boom"
+    else
+        42
+    end
+end
+
+function main() -> Unit
+    print($"{valueOrError(true)}")
+end

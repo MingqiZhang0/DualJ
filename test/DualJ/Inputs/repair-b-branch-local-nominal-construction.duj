@@ -13,8 +13,8 @@ end
 
 function main() -> Unit
     Box selected = produce(true)
-    println_int(selected.value)
+    println(selected.value)
 
     Box fallback = produce(false)
-    println_int(fallback.value)
+    println(fallback.value)
 end

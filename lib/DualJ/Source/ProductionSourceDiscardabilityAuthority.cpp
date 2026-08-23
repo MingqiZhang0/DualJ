@@ -20,6 +20,11 @@ SourceDiscardabilityDecision ProductionSourceDiscardabilityAuthority::query(
   case semantics::BuiltinTypeKind::Float64:
   case semantics::BuiltinTypeKind::Bool:
     return SourceDiscardabilityDecision::Allowed;
+  case semantics::BuiltinTypeKind::Rational:
+  case semantics::BuiltinTypeKind::Irrational:
+    // Numeric classification classes are Copy scalars with no cleanup
+    // obligation: discardability follows the Int64/Float64 precedent.
+    return SourceDiscardabilityDecision::Allowed;
   case semantics::BuiltinTypeKind::VectorFloat64:
     // A vector result is not a scalar result; outside the deferred gap.
     return SourceDiscardabilityDecision::Unknown;

@@ -10,10 +10,14 @@
 #include "DualJ/Source/StandardHostCallables.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstddef>
+#include <cstdio>
+#include <filesystem>
 #include <iostream>
 #include <string_view>
+#include <system_error>
 #include <utility>
 
 namespace dualj::tool {
@@ -45,6 +49,9 @@ int dualJExitCode(DualJToolOutcomeKind kind) {
     // -log tool logging I/O: the log file could not be created or
     // written. Never a language/source/engine outcome.
     return 10;
+  case DualJToolOutcomeKind::FileCreateFailure:
+    // `dualj create`: the destination exists or cannot be created.
+    return 11;
   }
   return 70; // unreachable; kept total for a no-default switch
 }
@@ -71,6 +78,8 @@ const char *dualJOutcomeName(DualJToolOutcomeKind kind) {
     return "SemanticAnalysisUnavailable";
   case DualJToolOutcomeKind::LogFileFailure:
     return "LogFileFailure";
+  case DualJToolOutcomeKind::FileCreateFailure:
+    return "FileCreateFailure";
   }
   return "Unknown";
 }
@@ -78,14 +87,13 @@ const char *dualJOutcomeName(DualJToolOutcomeKind kind) {
 namespace {
 
 // The fixed production authority set for a self-contained .duj unit:
-// no host callables, the ONE canonical production discardability
-// authority (installed, not defined, here), the conservative iteration
-// authority (for-loops are recognized but not certifiable in v0), and
-// the canonical standard host callable declarations (source-level
-// recognition of println_int; the Source layer is their owner, the
-// driver only spreads them into the analysis authorities). check and
-// run share this exact set, so the language rule is identical in both
-// modes.
+// no host callables (the standard host-callable set is empty since Gate
+// B.1), the ONE canonical production discardability authority (installed,
+// not defined, here), the conservative iteration authority (for-loops are
+// recognized but not certifiable in v0), and the canonical standard host
+// callable declarations (the Source layer is their owner, the driver only
+// spreads them into the analysis authorities). check and run share this
+// exact set, so the language rule is identical in both modes.
 struct DriverAuthorities {
   ProductionSourceDiscardabilityAuthority discardability;
   ConservativeSourceIterationAuthority iteration;
@@ -95,22 +103,18 @@ struct DriverAuthorities {
       {}, discardability, iteration, hostDeclarations};
 };
 
-// The host embedding's concrete RuntimeOutputSink: writes the Int64 as a
-// newline-terminated decimal line, and exact UTF-8 bytes plus one final
-// newline, on the real process stdout. This is a host stdout primitive -
-// it knows nothing about .duj source, callables, AST, or tool status;
-// program output and tool reporting stay separate. UTF-8 writes are
-// length-aware (pointer + length), never NUL-terminated assumptions.
+// The host embedding's concrete RuntimeOutputSink: writes exact UTF-8
+// bytes on the real process stdout. This is a host stdout primitive - it
+// knows nothing about .duj source, callables, AST, values, or tool
+// status; program output and tool reporting stay separate. UTF-8 writes
+// are length-aware (pointer + length), never NUL-terminated assumptions.
 class StdoutOutputSink final : public RuntimeOutputSink {
 public:
-  void writeInt64(std::int64_t value) override {
-    std::cout << value << '\n';
-  }
-
-  void writeUtf8Line(std::string_view bytes) override {
+  // The ONE byte-exact output primitive for print/println. Writes exactly
+  // the given bytes — no newline, no formatting, no flush policy.
+  void writeUtf8(std::string_view bytes) override {
     std::cout.write(bytes.data(),
                     static_cast<std::streamsize>(bytes.size()));
-    std::cout << '\n';
   }
 };
 
@@ -148,19 +152,19 @@ void collectSourceDiagnostics(const LoadedSourceFile &file,
   // syntax, nominal type formation, lexical, whole-program result,
   // per-function, and contract formation. No stream outside that set is
   // rendered, so the renderer can never contradict the unit status.
-  for (const auto &diagnostic : program.analysis.program.syntaxDiagnostics)
+  for (const auto &diagnostic : program.analysis().program.syntaxDiagnostics)
     add(diagnostic.span, diagnostic.message);
-  if (program.analysis.typeContext)
-    for (const auto &diagnostic : program.analysis.typeContext->diagnostics())
+  if (program.analysis().typeContext)
+    for (const auto &diagnostic : program.analysis().typeContext->diagnostics())
       add(diagnostic.span, diagnostic.message);
-  for (const auto &diagnostic : program.analysis.program.lexical.diagnostics)
+  for (const auto &diagnostic : program.analysis().program.lexical.diagnostics)
     add(diagnostic.span, diagnostic.message);
-  for (const auto &diagnostic : program.analysis.program.programDiagnostics)
+  for (const auto &diagnostic : program.analysis().program.programDiagnostics)
     add(diagnostic.span, diagnostic.message);
-  for (const auto &function : program.analysis.program.functions)
+  for (const auto &function : program.analysis().program.functions)
     for (const auto &diagnostic : function.diagnostics)
       add(diagnostic.span, diagnostic.message);
-  for (const auto &record : program.analysis.formation.records)
+  for (const auto &record : program.analysis().formation.records)
     for (const auto &diagnostic : record.diagnostics)
       add(diagnostic.span, diagnostic.message);
 }
@@ -250,7 +254,7 @@ DualJToolReport checkDualJFile(const std::string &path) {
   }
   const LoadedSourceFile &file = *load.file;
   const auto program = analyzeLoadedUnit(file);
-  switch (program.unitStatus) {
+  switch (program.unitStatus()) {
   case CompilationUnitCheckStatus::Valid: {
     DualJToolReport report;
     report.kind = DualJToolOutcomeKind::Normal;
@@ -259,7 +263,7 @@ DualJToolReport checkDualJFile(const std::string &path) {
   }
   case CompilationUnitCheckStatus::Invalid:
   case CompilationUnitCheckStatus::AnalysisUnavailable:
-    return reportSourceFailure(file, program.unitStatus,
+    return reportSourceFailure(file, program.unitStatus(),
                                renderSourceDiagnostics(file, program));
   }
   DualJToolReport report;
@@ -282,8 +286,8 @@ DualJToolReport runDualJFile(const std::string &path,
   const auto program = analyzeLoadedUnit(file);
   // Source validity gates execution reachability-blind: an invalid unit
   // never reaches the executor in either mode.
-  if (program.unitStatus != CompilationUnitCheckStatus::Valid)
-    return reportSourceFailure(file, program.unitStatus,
+  if (program.unitStatus() != CompilationUnitCheckStatus::Valid)
+    return reportSourceFailure(file, program.unitStatus(),
                                renderSourceDiagnostics(file, program));
 
   // STEP 240: ONE reference executor. Preparation projects the SAME
@@ -292,27 +296,14 @@ DualJToolReport runDualJFile(const std::string &path,
   // analysis was issued. Ordinary orchestration cannot mix artifacts from
   // unrelated analyses.
   //
-  // Host runtime bindings (pre-publish 0.0.1 program stdout): the driver
-  // wires the recognized standard host callables to the host sink. The
-  // binding's signature comes from the SAME canonical declaration the
-  // analysis consumed, so semantic recognition and runtime execution can
-  // never disagree about println_int.
+  // N2 Gate B/B.1: the compiler-owned print/println intrinsics write
+  // through the program-output capability — the sink, handed to
+  // preparation directly. The sink receives presented text only; it
+  // never sees a runtime value, a classification, or a backend object.
+  // The standard host-callable set is empty (Gate B.1 removed
+  // println_int); no host bindings exist to wire.
   StdoutOutputSink sink;
-  std::vector<ReferenceHostCallableBinding> hostBindings;
-  for (const auto &declaration : standardHostCallableDeclarations()) {
-    if (declaration.identity == printlnIntExternalCallableId()) {
-      hostBindings.push_back(ReferenceHostCallableBinding{
-          declaration, [&sink](std::int64_t value) {
-            sink.writeInt64(value);
-          }, {}});
-    }
-    if (declaration.identity == printlnExternalCallableId()) {
-      hostBindings.push_back(ReferenceHostCallableBinding{
-          declaration, {},
-          [&sink](std::string_view bytes) { sink.writeUtf8Line(bytes); }});
-    }
-  }
-  const auto preparation = prepareReferenceProgram(program, hostBindings);
+  const auto preparation = prepareReferenceProgram(program, {}, &sink);
   const ReferenceEngineCapabilityAuthority capability{preparation};
   const auto readiness = analyzeProgramExecutionReadiness(
       program, SourceEntrySelectionRequest::defaultRootMain(), capability);
@@ -379,6 +370,57 @@ DualJToolReport runDualJFile(const std::string &path,
   report.kind = DualJToolOutcomeKind::EngineFault;
   report.diagnostics.push_back(file.path + ": error: unknown execution outcome");
   report.executionStatus = "EngineFault";
+  return report;
+}
+
+DualJToolReport createDualJSourceFile(const std::string &path,
+                                      bool withDefaultMain) {
+  DualJToolReport report;
+  // Create-only semantics: fopen mode "wx" is O_EXCL file creation - an
+  // existing destination fails with EEXIST and is NEVER truncated or
+  // overwritten. (The pre-check exists only to give the dedicated
+  // message; the "x" mode is the actual guard.)
+  {
+    std::error_code error;
+    if (std::filesystem::exists(std::filesystem::path(path), error)) {
+      report.kind = DualJToolOutcomeKind::FileCreateFailure;
+      report.diagnostics.push_back(path +
+                                   ": error: cannot create source file: "
+                                   "file already exists");
+      return report;
+    }
+  }
+  errno = 0;
+  std::FILE *file = std::fopen(path.c_str(), "wx");
+  if (file == nullptr) {
+    const int errorNumber = errno;
+    report.kind = DualJToolOutcomeKind::FileCreateFailure;
+    report.diagnostics.push_back(
+        path + ": error: cannot create source file: " +
+        (errorNumber != 0
+             ? std::generic_category().message(errorNumber)
+             : std::string("unknown error")));
+    return report;
+  }
+  bool written = true;
+  if (withDefaultMain) {
+    const std::string_view text = kDualJDefaultMainSource;
+    written = std::fwrite(text.data(), 1, text.size(), file) == text.size();
+  }
+  if (std::fclose(file) != 0)
+    written = false;
+  if (!written) {
+    // A failed write must not leave a misleading partial file behind.
+    std::error_code error;
+    std::filesystem::remove(std::filesystem::path(path), error);
+    report.kind = DualJToolOutcomeKind::FileCreateFailure;
+    report.diagnostics.push_back(path +
+                                 ": error: cannot create source file: "
+                                 "write failed");
+    return report;
+  }
+  report.kind = DualJToolOutcomeKind::Normal;
+  report.status = path + ": created";
   return report;
 }
 

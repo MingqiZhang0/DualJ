@@ -3,5 +3,5 @@ function arithmetic() -> Int64
 end
 
 function main() -> Unit
-    println_int(arithmetic())
+    println($"2 + 3 * 4 - 5 = {arithmetic()}")
 end

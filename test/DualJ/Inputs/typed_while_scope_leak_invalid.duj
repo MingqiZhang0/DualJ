@@ -3,5 +3,5 @@ function main() -> Unit
         i++
     end
 
-    println_int(i)
+    println(i)
 end

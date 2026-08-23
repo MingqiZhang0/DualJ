@@ -1,0 +1,6 @@
+function main() -> Unit
+    Irrational x = sqrt(2)
+    println(x)
+    Rational r = sqrt(4)
+    println(r)
+end

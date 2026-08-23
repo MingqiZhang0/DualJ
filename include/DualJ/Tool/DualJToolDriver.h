@@ -2,6 +2,7 @@
 #define DUALJ_TOOL_DUALJTOOLDRIVER_H
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "DualJ/Source/SourceProgramReadiness.h"
@@ -29,6 +30,10 @@ enum class DualJToolOutcomeKind : std::uint8_t {
   // created or written. Produced by the CLI logging session, never by
   // the driver itself.
   LogFileFailure,
+  // `dualj create` file-creation failure (exit 11): the destination
+  // already exists or cannot be created. Never a language/source/engine
+  // outcome; existing files are never overwritten.
+  FileCreateFailure,
 };
 
 // Small documented tool exit-code convention (no frozen numeric taxonomy
@@ -96,6 +101,23 @@ runDualJFile(const std::string &path,
 [[nodiscard]] inline DualJToolReport runDualJFile(const std::string &path) {
   return runDualJFile(path, ExecutionTimeUnit::Auto);
 }
+
+// The ONE canonical default-main template written by `dualj create -d`.
+// Source text is tool data: the compiler defines its semantics, the CLI
+// only writes these exact bytes. Its validity is proven by regression
+// tests through the ordinary `dualj check` path, never re-derived here.
+inline constexpr std::string_view kDualJDefaultMainSource =
+    "function main() -> Unit\n"
+    "    ()\n"
+    "end\n";
+
+// "Create a NEW DualJ source file." Strictly create-only: an existing
+// destination (of any kind) is rejected with FileCreateFailure and never
+// truncated. withDefaultMain selects kDualJDefaultMainSource over the
+// empty file. The .duj extension rule is CLI grammar (enforced by the
+// command-line parser); this function creates exactly the path given.
+[[nodiscard]] DualJToolReport
+createDualJSourceFile(const std::string &path, bool withDefaultMain);
 
 } // namespace dualj::tool
 

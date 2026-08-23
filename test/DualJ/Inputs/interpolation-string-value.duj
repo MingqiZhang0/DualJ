@@ -1,0 +1,4 @@
+function main() -> Unit
+    String s = $"hello"
+    print(s)
+end

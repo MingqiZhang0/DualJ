@@ -1,6 +1,12 @@
 #include "DualJ/Runtime/ReferenceExecutor.h"
 
+#include "DualJ/Runtime/ApproximateScalar.h"
 #include "DualJ/Runtime/ReferenceExecutionContext.h"
+#include "DualJ/Runtime/ReferencePresentation.h"
+
+#if defined(DUALJ_EXACT_ALGEBRAIC_BACKEND)
+#include "DualJ/Runtime/ExactValueConstruction.h"
+#endif
 
 #include <bit>
 #include <cstdint>
@@ -236,10 +242,12 @@ public:
   executeStatements(const std::vector<ReferencePreparedStatement> &statements,
                     ReferenceFrame &frame) {
     StepOutcome result;
-    for (const auto &statement : statements) {
-      result = executeStatement(statement, frame);
+    for (std::size_t index = 0; index < statements.size(); ++index) {
+      result = executeStatement(statements[index], frame);
       if (result.kind != StepOutcome::Kind::Normal)
         return result;
+      if (index + 1 < statements.size())
+        consumeEvaluationTemporary(result.value);
     }
     result.kind = StepOutcome::Kind::Normal;
     return result;
@@ -252,8 +260,15 @@ public:
     if (type == nullptr)
       fault("result payload type is unavailable during consumption");
     const auto semantics = semantics::intrinsicTypeSemantics(*type);
-    if (!semantics.has_value() || !semantics->requiresCleanup)
+    if (!semantics.has_value() || !semantics->requiresCleanup) {
+      // N1.3.1 host reclamation (NOT source cleanup): a dead temporary
+      // carrying an exact-real payload drops its store reference HERE,
+      // at the point the value is provably runtime-dead. The identity
+      // tombstone survives; a shared payload stays alive through its
+      // remaining references. No-op for every other payload kind.
+      store_.releaseExactRealPayload(value.id);
       return;
+    }
     const auto *duty = ledger_.find(value.id);
     if (duty != nullptr && duty->active) {
       const auto error = ledger_.retire(value.id, duty->carrierSlot);
@@ -263,6 +278,12 @@ public:
     trace(ReferenceTraceEventKind::Cleanup, value.id.value());
     if (!store_.releaseDynamicPayload(value.id))
       fault("result payload was cleaned more than once");
+  }
+
+  void consumeEvaluationTemporary(const ExecValue &value) {
+    if (value.isUnit || value.sourceSlot.has_value())
+      return;
+    consumeTemporaryOutcome(value);
   }
 
   [[nodiscard]] StepOutcome
@@ -338,8 +359,10 @@ public:
       retireSlotIfPresent(binder, *selected->binderSlot,
                           *selected->binderSemantics);
     }
-    if (branch.kind == StepOutcome::Kind::Normal)
+    if (branch.kind == StepOutcome::Kind::Normal) {
+      consumeEvaluationTemporary(branch.value);
       branch.value = ExecValue::unit();
+    }
     return branch;
   }
 
@@ -356,8 +379,10 @@ public:
       // statement/function result. Abrupt control (Return/Break/Continue)
       // from inside the block propagates unchanged.
       if (statement.discardTail &&
-          result.kind == StepOutcome::Kind::Normal)
+          result.kind == StepOutcome::Kind::Normal) {
+        consumeEvaluationTemporary(result.value);
         result.value = ExecValue::unit();
+      }
       return result;
     }
     case ReferencePreparedStatement::Kind::Expression:
@@ -481,6 +506,10 @@ public:
           }
           return body;
         case StepOutcome::Kind::Normal:
+          // The loop statement itself is Unit-valued: a final
+          // evaluation-owned body value is not propagated across the
+          // back-edge and its temporary lifetime ends here.
+          consumeEvaluationTemporary(body.value);
           // Loop back-edge: the loop-local declarations of this
           // pass die before the next condition evaluation.
           dischargeLoopLocals(statement, frame);
@@ -591,10 +620,11 @@ public:
   // -----------------------------------------------------------------
   // Assignment: frozen semantics, not host assignment. Copy assignment
   // adopts a fresh independent value (a binding source is deep-copied);
-  // Move assignment transfers the carrier (SAME-V). Overwrite retires
-  // the previous owned destination responsibility BEFORE committing the
-  // replacement. Reinitialization after Consume/move works: the
-  // destination slot is simply Empty.
+  // Move assignment transfers the carrier (SAME-V). Ordinary overwrite
+  // retires the previous owned destination responsibility BEFORE committing
+  // the replacement. Direct Move self-assignment is the exception: it is a
+  // transactional SAME-V self-transfer and preserves the carrier/duty.
+  // Reinitialization after Consume/move works: the destination slot is Empty.
   // -----------------------------------------------------------------
 
   [[nodiscard]] std::optional<ExecValue>
@@ -613,6 +643,21 @@ public:
     const ExecValue rhs = executeExpression(*statement.expression, frame);
     if (rhs.isResultOutcome())
       return rhs; // no destination retirement/store on propagation
+    // Move self-assignment is a transactional SAME-V self-transfer. The
+    // direct Read cannot mutate the slot, so validate the owned carrier and
+    // commit the semantic assignment without retiring/re-establishing the
+    // same cleanup obligation or releasing/recreating its payload.
+    if (statement.expression->kind == ReferencePreparedExpression::Kind::Read &&
+        statement.slotSemantics.assignmentMode ==
+            semantics::AssignmentMode::Move &&
+        statement.expression->readSlot == statement.slot) {
+      if (destination.state != ReferenceRuntimeSlot::State::PresentOwned ||
+          destination.value != rhs.id)
+        fault("Move self-assignment contradicts the prepared owned binding read");
+      trace(ReferenceTraceEventKind::BindingEstablished, rhs.id.value(),
+            statement.slot);
+      return std::nullopt;
+    }
     // 2. Retire the previous owned destination responsibility BEFORE
     //    committing the replacement (frozen overwrite schedule).
     retireSlotIfPresent(destination, statement.slot, statement.slotSemantics);
@@ -629,30 +674,24 @@ public:
         destination.value = *copy;
         trace(ReferenceTraceEventKind::Copy, copy->value(), rhs.id.value());
       } else {
-        if (sourceSlot == statement.slot) {
-          // Move self-assignment: stage and reinstall the SAME value.
-          destination.state = ReferenceRuntimeSlot::State::PresentOwned;
-          destination.value = rhs.id;
-        } else {
-          auto &source = slot(frame, sourceSlot);
-          if (!source.present() || source.value != rhs.id)
-            fault("Move source contradicts the prepared binding read");
-          source.state = ReferenceRuntimeSlot::State::Empty;
-          source.value = RuntimeValueInstanceId{0};
-          destination.state = ReferenceRuntimeSlot::State::PresentOwned;
-          destination.value = rhs.id;
-          trace(ReferenceTraceEventKind::Consume, rhs.id.value(), sourceSlot,
-                statement.slot);
-          // SAME-V binding-to-binding Move: the carrier duty travels with
-          // the value to the destination slot.
-          const auto *duty = ledger_.find(rhs.id);
-          if (duty != nullptr && duty->active &&
-              duty->carrierSlot == sourceSlot) {
-            const auto error =
-                ledger_.transfer(rhs.id, sourceSlot, statement.slot);
-            if (error.has_value())
-              fault("cleanup ledger transfer failed: " + *error);
-          }
+        auto &source = slot(frame, sourceSlot);
+        if (!source.present() || source.value != rhs.id)
+          fault("Move source contradicts the prepared binding read");
+        source.state = ReferenceRuntimeSlot::State::Empty;
+        source.value = RuntimeValueInstanceId{0};
+        destination.state = ReferenceRuntimeSlot::State::PresentOwned;
+        destination.value = rhs.id;
+        trace(ReferenceTraceEventKind::Consume, rhs.id.value(), sourceSlot,
+              statement.slot);
+        // SAME-V binding-to-binding Move: the carrier duty travels with
+        // the value to the destination slot.
+        const auto *duty = ledger_.find(rhs.id);
+        if (duty != nullptr && duty->active &&
+            duty->carrierSlot == sourceSlot) {
+          const auto error =
+              ledger_.transfer(rhs.id, sourceSlot, statement.slot);
+          if (error.has_value())
+            fault("cleanup ledger transfer failed: " + *error);
         }
       }
     } else {
@@ -701,6 +740,11 @@ public:
       // the dynamic String bytes are released, exactly once.
       if (!store_.releaseDynamicPayload(slot.value))
         fault("dynamic payload double release");
+    } else {
+      // N1.3.1 host reclamation: the dead slot value's exact-real
+      // payload reference is dropped at slot retirement/overwrite.
+      // No-op for scalars and other non-exact payloads.
+      store_.releaseExactRealPayload(slot.value);
     }
     slot.state = ReferenceRuntimeSlot::State::Empty;
     slot.value = RuntimeValueInstanceId{0};
@@ -721,6 +765,12 @@ public:
       auto &slot = frame.slots[i];
       if (slot.state != ReferenceRuntimeSlot::State::PresentOwned)
         continue;
+      // N1.3.1 host reclamation: at frame teardown every slot-resident
+      // value is dead — Copy results were staged as FRESH identities
+      // and Move results already vacated their source slot — so a
+      // slot-held exact-real payload reference is dropped now. No-op
+      // for non-exact payloads.
+      store_.releaseExactRealPayload(slot.value);
       const auto *obligation = ledger_.find(slot.value);
       if (obligation == nullptr || !obligation->active)
         continue;
@@ -757,9 +807,18 @@ public:
       if (!expression.type.has_value() ||
           !expression.type->mvmType.has_value())
         fault("String literal has no ordinary value type");
-      return ExecValue::value(
-          store_.mintString(*expression.type->mvmType,
-                            expression.stringPayload));
+      if (!expression.semantics.has_value() ||
+          !expression.semantics->requiresCleanup)
+        fault("String literal lacks prepared cleanup semantics");
+      {
+        const auto value =
+            store_.mintString(*expression.type->mvmType,
+                              expression.stringPayload);
+        const auto error = ledger_.establish(value, kTemporaryCarrier);
+        if (error.has_value())
+          fault("String temporary cleanup establishment failed: " + *error);
+        return ExecValue::value(value);
+      }
     case ReferencePreparedExpression::Kind::Read: {
       const auto &source = slot(frame, expression.readSlot);
       if (!source.present())
@@ -768,6 +827,14 @@ public:
     }
     case ReferencePreparedExpression::Kind::Binary:
       return executeBinary(expression, frame);
+    case ReferencePreparedExpression::Kind::ExactSqrt:
+      return executeExactSqrt(expression);
+    case ReferencePreparedExpression::Kind::Print:
+      return executePrint(expression, frame);
+    case ReferencePreparedExpression::Kind::InterpolatedString:
+      return executeInterpolation(expression, frame);
+    case ReferencePreparedExpression::Kind::Approx:
+      return executeApprox(expression, frame);
     case ReferencePreparedExpression::Kind::Call:
       return executeCall(expression, frame);
     case ReferencePreparedExpression::Kind::Try: {
@@ -829,6 +896,233 @@ public:
   }
 
   [[nodiscard]] ExecValue
+  executeExactSqrt(const ReferencePreparedExpression &expression) {
+#if defined(DUALJ_EXACT_ALGEBRAIC_BACKEND)
+    if (!expression.type.has_value() ||
+        !expression.type->mvmType.has_value())
+      fault("exact sqrt construction has no statically committed type");
+    // The runtime must reproduce the STATIC construction-authority
+    // classification exactly; any disagreement is an invariant
+    // violation, never a reclassification of source semantics.
+    const auto construction = constructExactRealValue(
+        store_, ExactAlgebraicValue::sqrtOfUnsigned(static_cast<std::uint64_t>(
+                    expression.exactSqrtRadicand)));
+    if (construction.status != ExactValueConstructionStatus::Constructed ||
+        !construction.instance.has_value() ||
+        !construction.semanticClass.has_value() ||
+        *construction.semanticClass != *expression.type->mvmType)
+      fault("exact sqrt runtime classification contradicts the static "
+            "construction authority");
+    return ExecValue::value(*construction.instance);
+#else
+    (void)expression;
+    fault("exact sqrt construction is not available in this build");
+#endif
+  }
+
+  // N2 Gate C: interpolated String execution. The COMPLETE String is
+  // assembled in memory BEFORE anyone can observe it — interpolation
+  // never streams to the output sink. Holes evaluate strictly
+  // left-to-right, each rendered through the ONE Presentation Authority
+  // (never approximated, never reclassified); a hole's abrupt outcome
+  // propagates immediately (later holes never execute, no String is
+  // minted, no partial text exists). Hole temporaries are discharged
+  // after presentation; named bindings are never consumed. The result
+  // is ONE ordinary runtime String with the SAME lifetime/cleanup
+  // discipline as a String literal.
+  // Approximation Gate: approx.float32 / approx.float64 execution. The
+  // argument is an EXACT-domain value (Int64 / Rational / Irrational);
+  // the result is a NEW ordinary Float32/Float64 scalar, minted fresh.
+  // The source value is observed and never consumed, mutated, or
+  // reclassified (CallerRetains; only evaluation temporaries are
+  // discharged). Int64 converts through DualJ-owned integer bit
+  // arithmetic (backend-independent); exact values convert through the
+  // exact backend's DualJ-owned direct rounding (backend ON only —
+  // preparation already rejected them in OFF builds).
+  [[nodiscard]] ExecValue
+  executeApprox(const ReferencePreparedExpression &expression,
+                ReferenceFrame &frame) {
+    if (expression.callArguments.size() != 1)
+      fault("approx.* arity contradicts the prepared program");
+    if (!expression.type.has_value() ||
+        !expression.type->mvmType.has_value())
+      fault("approx.* has no statically committed target type");
+    const auto target = expression.type->mvmType->asBuiltin();
+    if (!target.has_value() ||
+        (*target != semantics::BuiltinTypeKind::Float32 &&
+         *target != semantics::BuiltinTypeKind::Float64))
+      fault("approx.* target contradicts the prepared program");
+    const auto argument =
+        executeExpression(*expression.callArguments.front().first, frame);
+    if (argument.isResultOutcome())
+      return argument;
+
+    const bool toFloat32 = *target == semantics::BuiltinTypeKind::Float32;
+    RuntimeScalarPayload result;
+    const auto &argumentType = expression.callArguments.front().first->type;
+    if (!argumentType.has_value() ||
+        !argumentType->mvmType.has_value())
+      fault("approx.* argument contradicts the prepared program");
+    const auto argumentBuiltin = argumentType->mvmType->asBuiltin();
+    if (argumentBuiltin == semantics::BuiltinTypeKind::Int64) {
+      const auto &payload = asScalar(argument.id);
+      if (payload.kind != RuntimeScalarKind::Int64)
+        fault("approx.* Int64 argument contradicts the prepared program");
+      result = toFloat32
+                   ? RuntimeScalarPayload::float32(std::bit_cast<float>(
+                         int64ToBinary32Bits(payload.int64Value)))
+                   : RuntimeScalarPayload::float64(std::bit_cast<double>(
+                         int64ToBinary64Bits(payload.int64Value)));
+    } else {
+#if defined(DUALJ_EXACT_ALGEBRAIC_BACKEND)
+      const auto *exact = store_.exactReal(argument.id);
+      if (exact == nullptr)
+        fault("approx.* exact argument contradicts the prepared program");
+      result = toFloat32
+                   ? RuntimeScalarPayload::float32(
+                         exact->exactValue().approximateToBinary32())
+                   : RuntimeScalarPayload::float64(
+                         exact->exactValue().approximateToBinary64());
+#else
+      fault("approx.* of an exact value requires the optional exact "
+            "algebraic backend");
+#endif
+    }
+    const auto value = store_.mintScalar(*expression.type->mvmType, result);
+    consumeEvaluationTemporary(argument);
+    return ExecValue::value(value);
+  }
+
+  [[nodiscard]] ExecValue
+  executeInterpolation(const ReferencePreparedExpression &expression,
+                       ReferenceFrame &frame) {
+    if (expression.holes.size() + 1 != expression.stringSegments.size())
+      fault("interpolated String segments contradict the prepared program");
+    if (!expression.type.has_value() ||
+        !expression.type->mvmType.has_value())
+      fault("interpolated String has no ordinary value type");
+    if (!expression.semantics.has_value() ||
+        !expression.semantics->requiresCleanup)
+      fault("interpolated String lacks prepared cleanup semantics");
+    std::string assembled;
+    for (std::size_t i = 0; i < expression.holes.size(); ++i) {
+      assembled += expression.stringSegments[i];
+      auto hole = executeExpression(*expression.holes[i], frame);
+      if (hole.isResultOutcome())
+        return hole;
+      const auto text = presentRuntimeValue(store_, hole.id);
+      if (!text.has_value())
+        fault("interpolation hole contradicts the prepared program");
+      assembled += *text;
+      consumeEvaluationTemporary(hole);
+    }
+    assembled += expression.stringSegments.back();
+    const auto value = store_.mintString(*expression.type->mvmType,
+                                         std::move(assembled));
+    const auto error = ledger_.establish(value, kTemporaryCarrier);
+    if (error.has_value())
+      fault("interpolated String cleanup establishment failed: " + *error);
+    return ExecValue::value(value);
+  }
+
+  // N2 Gate B: print/println execution. The ONE Presentation Authority
+  // renders the argument; the program-output sink receives text only.
+  // println is print plus exactly one LF — the presentation is identical.
+  // Presentation OBSERVES: the argument value is never consumed, never
+  // reclassified, never approximated; only evaluation-owned temporaries
+  // are discharged afterwards (binding reads are untouched, exactly like
+  // the host-call path).
+  [[nodiscard]] ExecValue
+  executePrint(const ReferencePreparedExpression &expression,
+               ReferenceFrame &frame) {
+    if (expression.callArguments.size() != 1)
+      fault("print/println arity contradicts the prepared program");
+    if (!expression.type.has_value() ||
+        *expression.type != semantics::FunctionResultValueType::unit())
+      fault("print/println result contradicts the prepared program");
+    auto *sink = preparation_.programOutput();
+    if (sink == nullptr)
+      fault("print/println reached execution without the program-output "
+            "capability");
+    const auto argument =
+        executeExpression(*expression.callArguments.front().first, frame);
+    if (argument.isResultOutcome())
+      return argument;
+    const auto text = presentRuntimeValue(store_, argument.id);
+    if (!text.has_value())
+      fault("printable value contradicts the prepared program");
+    sink->writeUtf8(*text);
+    if (expression.printAppendsNewline)
+      sink->writeUtf8("\n");
+    observeHostCall();
+    consumeEvaluationTemporary(argument);
+    return ExecValue::unit();
+  }
+
+#if defined(DUALJ_EXACT_ALGEBRAIC_BACKEND)
+  // Exact classification-class binary arithmetic (N1.4-I/J): compute
+  // the exact candidate, classify it with exact evidence, and validate
+  // the evidence against the prepared STATIC verdict of the
+  // NumericClassificationAuthority. An Ordinary verdict commits an
+  // ordinary value; a Fork verdict publishes exactly one authorized
+  // NORMAL alternative. Any disagreement is an invariant violation —
+  // the runtime never widens a static contract.
+  [[nodiscard]] ExecValue
+  executeExactBinary(const ReferencePreparedExpression &expression,
+                     const ExecValue &lhs, const ExecValue &rhs,
+                     const RuntimeExactRealPayload *lhsExact,
+                     const RuntimeExactRealPayload *rhsExact) {
+    if (lhsExact == nullptr || rhsExact == nullptr)
+      fault("exact and non-exact operands cannot mix in one binary "
+            "operation");
+    if (!expression.exactVerdict.has_value())
+      fault("exact binary expression carries no classification verdict");
+    const auto &verdict = *expression.exactVerdict;
+    ExactAlgebraicValue candidate = ExactAlgebraicValue::integer(0);
+    switch (expression.binaryOp) {
+    case ReferenceBinaryOpKind::Add:
+      candidate = lhsExact->exactValue().add(rhsExact->exactValue());
+      break;
+    case ReferenceBinaryOpKind::Subtract:
+      candidate = lhsExact->exactValue().subtract(rhsExact->exactValue());
+      break;
+    case ReferenceBinaryOpKind::Multiply:
+      candidate = lhsExact->exactValue().multiply(rhsExact->exactValue());
+      break;
+    default:
+      fault("exact binary operation has no classification authority");
+    }
+    if (verdict.isOrdinary()) {
+      const auto construction = constructExactRealValue(store_, candidate);
+      if (construction.status != ExactValueConstructionStatus::Constructed ||
+          !construction.instance.has_value() ||
+          !construction.semanticClass.has_value() ||
+          *construction.semanticClass != verdict.ordinaryType())
+        fault("exact runtime classification contradicts the static "
+              "operation authority");
+      // The exact operand temporaries are consumed by the operation;
+      // discharge them at this death point (binding reads are untouched
+      // by consumeEvaluationTemporary's sourceSlot guard).
+      consumeEvaluationTemporary(lhs);
+      consumeEvaluationTemporary(rhs);
+      return ExecValue::value(*construction.instance);
+    }
+    const auto commit = commitExactForkOutcome(store_, candidate, verdict);
+    if (commit.status != ExactForkCommitStatus::Committed ||
+        !commit.instance.has_value() || !commit.branch.has_value())
+      fault("exact fork evidence contradicts the static operation "
+            "authority");
+    consumeEvaluationTemporary(lhs);
+    consumeEvaluationTemporary(rhs);
+    auto result = ExecValue::value(*commit.instance);
+    result.alternative = semantics::FunctionResultAlternative{
+        semantics::FunctionResultValueType::mvm(*commit.branch),
+        semantics::FunctionResultAlternativeRole::Normal, 0};
+    return result;
+  }
+#endif
+
+  [[nodiscard]] ExecValue
   executeBinary(const ReferencePreparedExpression &expression,
                 ReferenceFrame &frame) {
     const auto lhs = executeExpression(*expression.binaryLhs, frame);
@@ -837,6 +1131,15 @@ public:
     const auto rhs = executeExpression(*expression.binaryRhs, frame);
     if (rhs.isResultOutcome())
       return rhs;
+#if defined(DUALJ_EXACT_ALGEBRAIC_BACKEND)
+    // Exact classification-class arithmetic (N1.4-I): exact operands
+    // take the exact path validated against the prepared static
+    // verdict; scalar dispatch below never sees them.
+    const auto *lhsExact = store_.exactReal(lhs.id);
+    const auto *rhsExact = store_.exactReal(rhs.id);
+    if (lhsExact != nullptr || rhsExact != nullptr)
+      return executeExactBinary(expression, lhs, rhs, lhsExact, rhsExact);
+#endif
     const auto &lhsPayload = asScalar(lhs.id);
     const auto &rhsPayload = asScalar(rhs.id);
     if (lhsPayload.kind != rhsPayload.kind)
@@ -875,6 +1178,11 @@ public:
         break;
       case RuntimeScalarKind::Float64:
         equal = lhsPayload.float64Value == rhsPayload.float64Value;
+        break;
+      case RuntimeScalarKind::Float32:
+        // Unreachable: preparation rejects Float32 binary operations
+        // (Float32 arithmetic/comparison is deferred).
+        fault("Float32 comparison reached the reference runtime");
         break;
       case RuntimeScalarKind::Bool:
         equal = lhsPayload.boolValue == rhsPayload.boolValue;
@@ -962,7 +1270,7 @@ public:
               ReferenceFrame &caller) {
     if (expression.externalCallee.has_value()) {
       // Host-bound external call: executable v0 shapes are (Int64) -> Unit
-      // (println_int) and (String) -> Unit (println). The host effect
+      // and (String) -> Unit. The host effect
       // happens HERE, during execution, so program output precedes tool
       // status. The String payload crosses the host boundary length-aware
       // (pointer + length), never via NUL-terminated assumptions.
@@ -986,21 +1294,35 @@ public:
           !argumentType->mvmType.has_value())
         fault("host callable argument contradicts the prepared program");
       const auto builtin = argumentType->mvmType->asBuiltin();
-      if (builtin == semantics::BuiltinTypeKind::Int64) {
-        const auto &payload = asScalar(argument.id);
-        if (payload.kind != RuntimeScalarKind::Int64)
-          fault("host callable argument contradicts the prepared program");
-        binding->int64ToUnit(payload.int64Value);
-        observeHostCall();
-        return ExecValue::unit();
-      }
-      if (builtin == semantics::BuiltinTypeKind::String) {
-        const auto *payload = store_.string(argument.id);
-        if (payload == nullptr)
-          fault("host String argument contradicts the prepared program");
-        binding->stringToUnit(std::string_view(payload->bytes));
-        observeHostCall();
-        return ExecValue::unit();
+      // Host implementation trust boundary (N1.5.1 second pass): the
+      // adapter shape was mechanically validated at preparation, but the
+      // host callback's BEHAVIOR is a trusted-embedding property. An
+      // embedding violation (a throwing callback) must not escape this
+      // public API as an ordinary C++ exception; it is mapped to a typed
+      // EngineFault at the boundary.
+      try {
+        if (builtin == semantics::BuiltinTypeKind::Int64) {
+          const auto &payload = asScalar(argument.id);
+          if (payload.kind != RuntimeScalarKind::Int64)
+            fault("host callable argument contradicts the prepared program");
+          binding->int64ToUnit(payload.int64Value);
+          observeHostCall();
+          consumeEvaluationTemporary(argument);
+          return ExecValue::unit();
+        }
+        if (builtin == semantics::BuiltinTypeKind::String) {
+          const auto *payload = store_.string(argument.id);
+          if (payload == nullptr)
+            fault("host String argument contradicts the prepared program");
+          binding->stringToUnit(std::string_view(payload->bytes));
+          observeHostCall();
+          consumeEvaluationTemporary(argument);
+          return ExecValue::unit();
+        }
+      } catch (const EngineFaultError &) {
+        throw;
+      } catch (...) {
+        fault("host callable implementation threw an embedding exception");
       }
       fault("host callable argument shape is not runtime-supported");
     }
@@ -1012,11 +1334,18 @@ public:
     // 1. Evaluate every argument left-to-right.
     std::vector<ExecValue> arguments;
     arguments.reserve(expression.callArguments.size());
-    for (const auto &argument : expression.callArguments)
-    {
+    for (const auto &argument : expression.callArguments) {
       auto value = executeExpression(*argument.first, caller);
-      if (value.isResultOutcome())
+      if (value.isResultOutcome()) {
+        // The call boundary has not committed yet. Evaluation-owned
+        // temporaries from earlier arguments therefore still belong to this
+        // abandoned call attempt and must be discharged before structured
+        // result propagation escapes. Direct binding reads were never
+        // consumed and are intentionally left untouched.
+        for (const auto &pending : arguments)
+          consumeEvaluationTemporary(pending);
         return value;
+      }
       arguments.push_back(std::move(value));
     }
 
@@ -1056,6 +1385,20 @@ public:
       } else {
         trace(ReferenceTraceEventKind::Consume, value.id.value(),
               kTemporaryCarrier, parameter.slot);
+        // A cleanup-bearing evaluation temporary is already owned by the
+        // temporary carrier (String literal or staged Move result). A
+        // consuming parameter adopts that SAME value, so its cleanup duty
+        // must travel to the callee slot before frame retirement.
+        const auto *duty = ledger_.find(value.id);
+        if (duty != nullptr && duty->active) {
+          if (duty->carrierSlot != kTemporaryCarrier)
+            fault("consuming evaluation temporary has an unexpected cleanup "
+                  "carrier");
+          const auto error =
+              ledger_.transfer(value.id, kTemporaryCarrier, parameter.slot);
+          if (error.has_value())
+            fault("cleanup ledger transfer failed: " + *error);
+        }
       }
       slot(frame, parameter.slot) = ReferenceRuntimeSlot{
           ReferenceRuntimeSlot::State::PresentOwned, value.id};
@@ -1083,6 +1426,16 @@ public:
                                 semantics::FunctionResultAlternativeRole::Normal;
     if (nontrivial)
       returned.alternative = active;
+    for (std::size_t i = 0; i < callee->parameters.size(); ++i) {
+      if (callee->parameters[i].ownership !=
+              semantics::BoundaryOwnership::CallerRetains ||
+          arguments[i].sourceSlot.has_value())
+        continue;
+      // A caller-retained evaluation temporary lives through the call
+      // and is discharged immediately after the borrow ends.
+      if (returned.isUnit || returned.id != arguments[i].id)
+        consumeTemporaryOutcome(arguments[i]);
+    }
     return returned;
   }
 
@@ -1215,6 +1568,11 @@ public:
         fault("direct invocation argument is not a Float64 value");
       return ExecValue::value(store_.mintScalar(
           expected, RuntimeScalarPayload::float64(argument.float64Value)));
+    case semantics::BuiltinTypeKind::Float32:
+      if (argument.kind != ReferenceValidatedArgument::Kind::Float32)
+        fault("direct invocation argument is not a Float32 value");
+      return ExecValue::value(store_.mintScalar(
+          expected, RuntimeScalarPayload::float32(argument.float32Value)));
     case semantics::BuiltinTypeKind::Bool:
       if (argument.kind != ReferenceValidatedArgument::Kind::Bool)
         fault("direct invocation argument is not a Bool value");
@@ -1227,6 +1585,16 @@ public:
       fault("direct invocation String arguments are not supported in v0");
     case semantics::BuiltinTypeKind::VectorFloat64:
       fault("VectorFloat64 arguments are not runtime-supported");
+    // Numeric classification classes (N1): an exact runtime
+    // representation EXISTS when the exact algebraic backend is compiled
+    // in, but this TEST-ONLY direct-invocation seam has no authorized
+    // Rational/Irrational argument form. Product execution never needs
+    // one: exact values originate only inside the engine from the
+    // compiler-owned construction island (exact sqrt, closed algebraic
+    // + - *); no external argument ingress mints them.
+    case semantics::BuiltinTypeKind::Rational:
+    case semantics::BuiltinTypeKind::Irrational:
+      fault("classification-class arguments are not runtime-supported");
     }
     fault("unreachable argument validation state");
   }
@@ -1239,6 +1607,8 @@ public:
         return ReferenceValidatedArgument::int64(scalar->int64Value);
       case RuntimeScalarKind::Float64:
         return ReferenceValidatedArgument::float64(scalar->float64Value);
+      case RuntimeScalarKind::Float32:
+        return ReferenceValidatedArgument::float32(scalar->float32Value);
       case RuntimeScalarKind::Bool:
         return ReferenceValidatedArgument::boolean(scalar->boolValue);
       }
@@ -1290,7 +1660,7 @@ ReferenceExecutionResult executeReferenceProgram(
     // one analysis lineage and a readiness certificate from another are
     // EngineFault / API misuse, never a user source diagnostic.
     if (!isProgramAnalysisProvenanceMatch(preparation.analysisInstanceId(),
-                                          certificate.instanceId))
+                                          certificate.instanceId()))
       return ReferenceExecutionResult{
           ReferenceExecutionOutcome::engineFault(
               "cross-analysis provenance mismatch: the prepared program and "
@@ -1298,7 +1668,44 @@ ReferenceExecutionResult executeReferenceProgram(
               "analysis lineages"),
           {}};
 
-    const auto *entry = preparation.findCallable(certificate.entry);
+    // N1.5.1 execution-capability claims validation. Analysis provenance
+    // does NOT carry the certificate's engine condition: Ready was proven
+    // against ONE execution-capability authority, and two preparations of
+    // the SAME analysis can differ in capability (host runtime bindings
+    // are preparation inputs). The certificate's own reachability record
+    // is the complete statement of what Ready certified, so validate it
+    // against THIS preparation before any execution step. The validation
+    // queries the ONE canonical capability authority over the preparation —
+    // there is exactly one definition of Supported, consumed by both
+    // readiness issuance and this revalidation (N1.5.1 second pass: no
+    // separate executor-side reimplementation that could drift). A
+    // mismatch is EngineFault / API misuse, never a source diagnostic,
+    // and can never occur in the honest
+    // prepare -> capability -> readiness -> execute chain. Capability
+    // EQUIVALENT preparations of one analysis remain interchangeable;
+    // only the claims must hold, not the artifact identity.
+    const ReferenceEngineCapabilityAuthority actual{preparation};
+    for (const auto reachable : certificate.reachableInternal())
+      if (!actual.queryExecutionAvailability(
+               ResolvedCallableIdentity::internal(reachable))
+               .supported())
+        return ReferenceExecutionResult{
+            ReferenceExecutionOutcome::engineFault(
+                "readiness certificate capability mismatch: a reachable "
+                "internal callable is not supported by this preparation"),
+            {}};
+    for (const auto reachable : certificate.reachableExternal())
+      if (!actual.queryExecutionAvailability(
+               ResolvedCallableIdentity::external(reachable))
+               .supported())
+        return ReferenceExecutionResult{
+            ReferenceExecutionOutcome::engineFault(
+                "readiness certificate capability mismatch: a reachable "
+                "external callable has no host runtime binding in this "
+                "preparation"),
+            {}};
+
+    const auto *entry = preparation.findCallable(certificate.entry());
     if (entry == nullptr)
       return ReferenceExecutionResult{
           ReferenceExecutionOutcome::engineFault(

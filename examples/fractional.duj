@@ -4,6 +4,7 @@ end
 
 function main() -> Unit
     Float64 value = average(1.0, 2.0)
+    println($"average(1.0, 2.0) = {value}")
 
     if value == 1.5
         println("fractional arithmetic OK")

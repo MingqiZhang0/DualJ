@@ -5,7 +5,7 @@
 Write the program in `.duj`.
 Let execution policy decide *how* it runs without changing *what* it means.
 
-> **Target release:** DualJ 0.0.1 — pre-release development snapshot.
+> **Target release:** DualJ 0.0.2 — pre-release development snapshot.
 
 ---
 
@@ -51,7 +51,7 @@ function fibonacci(Int64 n) -> Int64
 end
 
 function main() -> Unit
-    println_int(fibonacci(10))
+    println($"fibonacci(10) = {fibonacci(10)}")
 end
 ```
 
@@ -65,14 +65,14 @@ dualj run examples/fibonacci.duj
 Output:
 
 ```text
-55
+fibonacci(10) = 55
 ```
 
 ---
 
 ## Result Alternatives
 
-DualJ 0.0.1 also includes an early explicit result model.
+DualJ 0.0.2 also includes an explicit result model.
 
 ```duj
 function parseValue(Bool fail) -> Int64 ? String!
@@ -111,7 +111,7 @@ or handle every possible result explicitly:
 ```duj
 handle parseValue(true)
 case Int64 value
-    println_int(value)
+    println(value)
 case String! err
     println(err)
 end
@@ -123,7 +123,7 @@ This is not an exception system and not a general-purpose union type. The full r
 
 ## Predictable evaluation
 
-DualJ 0.0.1 defines deterministic evaluation for its current eager expression surface.
+DualJ 0.0.2 defines deterministic evaluation for its current eager expression surface.
 
 For example:
 
@@ -141,7 +141,7 @@ The exact rules are part of the DLR rather than duplicated here.
 
 ---
 
-## What works in 0.0.1?
+## What works in 0.0.2?
 
 The first release is intentionally small, but it already includes a usable language/toolchain slice:
 
@@ -158,6 +158,11 @@ The first release is intentionally small, but it already includes a usable langu
 - `return` and `discard`;
 - Result Alternatives with `try` and `handle`;
 - deterministic eager evaluation order;
+- `print` / `println` program output;
+- genuine `$"..."` String interpolation;
+- exact `Rational` / `Irrational` values with exact presentation (e.g. `sqrt(2)`, `2/3`);
+- `Float32` / `Float64` with canonical shortest round-trip presentation;
+- explicit exact-to-approximate conversion through `approx.float32` / `approx.float64`;
 - semantic checking;
 - a Reference Engine for executable programs;
 - a command-line tool with `check` and `run`;
@@ -259,7 +264,7 @@ The README is intentionally only an introduction.
 
 For exact language rules, use the documentation:
 
-- **[DualJ Language Reference 0.0.1](language-reference/source/docs/language-reference/README.md)** — authoritative programmer-facing language reference.
+- **[DualJ Language Reference 0.0.1](language-reference/source/docs/language-reference/README.md)** — the frozen 0.0.1 programmer-facing language reference. The 0.0.2 deltas (exact numbers, print/println, interpolation, approximation) are recorded in `docs/DUALJ_NUMERIC_USABILITY_N2_PRESENTATION_PRINT_INTERPOLATION_RESEARCH.md` until the reference is regenerated.
 - **[Offline Language Reference Reader](language-reference/README.md)** — bundled local reader.
 - **[`dualj` CLI Reference](language-reference/source/docs/tool-reference/dualj-cli.md)** — full command-line behavior.
 
@@ -282,13 +287,13 @@ Some longer-term areas include:
 - parallel execution;
 - inspectable optimization decisions.
 
-These are directions, not promises about the current 0.0.1 surface.
+These are directions, not promises about the current 0.0.2 surface.
 
 ---
 
 ## Status
 
-DualJ 0.0.1 is an early development release intended for language implementation, experimentation, and hands-on testing.
+DualJ 0.0.2 is an early development release intended for language implementation, experimentation, and hands-on testing.
 
 Interfaces and behavior may still change.
 

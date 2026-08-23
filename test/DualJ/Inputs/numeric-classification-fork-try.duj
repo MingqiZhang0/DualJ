@@ -1,0 +1,3 @@
+function f(Irrational x, Irrational y) -> Irrational ? Rational
+    try (x * y)
+end

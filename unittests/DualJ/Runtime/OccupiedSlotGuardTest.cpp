@@ -67,7 +67,7 @@ int main() {
       "function main() -> Unit\n"
       "end\n",
       authorities);
-  ok &= expect(analysis.unitStatus == CompilationUnitCheckStatus::Valid);
+  ok &= expect(analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
   const auto preparation = prepareReferenceProgram(analysis);
 
   // CERT-G1: Copy (Int64) occupant. The guard must reject with the

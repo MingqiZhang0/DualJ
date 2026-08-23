@@ -11,5 +11,5 @@ function gcd(Int64 a, Int64 b) -> Int64
 end
 
 function main() -> Unit
-    println_int(gcd(48, 18))
+    println($"gcd(48, 18) = {gcd(48, 18)}")
 end

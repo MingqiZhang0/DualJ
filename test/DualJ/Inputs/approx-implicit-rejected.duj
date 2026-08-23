@@ -1,0 +1,3 @@
+function main() -> Unit
+    Float64 d = 42
+end

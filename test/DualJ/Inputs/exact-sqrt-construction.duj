@@ -1,0 +1,5 @@
+function main() -> Unit
+    Irrational x = sqrt(2)
+    Rational y = sqrt(4)
+    ()
+end

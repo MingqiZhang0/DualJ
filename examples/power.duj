@@ -10,5 +10,5 @@ function power(Int64 base, Int64 exponent) -> Int64
 end
 
 function main() -> Unit
-    println_int(power(3, 5))
+    println($"3^5 = {power(3, 5)}")
 end

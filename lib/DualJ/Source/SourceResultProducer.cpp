@@ -6,7 +6,11 @@
 #include <utility>
 
 #include "DualJ/Semantics/FunctionResultLifetimeProvenance.h"
+#include "DualJ/Semantics/NumericClassificationAuthority.h"
 #include "DualJ/Semantics/OwnedFunctionResultStaging.h"
+#include "DualJ/Source/ExactSqrtIntrinsic.h"
+#include "DualJ/Source/ApproximationIntrinsics.h"
+#include "DualJ/Source/OutputIntrinsics.h"
 #include "DualJ/Source/SourceAggregateConstruction.h"
 #include "DualJ/Source/SourceAggregatePublication.h"
 #include "DualJ/Source/SourceFieldRead.h"
@@ -2810,6 +2814,9 @@ private:
                                  MvmTypeKind::String),
                              node.span, TransferKind::Copy),
           demanded, reachable);
+    // N2 Gate C: interpolated String.
+    case SourceSyntaxKind::InterpolatedString:
+      return analyzeInterpolation(node, demanded, reachable, frame);
     case SourceSyntaxKind::UnitLiteral:
       return valueEffect(unitValue(node.span), demanded, reachable);
     case SourceSyntaxKind::Identifier:
@@ -3398,11 +3405,53 @@ private:
       // fresh aggregate recursively through the frozen whole-aggregate
       // Copy. The published temporary source stays distinct under
       // Copy. No Struct-specific value channel is invented.
-      if (source.binding == destination.fact.binding) {
-        addDiagnostic(frame,
-                      SourceDiagnosticKind::AssignmentTransferUnavailable,
-                      span, "aggregate self-assignment is not yet authorized");
-        return false;
+      const bool selfAssignment =
+          source.binding == destination.fact.binding;
+      if (selfAssignment && mode == AssignmentMode::Move) {
+        // D1: a whole-aggregate Move self-assignment is the nominal form of
+        // the frozen SAME-V self-transfer law. It is valid only when the
+        // current read carries owned authority. The transition is a semantic
+        // no-op over value identity, aggregate topology, and cleanup carriers:
+        // do not retire/re-establish the destination and do not run the
+        // source!=destination whole-Move kernel.
+        if (value.ownership != FunctionResultOwnership::Owned) {
+          addDiagnostic(
+              frame, SourceDiagnosticKind::AssignmentTransferUnavailable,
+              span,
+              "aggregate Move self-assignment requires owned source authority");
+          return false;
+        }
+        const auto currentValue = source.identity.exactValue();
+        if (!currentValue.has_value()) {
+          addDiagnostic(frame,
+                        SourceDiagnosticKind::AssignmentTransferUnavailable,
+                        span,
+                        "aggregate Move self-assignment lacks an exact value");
+          return false;
+        }
+        // Reuse the frozen aggregate-retirement kernel as a PURE validation
+        // certificate: it proves that this binding currently owns a coherent
+        // aggregate subtree and exactly the cleanup authority required by the
+        // authoritative type semantics. The returned retirement delta is
+        // intentionally NOT committed because SAME-V self-transfer retires
+        // nothing.
+        const auto ownershipCertificate = dualj::source::retireAggregateCleanup(
+            *typeContext_, frame.values, frame.cleanup,
+            frame.aggregateChildCleanup, frame.aggregateGraph, *currentValue,
+            source.binding);
+        if (!ownershipCertificate.has_value()) {
+          addDiagnostic(
+              frame, SourceDiagnosticKind::AssignmentTransferUnavailable,
+              span,
+              "aggregate Move self-assignment cleanup authority is inconsistent");
+          return false;
+        }
+        destination.diagnostic.reset();
+        destination.borrowedParameter.reset();
+        destination.lastMovedValue.reset();
+        establishInstalledCurrentCapability();
+        *destinationPosition = destination;
+        return true;
       }
       // A cleanup-requiring Copy aggregate would need an authoritative
       // cleanup domain for the fresh parent; v0 formation makes this
@@ -3687,7 +3736,7 @@ private:
     if (rhs.unresolved.has_value()) {
       addDiagnostic(frame, SourceDiagnosticKind::UnresolvedResultAlternatives,
                     rhs.unresolved->span,
-                    "unresolved result call cannot be assigned as an ordinary value");
+                    "unresolved result computation cannot be assigned as an ordinary value");
       rhs.incomplete = true;
     }
     Effect result;
@@ -3805,7 +3854,7 @@ private:
             addDiagnostic(frame,
                           SourceDiagnosticKind::UnresolvedResultAlternatives,
                           rhs.unresolved->span,
-                          "unresolved result call cannot initialize an ordinary binding");
+                          "unresolved result computation cannot initialize an ordinary binding");
             rhs.incomplete = true;
           }
           itemNormal = rhs.normalReachable;
@@ -3833,7 +3882,7 @@ private:
           addDiagnostic(frame,
                         SourceDiagnosticKind::UnresolvedResultAlternatives,
                         rhs.unresolved->span,
-                        "unresolved result call cannot initialize an ordinary binding");
+                        "unresolved result computation cannot initialize an ordinary binding");
           rhs.incomplete = true;
         }
         const bool uniform = !rhs.unresolved.has_value() &&
@@ -3879,7 +3928,7 @@ private:
     if (rhs.unresolved.has_value()) {
       addDiagnostic(frame, SourceDiagnosticKind::UnresolvedResultAlternatives,
                     rhs.unresolved->span,
-                    "unresolved result call cannot be a compound-assignment operand");
+                    "unresolved result computation cannot be a compound-assignment operand");
       rhs.incomplete = true;
     }
     Effect result;
@@ -4389,7 +4438,7 @@ private:
     if (lhs.unresolved.has_value()) {
       addDiagnostic(frame, SourceDiagnosticKind::UnresolvedResultAlternatives,
                     lhs.unresolved->span,
-                    "unresolved result call cannot be a binary operand");
+                    "unresolved result computation cannot be a binary operand");
       lhs.incomplete = true;
     }
     auto rhs = analyzeNode(*node.children[1], true,
@@ -4397,15 +4446,69 @@ private:
     if (rhs.unresolved.has_value()) {
       addDiagnostic(frame, SourceDiagnosticKind::UnresolvedResultAlternatives,
                     rhs.unresolved->span,
-                    "unresolved result call cannot be a binary operand");
+                    "unresolved result computation cannot be a binary operand");
       rhs.incomplete = true;
     }
     Effect result;
     const bool operandsNormal = lhs.normalReachable && rhs.normalReachable;
     std::optional<FunctionResultValueType> type;
-    if (operandsNormal && lhs.normals.size() == 1 && rhs.normals.size() == 1 &&
-        lhs.normals[0].type == rhs.normals[0].type &&
-        lhs.normals[0].type.kind == FunctionResultValueTypeKind::Mvm) {
+    // Numeric classification fork v0 (N1): a mathematically non-closed
+    // operation over the exact-real classification classes is a SECOND
+    // producer kind of the unresolved-outcome machinery. Consultation
+    // runs BEFORE the ordinary exact-type law (which would reject every
+    // classification row, mixed or not); the
+    // NumericClassificationAuthority alone decides Ordinary vs Fork vs
+    // unauthorized.
+    std::optional<Effect::UnresolvedResult> classificationFork;
+    if (operandsNormal && lhs.normals.size() == 1 &&
+        rhs.normals.size() == 1 &&
+        lhs.normals[0].type.kind == FunctionResultValueTypeKind::Mvm &&
+        rhs.normals[0].type.kind == FunctionResultValueTypeKind::Mvm &&
+        lhs.normals[0].type.mvmType.has_value() &&
+        rhs.normals[0].type.mvmType.has_value() &&
+        (isNumericClassificationClass(*lhs.normals[0].type.mvmType) ||
+         isNumericClassificationClass(*rhs.normals[0].type.mvmType))) {
+      const auto operation = [&node]()
+          -> std::optional<NumericBinaryArithmeticOperator> {
+        if (node.text == "+")
+          return NumericBinaryArithmeticOperator::Add;
+        if (node.text == "-")
+          return NumericBinaryArithmeticOperator::Subtract;
+        if (node.text == "*")
+          return NumericBinaryArithmeticOperator::Multiply;
+        // Division (partiality is a completion question) and comparisons
+        // have no classification authority in v0.
+        return std::nullopt;
+      }();
+      const auto verdict =
+          operation.has_value()
+              ? classifyNumericBinaryOperation(
+                    *operation, *lhs.normals[0].type.mvmType,
+                    *rhs.normals[0].type.mvmType)
+              : std::nullopt;
+      if (verdict.has_value()) {
+        if (verdict->isOrdinary()) {
+          type = FunctionResultValueType::mvm(verdict->ordinaryType());
+        } else {
+          // Genuine fork: exactly two NORMAL alternatives in the frozen
+          // {Rational, Irrational} presentation order; identity is
+          // set-like downstream.
+          classificationFork = Effect::UnresolvedResult{
+              {FunctionResultAlternative{
+                   FunctionResultValueType::mvm(verdict->forkFirst()),
+                   FunctionResultAlternativeRole::Normal, 0},
+               FunctionResultAlternative{
+                   FunctionResultValueType::mvm(verdict->forkSecond()),
+                   FunctionResultAlternativeRole::Normal, 1}},
+              node.span};
+        }
+      }
+      // Unauthorized (nullopt): falls through to the existing
+      // InvalidOperandType rejection below.
+    } else if (operandsNormal && lhs.normals.size() == 1 &&
+               rhs.normals.size() == 1 &&
+               lhs.normals[0].type == rhs.normals[0].type &&
+               lhs.normals[0].type.kind == FunctionResultValueTypeKind::Mvm) {
       const auto mvm = *lhs.normals[0].type.mvmType;
       const bool comparison = node.text == "<" || node.text == "<=" ||
                               node.text == "==" || node.text == "!=";
@@ -4422,7 +4525,8 @@ private:
           type = lhs.normals[0].type;
       }
     }
-    if (operandsNormal && !type.has_value()) {
+    if (operandsNormal && !type.has_value() &&
+        !classificationFork.has_value()) {
       addDiagnostic(frame, SourceDiagnosticKind::InvalidOperandType, node.span,
                     "binary operands do not have an authorized common type");
       result.incomplete = true;
@@ -4431,10 +4535,104 @@ private:
     rhs.normals.clear();
     mergeAbrupt(result, std::move(lhs));
     mergeAbrupt(result, std::move(rhs));
+    if (classificationFork.has_value()) {
+      // EXACT mirror of the analyzeCall nontrivial-contract block: every
+      // downstream consumer (tail, return, try, handle, discard, and the
+      // ordinary value-context rejections) is producer-kind-agnostic and
+      // pattern-matches only the alternative set.
+      result.normalReachable = reachable && operandsNormal;
+      result.unresolved = *classificationFork;
+      // TD-05: the same canonical descriptor is what the handler adapter
+      // consumes; there is no second protocol representation.
+      result.declaredProtocol = result.unresolved;
+      if (!demanded) {
+        addDiagnostic(
+            frame, SourceDiagnosticKind::UnresolvedResultAlternatives,
+            node.span,
+            "numeric classification fork has unresolved result alternatives; use handle, discard, or exact direct forwarding");
+        result.incomplete = true;
+      }
+      return result;
+    }
     result.normalReachable = reachable && operandsNormal && type.has_value();
     if (result.normalReachable && demanded)
       result.normals.push_back(
           registerOwnedValue(frame, *type, node.span, TransferKind::Copy));
+    return result;
+  }
+
+  // N2 Gate C: interpolated String `$"..."`. Holes are ordinary
+  // expressions evaluated strictly left-to-right (EO-0), each demanded.
+  // Every hole must produce exactly one NORMAL value of a printable
+  // type (the ONE printable domain, shared with the print/println
+  // intrinsics); an unresolved fork in a hole is rejected through the
+  // SAME UnresolvedResultAlternatives diagnostic family as a nested
+  // result call — interpolation never becomes an implicit handler.
+  // The interpolation result is one fresh owned String value (ordinary
+  // String lifetime; the per-evaluation minting happens at runtime).
+  [[nodiscard]] Effect analyzeInterpolation(const SourceSyntaxNode &node,
+                                            bool demanded, bool reachable,
+                                            Frame &frame) {
+    Effect result;
+    bool continuation = reachable;
+    for (const auto &child : node.children) {
+      auto hole = analyzeNode(*child, true, continuation, frame);
+      if (hole.unresolved.has_value()) {
+        addDiagnostic(frame, SourceDiagnosticKind::UnresolvedResultAlternatives,
+                      hole.unresolved->span,
+                      "interpolation hole must be resolved at its own "
+                      "callable boundary");
+        hole.incomplete = true;
+      }
+      continuation = continuation && hole.normalReachable;
+      if (hole.normals.size() == 1) {
+        const auto &holeValue = hole.normals.front();
+        if (holeValue.type.kind != FunctionResultValueTypeKind::Mvm ||
+            !holeValue.type.mvmType.has_value() ||
+            !isPrintableV0(*holeValue.type.mvmType)) {
+          addDiagnostic(frame, SourceDiagnosticKind::CallArgumentMismatch,
+                        child->span,
+                        "interpolation hole type is not printable in v0");
+          hole.incomplete = true;
+        }
+        // The interpolation consumes hole TEMPORARIES at runtime (the
+        // presentation observes them, then they are discharged) — mirror
+        // the CallerRetains call-argument boundary: deactivate the
+        // caller-owned cleanup obligation of evaluation-produced holes.
+        // Named-binding holes are untouched (interpolation never
+        // consumes bindings).
+        if (holeValue.sourceValue.has_value()) {
+          const bool named =
+              holeValue.sourceBinding.has_value() &&
+              findNamedBindingById(frame, *holeValue.sourceBinding) !=
+                  nullptr;
+          if (!named)
+            for (auto &obligation : frame.cleanup)
+              if (obligation.value == *holeValue.sourceValue &&
+                  obligation.active)
+                obligation.active = false;
+        }
+      } else if (hole.normalReachable) {
+        hole.incomplete = true;
+      }
+      hole.normals.clear();
+      mergeAbrupt(result, std::move(hole));
+    }
+    result.normalReachable = continuation;
+    // Trivial single-NORMAL String protocol, mirroring an ordinary
+    // String-producing expression.
+    result.declaredProtocol = Effect::UnresolvedResult{
+        {FunctionResultAlternative{
+            FunctionResultValueType::mvm(
+                SemanticType::builtin(BuiltinTypeKind::String)),
+            FunctionResultAlternativeRole::Normal, 0}},
+        node.span};
+    if (demanded)
+      result.normals.push_back(registerOwnedValue(
+          frame,
+          FunctionResultValueType::mvm(
+              SemanticType::builtin(BuiltinTypeKind::String)),
+          node.span, TransferKind::Copy));
     return result;
   }
 
@@ -4525,12 +4723,121 @@ private:
                                 std::nullopt, {}};
     if (lexicalCallee != nullptr &&
         lexicalCallee->kind == SourceLexicalResolutionKind::LexicalSymbol &&
-        lexicalCallee->symbol.has_value())
+        lexicalCallee->symbol.has_value()) {
       resolved = callAuthority_.resolveInternal(
           *lexicalCallee->symbol, argumentTypes, node.span);
-    else
-      resolved = callAuthority_.resolveExternal(
-          node.text, argumentTypes, node.span);
+    } else {
+      // N1.4 exact-sqrt construction intrinsic: consulted ONLY when the
+      // callee did not resolve to a user-declared function (the
+      // host-callable shadowing law). The ONE shared predicate decides;
+      // the result class is computed from the literal value by the
+      // compiler-owned construction authority — never by any expected
+      // type downstream.
+      const auto intrinsic = classifyExactSqrtCall(node);
+      if (intrinsic.kind ==
+          ExactSqrtCallClassification::Kind::Constructible) {
+        result.normalReachable = continuation;
+        // Trivial single-NORMAL protocol, mirroring an ordinary call:
+        // the handler adapter can reject it like any trivial call.
+        result.declaredProtocol = Effect::UnresolvedResult{
+            {FunctionResultAlternative{
+                FunctionResultValueType::mvm(intrinsic.resultClass),
+                FunctionResultAlternativeRole::Normal, 0}},
+            node.span};
+        if (demanded)
+          result.normals.push_back(registerOwnedValue(
+              frame, FunctionResultValueType::mvm(intrinsic.resultClass),
+              node.span, TransferKind::Copy));
+        return result;
+      }
+      if (intrinsic.kind ==
+          ExactSqrtCallClassification::Kind::InvalidArgument) {
+        addDiagnostic(frame, SourceDiagnosticKind::CallArgumentMismatch,
+                      node.span,
+                      "exact sqrt construction requires one nonnegative "
+                      "Int64 literal argument");
+        result.incomplete = true;
+        return result;
+      }
+      // N2 Gate B output intrinsics: print/println with one printable
+      // argument produce Unit. The callee did not resolve to a
+      // user-declared function (the shadowing law); the ONE shared
+      // predicate decides printability from the argument's
+      // already-computed result type. The trivial single-NORMAL Unit
+      // protocol mirrors an ordinary Unit-returning call.
+      const auto output = classifyOutputCall(
+          node, argumentTypes.size() == 1 &&
+                        argumentTypes.front().kind ==
+                            FunctionResultValueTypeKind::Mvm
+                    ? argumentTypes.front().mvmType
+                    : std::nullopt);
+      if (output.kind == OutputCallClassification::Kind::Printable) {
+        result.normalReachable = continuation;
+        result.declaredProtocol = Effect::UnresolvedResult{
+            {FunctionResultAlternative{FunctionResultValueType::unit(),
+                                       FunctionResultAlternativeRole::Normal,
+                                       0}},
+            node.span};
+        if (demanded)
+          result.normals.push_back(unitValue(node.span));
+        return result;
+      }
+      if (output.kind == OutputCallClassification::Kind::InvalidArity) {
+        addDiagnostic(frame, SourceDiagnosticKind::CallArgumentMismatch,
+                      node.span,
+                      "print/println require exactly one argument");
+        result.incomplete = true;
+        return result;
+      }
+      if (output.kind == OutputCallClassification::Kind::NotPrintable) {
+        addDiagnostic(frame, SourceDiagnosticKind::CallArgumentMismatch,
+                      node.span,
+                      "print/println argument type is not printable in v0");
+        result.incomplete = true;
+        return result;
+      }
+      // Approximation Gate: approx.float32 / approx.float64 with one
+      // exact-domain argument produce the floating target type. The
+      // trivial single-NORMAL protocol mirrors an ordinary call. The
+      // source value is OBSERVED (CallerRetains), never consumed.
+      const auto approx = classifyApproxCall(
+          node, argumentTypes.size() == 1 &&
+                        argumentTypes.front().kind ==
+                            FunctionResultValueTypeKind::Mvm
+                    ? argumentTypes.front().mvmType
+                    : std::nullopt);
+      if (approx.kind == ApproxCallClassification::Kind::Approximable) {
+        result.normalReachable = continuation;
+        result.declaredProtocol = Effect::UnresolvedResult{
+            {FunctionResultAlternative{
+                FunctionResultValueType::mvm(approx.target),
+                FunctionResultAlternativeRole::Normal, 0}},
+            node.span};
+        if (demanded)
+          result.normals.push_back(registerOwnedValue(
+              frame, FunctionResultValueType::mvm(approx.target), node.span,
+              TransferKind::Copy));
+        return result;
+      }
+      if (approx.kind == ApproxCallClassification::Kind::InvalidArity) {
+        addDiagnostic(frame, SourceDiagnosticKind::CallArgumentMismatch,
+                      node.span,
+                      "approx.float32/approx.float64 require exactly one "
+                      "argument");
+        result.incomplete = true;
+        return result;
+      }
+      if (approx.kind == ApproxCallClassification::Kind::NotApproximable) {
+        addDiagnostic(frame, SourceDiagnosticKind::CallArgumentMismatch,
+                      node.span,
+                      "approx.* requires one exact numeric argument "
+                      "(Int64, Rational, or Irrational)");
+        result.incomplete = true;
+        return result;
+      }
+      resolved = callAuthority_.resolveExternal(node.text, argumentTypes,
+                                                node.span);
+    }
     if (resolved.status != CallableResolutionStatus::Resolved ||
         !resolved.callable.has_value()) {
       SourceDiagnosticKind resolutionDiagnostic =

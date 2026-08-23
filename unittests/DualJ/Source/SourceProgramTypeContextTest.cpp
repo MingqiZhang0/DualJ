@@ -678,17 +678,17 @@ function main() -> Float64
 end
 )duj",
       authorities);
-  bool ok = expect(legal.analysis.typeContext != nullptr);
+  bool ok = expect(legal.analysis().typeContext != nullptr);
   ok &= expect(
-      legal.analysis.typeContext->nominalFormationSucceeded());
+      legal.analysis().typeContext->nominalFormationSucceeded());
   const auto* position =
-      legal.analysis.typeContext->findNominalType("Position");
+      legal.analysis().typeContext->findNominalType("Position");
   ok &= expect(position != nullptr);
-  ok &= expect(legal.analysis.typeContext
+  ok &= expect(legal.analysis().typeContext
                    ->typeSemantics(
                        SemanticType::nominal(position->instance))
                    .has_value());
-  ok &= expect(legal.unitStatus == CompilationUnitCheckStatus::Valid);
+  ok &= expect(legal.unitStatus() == CompilationUnitCheckStatus::Valid);
 
   const auto recursive = analyzeDualJSourceProgramSemantics(R"duj(struct Node
   Node next
@@ -700,8 +700,8 @@ end
 )duj",
       authorities);
   ok &= expect(
-      !recursive.analysis.typeContext->nominalFormationSucceeded());
-  ok &= expect(recursive.unitStatus ==
+      !recursive.analysis().typeContext->nominalFormationSucceeded());
+  ok &= expect(recursive.unitStatus() ==
                CompilationUnitCheckStatus::Invalid);
   return ok;
 }

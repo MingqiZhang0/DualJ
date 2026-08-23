@@ -71,13 +71,9 @@ std::size_t assertionCount = 0;
 // implements, captured for deterministic assertions.
 class CapturedSink final : public RuntimeOutputSink {
 public:
-  void writeInt64(std::int64_t value) override {
-    captured += std::to_string(value);
-    captured.push_back('\n');
-  }
-  void writeUtf8Line(std::string_view bytes) override {
+  // Gate B.1: the ONE output primitive.
+  void writeUtf8(std::string_view bytes) override {
     captured.append(bytes.data(), bytes.size());
-    captured.push_back('\n');
   }
   std::string captured;
 };
@@ -108,20 +104,7 @@ struct ProgramRun {
   auto analysis =
       analyzeDualJSourceProgramSemantics(source, authorities);
   CapturedSink sink;
-  std::vector<ReferenceHostCallableBinding> bindings;
-  for (const auto &declaration : hostDeclarations) {
-    if (declaration.identity == printlnIntExternalCallableId())
-      bindings.push_back(ReferenceHostCallableBinding{
-          declaration,
-          [&sink](std::int64_t value) { sink.writeInt64(value); }, {}});
-    if (declaration.identity == printlnExternalCallableId())
-      bindings.push_back(ReferenceHostCallableBinding{
-          declaration, {},
-          [&sink](std::string_view bytes) {
-            sink.writeUtf8Line(bytes);
-          }});
-  }
-  auto preparation = prepareReferenceProgram(analysis, bindings);
+  auto preparation = prepareReferenceProgram(analysis, {}, &sink);
   const ReferenceEngineCapabilityAuthority capability{preparation};
   auto readiness = analyzeProgramExecutionReadiness(
       analysis, SourceEntrySelectionRequest::defaultRootMain(),
@@ -156,7 +139,7 @@ struct ProgramRun {
 [[nodiscard]] std::optional<CallableSymbolId>
 findSymbol(const SourceProgramSemanticAnalysis &program,
            std::string_view name) {
-  for (const auto &declaration : program.analysis.program.lexical.declarations)
+  for (const auto &declaration : program.analysis().program.lexical.declarations)
     if (declaration.kind == SourceLexicalDeclarationKind::FunctionSymbol &&
         declaration.name == name && declaration.symbol.has_value())
       return declaration.symbol;
@@ -248,7 +231,7 @@ function conditional_local() -> Int64
 end
 
 function main() -> Unit
-    println_int(fibonacci(10))
+    println(fibonacci(10))
 end
 )duj";
 
@@ -264,7 +247,7 @@ int main() {
   // into an occupied slot".
   {
     const auto run = runFixture();
-    ok &= expect(run.analysis.unitStatus ==
+    ok &= expect(run.analysis.unitStatus() ==
                  CompilationUnitCheckStatus::Valid);
     ok &= expect(run.readiness.ready());
     ok &= expect(run.execution.isNormal());
@@ -328,7 +311,7 @@ int main() {
         "        c = c + 1\n"
         "    end\n"
         "end\n");
-    ok &= expect(run.analysis.unitStatus ==
+    ok &= expect(run.analysis.unitStatus() ==
                  CompilationUnitCheckStatus::Valid);
     ok &= expect(run.execution.isNormal());
     ok &= expect(countTrace(run, ReferenceTraceEventKind::Cleanup) == 3);
@@ -352,7 +335,7 @@ int main() {
         "        i = i + 1\n"
         "    end\n"
         "end\n");
-    ok &= expect(run.analysis.unitStatus ==
+    ok &= expect(run.analysis.unitStatus() ==
                  CompilationUnitCheckStatus::Valid);
     ok &= expect(run.execution.isNormal());
     ok &= expect(countTrace(run, ReferenceTraceEventKind::Cleanup) == 2);
@@ -378,7 +361,7 @@ int main() {
         "function main() -> Unit\n"
         "    f()\n"
         "end\n");
-    ok &= expect(run.analysis.unitStatus ==
+    ok &= expect(run.analysis.unitStatus() ==
                  CompilationUnitCheckStatus::Valid);
     ok &= expect(run.readiness.ready());
     ok &= expect(run.execution.isNormal());
@@ -406,7 +389,7 @@ int main() {
         "function main() -> Unit\n"
         "    f()\n"
         "end\n");
-    ok &= expect(run.analysis.unitStatus ==
+    ok &= expect(run.analysis.unitStatus() ==
                  CompilationUnitCheckStatus::Valid);
     ok &= expect(run.readiness.ready());
     ok &= expect(run.execution.isNormal());
@@ -436,7 +419,7 @@ int main() {
         "function main() -> Unit\n"
         "    f()\n"
         "end\n");
-    ok &= expect(run.analysis.unitStatus ==
+    ok &= expect(run.analysis.unitStatus() ==
                  CompilationUnitCheckStatus::Valid);
     ok &= expect(run.readiness.ready());
     ok &= expect(run.execution.isNormal());

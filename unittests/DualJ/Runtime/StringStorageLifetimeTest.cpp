@@ -60,8 +60,7 @@ struct HostObservation {
 
 class CapturedSink final : public RuntimeOutputSink {
 public:
-  void writeInt64(std::int64_t) override {}
-  void writeUtf8Line(std::string_view) override {}
+  void writeUtf8(std::string_view) override {}
 };
 
 struct ProgramRun {
@@ -88,22 +87,14 @@ struct ProgramRun {
   auto analysis =
       analyzeDualJSourceProgramSemantics(source, authorities);
   CapturedSink sink;
-  std::vector<ReferenceHostCallableBinding> bindings;
-  for (const auto &declaration : hostDeclarations) {
-    if (declaration.identity == printlnIntExternalCallableId())
-      bindings.push_back(ReferenceHostCallableBinding{
-          declaration, [&sink](std::int64_t) {}, {}});
-    if (declaration.identity == printlnExternalCallableId())
-      bindings.push_back(ReferenceHostCallableBinding{
-          declaration, {}, [&sink](std::string_view) {}});
-  }
-  auto preparation = prepareReferenceProgram(analysis, bindings);
+  auto preparation = prepareReferenceProgram(analysis, {}, &sink);
   const ReferenceEngineCapabilityAuthority capability{preparation};
   auto readiness = analyzeProgramExecutionReadiness(
       analysis, SourceEntrySelectionRequest::defaultRootMain(),
       capability);
   HostObservation observation;
   ReferenceExecutionControls controls;
+  controls.traceEnabled = true;
   controls.hostCallObserver = [&](const RuntimeValueStore &store,
                                   const ReferenceCleanupLedger &ledger) {
     observation.calls.push_back(observe(store, ledger));
@@ -142,7 +133,7 @@ int main() {
     auto run = runProgram(
         "function main() -> Unit\n"
         "    s = \"literal\"\n"
-        "    println_int(0)\n"
+        "    println(0)\n"
         "end\n");
     ok &= expect(run.execution.isNormal());
     ok &= expect(run.observation.calls.size() == 1);
@@ -160,7 +151,7 @@ int main() {
         "function main() -> Unit\n"
         "    a = \"x\"\n"
         "    b = a\n"
-        "    println_int(0)\n"
+        "    println(0)\n"
         "end\n");
     ok &= expect(run.execution.isNormal());
     ok &= expect(run.observation.calls.size() == 1);
@@ -192,7 +183,7 @@ int main() {
         "function main() -> Unit\n"
         "    s = \"first\"\n"
         "    s = \"second\"\n"
-        "    println_int(0)\n"
+        "    println(0)\n"
         "end\n");
     ok &= expect(run.execution.isNormal());
     ok &= expect(run.observation.calls.size() == 1);
@@ -210,7 +201,7 @@ int main() {
         "\n"
         "function main() -> Unit\n"
         "    helper()\n"
-        "    println_int(0)\n"
+        "    println(0)\n"
         "end\n");
     ok &= expect(run.execution.isNormal());
     ok &= expect(run.observation.calls.size() == 1);
@@ -227,7 +218,7 @@ int main() {
         "    while s = \"temp\"; true\n"
         "        break\n"
         "    end\n"
-        "    println_int(0)\n"
+        "    println(0)\n"
         "end\n");
     ok &= expect(run.execution.isNormal());
     ok &= expect(run.observation.calls[0].liveStrings == 1);
@@ -244,7 +235,7 @@ int main() {
         "        c = c + 1\n"
         "        continue\n"
         "    end\n"
-        "    println_int(0)\n"
+        "    println(0)\n"
         "end\n");
     ok &= expect(run.execution.isNormal());
     ok &= expect(run.observation.calls[0].liveStrings == 1);
@@ -274,7 +265,7 @@ int main() {
         "    while s = \"temp\"; false\n"
         "        s = \"never\"\n"
         "    end\n"
-        "    println_int(0)\n"
+        "    println(0)\n"
         "end\n");
     ok &= expect(run.execution.isNormal());
     ok &= expect(run.observation.calls[0].liveStrings == 1);
@@ -308,12 +299,12 @@ int main() {
         "        t = \"temp\"\n"
         "        t = \"temp2\"\n"
         "        if c == 100\n"
-        "            println_int(0)\n"
+        "            println(0)\n"
         "        end\n"
         "        c = c + 1\n"
         "    end\n"
         "end\n");
-    ok &= expect(run.analysis.unitStatus ==
+    ok &= expect(run.analysis.unitStatus() ==
                  CompilationUnitCheckStatus::Valid);
     ok &= expect(run.execution.isNormal());
     ok &= expect(run.observation.calls.size() == 1);
@@ -329,6 +320,202 @@ int main() {
     // Ledger metadata is bounded (active duties + retired window):
     ok &= expect(run.observation.final.ledgerEntries <=
                  ReferenceCleanupLedger::kRetiredTombstoneWindow + 1);
+  }
+
+
+  // L: a fresh String literal borrowed directly by a host call is an
+  // evaluation-owned temporary. It stays live, with one active temporary
+  // cleanup duty, through the host boundary and is discharged immediately
+  // after the borrow ends.
+  {
+    auto run = runProgram(
+        "function main() -> Unit\n"
+        "    println(\"hello\")\n"
+        "end\n");
+    ok &= expect(run.analysis.unitStatus() ==
+                 CompilationUnitCheckStatus::Valid);
+    ok &= expect(run.readiness.ready());
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.observation.calls.size() == 1);
+    ok &= expect(run.observation.calls[0].liveStrings == 1);
+    ok &= expect(run.observation.calls[0].activeDuties == 1);
+    ok &= expect(run.observation.sawFinal);
+    ok &= expect(run.observation.final.liveStrings == 0);
+    ok &= expect(run.observation.final.activeDuties == 0);
+    ok &= expect(countTrace(run, ReferenceTraceEventKind::Cleanup) == 1);
+  }
+
+  // M: the same temporary-lifetime law holds across a user callable's
+  // CallerRetains boundary. The callee borrows; it never becomes the cleanup
+  // carrier, and the caller-side temporary is retired after the call returns.
+  {
+    auto run = runProgram(
+        "function show(String s) -> Unit\n"
+        "    println(s)\n"
+        "end\n"
+        "\n"
+        "function main() -> Unit\n"
+        "    show(\"hello\")\n"
+        "end\n");
+    ok &= expect(run.analysis.unitStatus() ==
+                 CompilationUnitCheckStatus::Valid);
+    ok &= expect(run.readiness.ready());
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.observation.calls.size() == 1);
+    ok &= expect(run.observation.calls[0].liveStrings == 1);
+    ok &= expect(run.observation.calls[0].activeDuties == 1);
+    ok &= expect(run.observation.final.liveStrings == 0);
+    ok &= expect(run.observation.final.activeDuties == 0);
+    ok &= expect(countTrace(run, ReferenceTraceEventKind::Cleanup) == 1);
+  }
+
+  // N: a cleanup-bearing evaluation temporary produced by a non-tail
+  // statement is not propagated to the next statement. Its temporary lifetime
+  // ends at that statement boundary; no live payload or active duty survives
+  // program termination.
+  {
+    auto run = runProgram(
+        "function main() -> Unit\n"
+        "    \"orphan\"\n"
+        "    ()\n"
+        "end\n");
+    ok &= expect(run.analysis.unitStatus() ==
+                 CompilationUnitCheckStatus::Valid);
+    ok &= expect(run.readiness.ready());
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.observation.sawFinal);
+    ok &= expect(run.observation.final.liveStrings == 0);
+    ok &= expect(run.observation.final.activeDuties == 0);
+    ok &= expect(countTrace(run, ReferenceTraceEventKind::Cleanup) == 1);
+  }
+
+  // O: a loop statement is Unit-valued. If its body completes normally with
+  // an evaluation-owned String as the final body value, that value must be
+  // discharged at the back-edge rather than accumulating across iterations.
+  {
+    auto run = runProgram(
+        "function main() -> Unit\n"
+        "    Int64 i = 0\n"
+        "    while i < 3\n"
+        "        if true\n"
+        "            i += 1\n"
+        "            \"body-temp\"\n"
+        "        else\n"
+        "            \"never\"\n"
+        "        end\n"
+        "    end\n"
+        "end\n");
+    ok &= expect(run.analysis.unitStatus() ==
+                 CompilationUnitCheckStatus::Valid);
+    ok &= expect(run.readiness.ready());
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.observation.final.liveStrings == 0);
+    ok &= expect(run.observation.final.activeDuties == 0);
+    ok &= expect(countTrace(run, ReferenceTraceEventKind::Cleanup) == 3);
+  }
+
+  // P: repeated borrowed String temporaries remain storage-bounded. Exactly
+  // one payload/duty is live at each host observation, final live state is
+  // empty, and retired cleanup metadata remains within the ledger tombstone
+  // window even though historical value identities keep growing.
+  {
+    auto run = runProgram(
+        "function main() -> Unit\n"
+        "    Int64 i = 0\n"
+        "    while i < 5000\n"
+        "        println(\"temp\")\n"
+        "        i += 1\n"
+        "    end\n"
+        "end\n");
+    ok &= expect(run.analysis.unitStatus() ==
+                 CompilationUnitCheckStatus::Valid);
+    ok &= expect(run.readiness.ready());
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.observation.calls.size() == 5000);
+    ok &= expect(!run.observation.calls.empty() &&
+                 run.observation.calls.front().liveStrings == 1 &&
+                 run.observation.calls.front().activeDuties == 1);
+    ok &= expect(!run.observation.calls.empty() &&
+                 run.observation.calls.back().liveStrings == 1 &&
+                 run.observation.calls.back().activeDuties == 1);
+    ok &= expect(run.observation.final.liveStrings == 0);
+    ok &= expect(run.observation.final.activeDuties == 0);
+    ok &= expect(run.observation.final.retainedIdentities >= 5000);
+    ok &= expect(run.observation.final.ledgerEntries <=
+                 ReferenceCleanupLedger::kRetiredTombstoneWindow + 1);
+    ok &= expect(countTrace(run, ReferenceTraceEventKind::Cleanup) == 5000);
+  }
+
+  // Q: a staged Move result passed to a consuming parameter transfers its
+  // cleanup carrier at the call boundary. The callee result first lives under
+  // kTemporaryCarrier; the consuming parameter adopts the SAME String and must
+  // become the ledger carrier before the callee frame can retire it.
+  {
+    auto run = runProgram(
+        "function make() -> String\n"
+        "    \"staged\"\n"
+        "end\n"
+        "\n"
+        "function sink(consuming String s) -> Unit\n"
+        "    println(s)\n"
+        "end\n"
+        "\n"
+        "function main() -> Unit\n"
+        "    sink(make())\n"
+        "end\n");
+    ok &= expect(run.analysis.unitStatus() ==
+                 CompilationUnitCheckStatus::Valid);
+    ok &= expect(run.readiness.ready());
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.observation.calls.size() == 1);
+    ok &= expect(run.observation.calls[0].liveStrings == 1);
+    ok &= expect(run.observation.calls[0].activeDuties == 1);
+    ok &= expect(run.observation.sawFinal);
+    ok &= expect(run.observation.final.liveStrings == 0);
+    ok &= expect(run.observation.final.activeDuties == 0);
+    ok &= expect(countTrace(run, ReferenceTraceEventKind::Cleanup) == 1);
+  }
+
+  // R: argument evaluation is transactional with respect to temporary
+  // ownership. If a later `try` argument propagates an ERROR before the call
+  // boundary commits, cleanup-bearing temporaries produced by earlier
+  // arguments are discharged; direct binding reads remain untouched.
+  {
+    auto run = runProgram(
+        "function make() -> String\n"
+        "    \"first\"\n"
+        "end\n"
+        "\n"
+        "function fail() -> Int64 ? String!\n"
+        "    \"error\"\n"
+        "end\n"
+        "\n"
+        "function use(String s, Int64 x) -> Unit\n"
+        "    println(s)\n"
+        "end\n"
+        "\n"
+        "function wrapper() -> Unit ? String!\n"
+        "    use(make(), try fail())\n"
+        "end\n"
+        "\n"
+        "function main() -> Unit\n"
+        "    handle wrapper()\n"
+        "    case Unit\n"
+        "        ()\n"
+        "    case String!\n"
+        "        ()\n"
+        "    end\n"
+        "end\n");
+    ok &= expect(run.analysis.unitStatus() ==
+                 CompilationUnitCheckStatus::Valid);
+    ok &= expect(run.readiness.ready());
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.observation.sawFinal);
+    ok &= expect(run.observation.final.liveStrings == 0);
+    ok &= expect(run.observation.final.activeDuties == 0);
+    // One cleanup for the abandoned first argument and one for the propagated
+    // String ERROR handled without a binder.
+    ok &= expect(countTrace(run, ReferenceTraceEventKind::Cleanup) == 2);
   }
 
   if (!ok)

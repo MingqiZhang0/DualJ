@@ -90,6 +90,18 @@ enum class SourceTokenKind : std::uint8_t {
   Question,
   Bang,
   Dot,
+  // N2 Gate C: interpolated String `$"..."`. Structured tokenization, no
+  // textual rewriting: Start marks the opening `$"` (empty text);
+  // Middle carries the decoded literal segment BEFORE one hole; End
+  // carries the decoded literal segment after the last hole and closes
+  // the string. Hole expressions appear as ordinary tokens between
+  // Middle/End tokens (the hole braces are consumed by the scanner and
+  // never emitted). Escape decoding inside literal segments is the SAME
+  // decoder as ordinary String literals, plus `{{`/`}}` for literal
+  // braces.
+  InterpolatedStringStart,
+  InterpolatedStringMiddle,
+  InterpolatedStringEnd,
   Unknown,
 };
 
@@ -129,6 +141,11 @@ enum class SourceSyntaxDiagnosticKind : std::uint8_t {
   RawNewlineInStringLiteral,
   UnknownStringEscape,
   InvalidStringLiteralUtf8,
+  // N2 Gate C interpolated String diagnostics (structural source
+  // errors, same disposition family as the String literal ones).
+  UnterminatedInterpolatedString,
+  LoneClosingBraceInInterpolation,
+  EmptyInterpolationHole,
 };
 
 struct SourceSyntaxDiagnostic {
@@ -233,6 +250,12 @@ enum class SourceSyntaxKind : std::uint8_t {
   // String v0: node.text is the DECODED, UTF-8-validated payload; the
   // span covers the full quoted region for diagnostics.
   StringLiteral,
+  // N2 Gate C: interpolated String `$"..."`. children are the hole
+  // expressions in source order; stringSegments are the decoded literal
+  // segments (exactly children.size() + 1 entries). The node's semantic
+  // type is an ordinary String: interpolation CONSTRUCTS a value, it is
+  // not an output form.
+  InterpolatedString,
   UnitLiteral,
   Identifier,
   MathematicalVariable,
@@ -323,6 +346,11 @@ struct SourceSyntaxNode {
   // The parser guarantees exactly one entry per call argument; the
   // callee expression is never an intent slot.
   std::vector<SourceCallArgumentIntentSyntax> argumentIntents;
+  // InterpolatedString only: the decoded literal segments, parallel to
+  // the holes (children): exactly children.size() + 1 entries; segment i
+  // precedes hole i. Carries DECODED text only — escapes and {{/}} were
+  // resolved by the scanner; nothing downstream re-parses spelling.
+  std::vector<std::string> stringSegments;
   std::vector<std::unique_ptr<SourceSyntaxNode>> children;
   bool blockForm = false;
   // While only: the one-time header initializer of the two-clause form

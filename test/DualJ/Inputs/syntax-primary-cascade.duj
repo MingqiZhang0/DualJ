@@ -3,4 +3,4 @@ function helper(Int64 x) -> Int64
 end
 
 function main() -> Unit
-  println_int(helper(41))
+  println(helper(41))

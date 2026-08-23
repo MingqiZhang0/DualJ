@@ -12,6 +12,9 @@
 // CHECK-HELP: dualj check <file.duj>           analyze a source file for semantic validity{{$}}
 // CHECK-HELP: dualj run <file.duj>             execute main() with the reference engine{{$}}
 // CHECK-HELP: dualj etu=<unit> run <file.duj>  execute with a fixed execution-time display unit{{$}}
+// CHECK-HELP: dualj create <file.duj>          create a new empty DualJ source file{{$}}
+// CHECK-HELP: dualj create -d <file.duj>       create a source file with the default main function{{$}}
+// CHECK-HELP: dualj c [-d] <file.duj>          alias of dualj create{{$}}
 // CHECK-HELP: dualj --help                     show this help{{$}}
 // CHECK-HELP: dualj --where                    print the path of the running DualJ executable{{$}}
 // CHECK-HELP: dualj --version                  show the tool version{{$}}
@@ -46,9 +49,10 @@
 // CHECK-HELP:  8  execution cancelled by the host{{$}}
 // CHECK-HELP:  9  semantic analysis unavailable{{$}}
 // CHECK-HELP: 10  log file could not be created or written{{$}}
+// CHECK-HELP: 11  source file could not be created{{$}}
 // The exact three-line version block, in order, whole lines, with
 // exact whitespace (the two spaces before "Mingqi" are required).
-// CHECK-VERSION: dualj 0.0.1{{$}}
+// CHECK-VERSION: dualj 0.0.2{{$}}
 // CHECK-VERSION: Internal development release. Features, behavior, and interfaces are subject to change.{{$}}
 // CHECK-VERSION: 2026.08.18  Mingqi Zhang{{$}}
 // CHECK-WELCOME: Welcome to DualJ.{{$}}

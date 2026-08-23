@@ -54,6 +54,14 @@ config.substitutions.append(
 # Tweak the PATH to include the tools dir.
 llvm_config.with_environment("PATH", config.llvm_tools_dir, append_path=True)
 
+# N1.4: the optional exact-algebraic backend changes EXECUTION
+# capability only (never source semantics); lit expectations that depend
+# on executability are gated on these features.
+if getattr(config, "dualj_exact_backend", False):
+    config.available_features.add("exact-backend")
+else:
+    config.available_features.add("no-exact-backend")
+
 tool_dirs = [config.standalone_tools_dir, config.llvm_tools_dir]
 tools = [
     "dualj",

@@ -5,7 +5,7 @@ end
 function main() -> Unit
     result choose()
     case Int64 value
-        println_int(value)
+        println(value)
     case String! error
         println(error)
     end

@@ -17,6 +17,9 @@
 //   stringOwnershipAndInvalidOperators
 //     UTF-8 String output, borrow, Consume SAME-V evidence, cleanup, and the
 //     SourceInvalid (not NotExec) status of every String binary family.
+//   moveSelfAssignmentPreservesCarrier
+//     Direct Move self-assignment is a transactional SAME-V transfer: no
+//     premature cleanup/Consume, payload survives, and scope exit cleans once.
 //   unitDiscardTailAndControl
 //     Unit, empty/bare return, typed reinitialization, discard expression and
 //     tail/non-tail/nested-branch discard blocks, explicit results, and
@@ -29,8 +32,10 @@
 //     unreachable unsupported callables, for iteration, external binding,
 //     and unsupported runtime-type reasons.
 //   faultProvenanceAndApiMisuse
-//     Cross-analysis provenance, arity/type/unknown-symbol misuse, and forged
-//     unsupported entry certificates all fail as EngineFault.
+//     Cross-analysis provenance, arity/type/unknown-symbol misuse, and
+//     compile-time non-forgeability of readiness certificates (N1.5.1:
+//     the certificate is a closed value type, so the historical forged-
+//     certificate EngineFault case is no longer expressible).
 //   budgetOutcomes
 //     ResourceExhaustion, HostCancellation, and unbounded normal completion.
 //   deterministicExecution
@@ -54,6 +59,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 using namespace dualj::runtime;
@@ -127,12 +133,12 @@ analyze(std::string_view source,
 [[nodiscard]] std::optional<CallableSymbolId>
 symbol(const SourceProgramSemanticAnalysis &program, std::string_view name,
        bool rootOnly = true) {
-  for (const auto &declaration : program.analysis.program.lexical.declarations) {
+  for (const auto &declaration : program.analysis().program.lexical.declarations) {
     if (declaration.kind != SourceLexicalDeclarationKind::FunctionSymbol ||
         declaration.name != name || !declaration.symbol)
       continue;
     const auto *scope =
-        program.analysis.program.lexical.findScope(declaration.scope);
+        program.analysis().program.lexical.findScope(declaration.scope);
     if (scope == nullptr)
       continue;
     if (rootOnly && scope->kind != SourceLexicalScopeKind::ProgramRoot)
@@ -168,13 +174,10 @@ intResult(const ReferenceProgramPreparation &preparation,
 
 class CapturedSink final : public RuntimeOutputSink {
 public:
-  void writeInt64(std::int64_t value) override {
-    output += std::to_string(value);
-    output.push_back('\n');
-  }
-  void writeUtf8Line(std::string_view bytes) override {
+  // Gate B.1: the ONE output primitive. println_int is gone; all output
+  // (Int64 included) arrives as presented text.
+  void writeUtf8(std::string_view bytes) override {
     output.append(bytes.data(), bytes.size());
-    output.push_back('\n');
   }
   std::string output;
 };
@@ -194,18 +197,7 @@ struct HostedRun {
                                                declarations};
   auto analysis = analyzeDualJSourceProgramSemantics(source, authorities);
   CapturedSink sink;
-  std::vector<ReferenceHostCallableBinding> bindings;
-  for (const auto &declaration : declarations) {
-    if (declaration.identity == printlnIntExternalCallableId())
-      bindings.push_back(ReferenceHostCallableBinding{
-          declaration,
-          [&sink](std::int64_t value) { sink.writeInt64(value); }, {}});
-    if (declaration.identity == printlnExternalCallableId())
-      bindings.push_back(ReferenceHostCallableBinding{
-          declaration, {},
-          [&sink](std::string_view bytes) { sink.writeUtf8Line(bytes); }});
-  }
-  auto preparation = prepareReferenceProgram(analysis, bindings);
+  auto preparation = prepareReferenceProgram(analysis, {}, &sink);
   const ReferenceEngineCapabilityAuthority capability{preparation};
   auto readiness = analyzeProgramExecutionReadiness(
       analysis, SourceEntrySelectionRequest::defaultRootMain(), capability);
@@ -283,8 +275,8 @@ function main() -> Unit
 end
 )duj";
   const auto analysis = analyze(source);
-  expect(analysis.unitStatus == CompilationUnitCheckStatus::Valid);
-  expect(analysis.parsed && analysis.parsed->complete());
+  expect(analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
+  expect(analysis.parsed() && analysis.parsed()->complete());
   const auto preparation = prepareReferenceProgram(analysis);
 
   constexpr std::string_view names[]{
@@ -386,7 +378,7 @@ end
 bool callArgumentsAreLeftToRight() {
   constexpr std::string_view source = R"duj(
 function emit(Int64 value) -> Int64
-    println_int(value)
+    println(value)
     value
 end
 function combine(Int64 first, Int64 second) -> Int64
@@ -397,8 +389,8 @@ function main() -> Unit
 end
 )duj";
   const auto run = runHosted(source);
-  expect(run.analysis.unitStatus == CompilationUnitCheckStatus::Valid);
-  expect(run.analysis.parsed && run.analysis.parsed->complete());
+  expect(run.analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
+  expect(run.analysis.parsed() && run.analysis.parsed()->complete());
   expect(run.readiness.ready());
   expect(run.execution.isNormal());
   expect(run.execution.outcome.kind == ReferenceExecutionOutcomeKind::Normal);
@@ -430,7 +422,7 @@ bool eagerBinaryOperandsAreLeftToRight() {
   // tree.  Each visible host effect occurs once before its enclosing operator.
   constexpr std::string_view source = R"duj(
 function emit(Int64 value) -> Int64
-    println_int(value)
+    println(value)
     value
 end
 function ordered() -> Int64
@@ -441,7 +433,7 @@ function main() -> Unit
 end
 )duj";
   const auto run = runHosted(source);
-  expect(run.analysis.unitStatus == CompilationUnitCheckStatus::Valid);
+  expect(run.analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
   expect(run.readiness.ready());
   expect(run.execution.isNormal());
   expect(run.output == "1\n2\n3\n");
@@ -465,8 +457,8 @@ function main() -> Unit
 end
 )duj";
   const auto run = runHosted(source);
-  expect(run.analysis.unitStatus == CompilationUnitCheckStatus::Valid);
-  expect(run.analysis.parsed && run.analysis.parsed->complete());
+  expect(run.analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
+  expect(run.analysis.parsed() && run.analysis.parsed()->complete());
   expect(run.readiness.ready());
   expect(run.execution.isNormal());
   expect(run.output == "hello\nhello\n");
@@ -512,14 +504,52 @@ end
         "function bad(String a, String b) -> Bool\n    a " +
         std::string(operation) + " b\nend\n";
     const auto rejected = analyze(invalid);
-    expect(rejected.unitStatus == CompilationUnitCheckStatus::Invalid);
-    expect(rejected.parsed && rejected.parsed->complete());
+    expect(rejected.unitStatus() == CompilationUnitCheckStatus::Invalid);
+    expect(rejected.parsed() && rejected.parsed()->complete());
     std::size_t diagnosticCount =
-        rejected.analysis.program.programDiagnostics.size();
-    for (const auto &function : rejected.analysis.program.functions)
+        rejected.analysis().program.programDiagnostics.size();
+    for (const auto &function : rejected.analysis().program.functions)
       diagnosticCount += function.diagnostics.size();
     expect(diagnosticCount != 0);
   }
+  return true;
+}
+
+bool moveSelfAssignmentPreservesCarrier() {
+  constexpr std::string_view source = R"duj(
+function main() -> Unit
+    String text = "self"
+    text = text
+    println(text)
+end
+)duj";
+  const auto run = runHosted(source);
+  expect(run.analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
+  expect(run.readiness.ready());
+  expect(run.execution.isNormal());
+  expect(run.output == "self\n");
+
+  std::uint64_t textValue = 0;
+  std::size_t establishments = 0;
+  std::size_t consumes = 0;
+  std::size_t cleanups = 0;
+  for (const auto &event : run.execution.trace) {
+    if (event.kind == ReferenceTraceEventKind::BindingEstablished &&
+        textValue == 0)
+      textValue = event.value;
+    if (textValue == 0 || event.value != textValue)
+      continue;
+    if (event.kind == ReferenceTraceEventKind::BindingEstablished)
+      ++establishments;
+    if (event.kind == ReferenceTraceEventKind::Consume)
+      ++consumes;
+    if (event.kind == ReferenceTraceEventKind::Cleanup)
+      ++cleanups;
+  }
+  expect(textValue != 0);
+  expect(establishments == 2);
+  expect(consumes == 0);
+  expect(cleanups == 1);
   return true;
 }
 
@@ -607,8 +637,8 @@ function main() -> Unit
 end
 )duj";
   const auto analysis = analyze(source);
-  expect(analysis.unitStatus == CompilationUnitCheckStatus::Valid);
-  expect(analysis.parsed && analysis.parsed->complete());
+  expect(analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
+  expect(analysis.parsed() && analysis.parsed()->complete());
   const auto preparation = prepareReferenceProgram(analysis);
   constexpr std::string_view names[]{
       "unitLiteral", "bareReturn", "empty", "reinitialized", "tail",
@@ -700,15 +730,20 @@ function build() -> Outer
     output = copyThrough(consuming output)
     output
 end
+function selfCopy() -> Int64
+    value = Outer(inner=Inner(value=20), extra=22)
+    value = value
+    total(value)
+end
 function main() -> Unit
     value = build()
     discard total(value)
 end
 )duj";
   const auto analysis = analyze(source);
-  expect(analysis.unitStatus == CompilationUnitCheckStatus::Valid);
-  expect(analysis.parsed && analysis.parsed->complete());
-  expect(analysis.analysis.typeContext != nullptr);
+  expect(analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
+  expect(analysis.parsed() && analysis.parsed()->complete());
+  expect(analysis.analysis().typeContext != nullptr);
   const auto preparation = prepareReferenceProgram(analysis);
   expect(preparation.structs().size() == 2);
   if (preparation.structs().size() == 2) {
@@ -726,13 +761,15 @@ end
   const auto total = symbol(analysis, "total");
   const auto copyThrough = symbol(analysis, "copyThrough");
   const auto build = symbol(analysis, "build");
+  const auto selfCopy = symbol(analysis, "selfCopy");
   const auto main = symbol(analysis, "main");
-  expect(total && copyThrough && build && main);
-  if (!(total && copyThrough && build && main))
+  expect(total && copyThrough && build && selfCopy && main);
+  if (!(total && copyThrough && build && selfCopy && main))
     return false;
   expect(preparation.isSupported(*total));
   expect(preparation.isSupported(*copyThrough));
   expect(preparation.isSupported(*build));
+  expect(preparation.isSupported(*selfCopy));
   expect(preparation.isSupported(*main));
 
   const auto inner = ReferenceValidatedArgument::structure(
@@ -797,6 +834,26 @@ end
   expect(staged);
   expect(copied != 0 && copied != firstBuilt);
 
+  ReferenceExecutionControls selfControls;
+  selfControls.traceEnabled = true;
+  result = invoke(preparation, *selfCopy, {}, selfControls);
+  expect(result.isNormal());
+  expect(result.value &&
+         result.value->kind == ReferenceValidatedArgument::Kind::Int64);
+  expect(result.value && result.value->int64Value == 42);
+  std::uint64_t selfSource = 0;
+  std::uint64_t selfFresh = 0;
+  for (const auto &event : result.trace) {
+    if (event.kind == ReferenceTraceEventKind::BindingEstablished &&
+        selfSource == 0)
+      selfSource = event.value;
+    if (event.kind == ReferenceTraceEventKind::Copy &&
+        event.a == selfSource && selfFresh == 0)
+      selfFresh = event.value;
+  }
+  expect(selfSource != 0);
+  expect(selfFresh != 0 && selfFresh != selfSource);
+
   const ReferenceEngineCapabilityAuthority capability{preparation};
   const auto readiness = analyzeProgramExecutionReadiness(
       analysis, SourceEntrySelectionRequest::defaultRootMain(), capability);
@@ -817,8 +874,8 @@ function main() -> Unit
 end
 )duj";
   const auto division = analyze(divisionSource);
-  expect(division.unitStatus == CompilationUnitCheckStatus::Valid);
-  expect(division.parsed && division.parsed->complete());
+  expect(division.unitStatus() == CompilationUnitCheckStatus::Valid);
+  expect(division.parsed() && division.parsed()->complete());
   const auto divisionPreparation = prepareReferenceProgram(division);
   const auto half = symbol(division, "half");
   const auto divisionMain = symbol(division, "main");
@@ -849,7 +906,7 @@ function main() -> Unit
 end
 )duj";
   const auto unreachable = analyze(unreachableSource);
-  expect(unreachable.unitStatus == CompilationUnitCheckStatus::Valid);
+  expect(unreachable.unitStatus() == CompilationUnitCheckStatus::Valid);
   const auto unreachablePreparation = prepareReferenceProgram(unreachable);
   const auto unreachableHalf = symbol(unreachable, "half");
   const auto unreachableMain = symbol(unreachable, "main");
@@ -880,7 +937,7 @@ function main() -> Unit
 end
 )duj";
   const auto nominal = analyze(nominalSource);
-  expect(nominal.unitStatus == CompilationUnitCheckStatus::Valid);
+  expect(nominal.unitStatus() == CompilationUnitCheckStatus::Valid);
   const auto nominalPreparation = prepareReferenceProgram(nominal);
   const auto same = symbol(nominal, "same");
   const auto nominalMain = symbol(nominal, "main");
@@ -912,7 +969,7 @@ function main() -> Unit
 end
 )duj";
   const auto iteration = analyze(forSource, int64Iteration);
-  expect(iteration.unitStatus == CompilationUnitCheckStatus::Valid);
+  expect(iteration.unitStatus() == CompilationUnitCheckStatus::Valid);
   const auto iterationPreparation = prepareReferenceProgram(iteration);
   const auto iterate = symbol(iteration, "iterate");
   expect(iterate.has_value());
@@ -938,7 +995,7 @@ end
            SourceExternalRelationKind::SemanticallyIndependent, std::nullopt,
            SourceExternalOwnedTransferKind::Copy)}};
   const auto external = analyzeWithLegacyCallables(externalSource, legacy);
-  expect(external.unitStatus == CompilationUnitCheckStatus::Valid);
+  expect(external.unitStatus() == CompilationUnitCheckStatus::Valid);
   const auto externalPreparation = prepareReferenceProgram(external);
   const auto externalMain = symbol(external, "main");
   expect(externalMain.has_value());
@@ -961,7 +1018,7 @@ function main() -> Unit
 end
 )duj";
   const auto vector = analyze(vectorSource);
-  expect(vector.unitStatus == CompilationUnitCheckStatus::Valid);
+  expect(vector.unitStatus() == CompilationUnitCheckStatus::Valid);
   const auto vectorPreparation = prepareReferenceProgram(vector);
   const auto identity = symbol(vector, "identity");
   const auto vectorMain = symbol(vector, "main");
@@ -973,6 +1030,32 @@ end
       expect(reason->reason ==
              ReferenceUnsupportedReasonKind::UnsupportedRuntimeStruct);
     expect(vectorPreparation.isSupported(*vectorMain));
+  }
+
+  constexpr std::string_view moveSelfSource = R"duj(
+struct MoveHolder
+    VectorFloat64 values
+end
+function selfMove(consuming MoveHolder value) -> Unit
+    value = value
+    ()
+end
+function main() -> Unit
+end
+)duj";
+  const auto moveSelf = analyze(moveSelfSource);
+  expect(moveSelf.unitStatus() == CompilationUnitCheckStatus::Valid);
+  const auto moveSelfPreparation = prepareReferenceProgram(moveSelf);
+  const auto selfMove = symbol(moveSelf, "selfMove");
+  const auto moveSelfMain = symbol(moveSelf, "main");
+  expect(selfMove && moveSelfMain);
+  if (selfMove && moveSelfMain) {
+    const auto *reason = moveSelfPreparation.findUnsupported(*selfMove);
+    expect(reason != nullptr);
+    if (reason)
+      expect(reason->reason ==
+             ReferenceUnsupportedReasonKind::UnsupportedRuntimeStruct);
+    expect(moveSelfPreparation.isSupported(*moveSelfMain));
   }
   return true;
 }
@@ -991,9 +1074,9 @@ end
 )duj";
   const auto analysisA = analyze(source);
   const auto analysisB = analyze(source);
-  expect(analysisA.unitStatus == CompilationUnitCheckStatus::Valid);
-  expect(analysisB.unitStatus == CompilationUnitCheckStatus::Valid);
-  expect(analysisA.instanceId != analysisB.instanceId);
+  expect(analysisA.unitStatus() == CompilationUnitCheckStatus::Valid);
+  expect(analysisB.unitStatus() == CompilationUnitCheckStatus::Valid);
+  expect(analysisA.instanceId() != analysisB.instanceId());
   const auto preparationA = prepareReferenceProgram(analysisA);
   const auto add = symbol(analysisA, "add");
   const auto half = symbol(analysisA, "half");
@@ -1034,13 +1117,14 @@ end
   }
 
   expect(!preparationA.isSupported(*half));
-  SourceExecutionReadinessCertificate forged{
-      preparationA.analysisInstanceId(), *half, {}, {}};
-  const auto forgedExecution = executeReferenceProgram(preparationA, forged);
-  expect(!forgedExecution.isNormal());
-  expect(forgedExecution.outcome.kind ==
-         ReferenceExecutionOutcomeKind::EngineFault);
-  expect(!forgedExecution.outcome.message.empty());
+  // N1.5.1 second pass: a hand-forged certificate can no longer be
+  // expressed at all — the certificate is not an aggregate and has no
+  // public constructor. The historical forged-unsupported-entry case is
+  // now closed at compile time; the runtime entry-shape guards remain as
+  // defense in depth.
+  static_assert(!std::is_aggregate_v<SourceExecutionReadinessCertificate>);
+  static_assert(
+      !std::is_default_constructible_v<SourceExecutionReadinessCertificate>);
   return true;
 }
 
@@ -1059,7 +1143,7 @@ function main() -> Unit
 end
 )duj";
   const auto analysis = analyze(source);
-  expect(analysis.unitStatus == CompilationUnitCheckStatus::Valid);
+  expect(analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
   const auto preparation = prepareReferenceProgram(analysis);
   const auto sumTo = symbol(analysis, "sumTo");
   expect(sumTo.has_value());
@@ -1108,7 +1192,7 @@ function main() -> Unit
 end
 )duj";
   const auto analysis = analyze(source);
-  expect(analysis.unitStatus == CompilationUnitCheckStatus::Valid);
+  expect(analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
   const auto preparation = prepareReferenceProgram(analysis);
   const auto calculate = symbol(analysis, "calculate");
   expect(calculate.has_value());
@@ -1158,8 +1242,8 @@ function main() -> Unit
 end
 )duj";
   const auto analysis = analyze(source);
-  expect(analysis.unitStatus == CompilationUnitCheckStatus::Valid);
-  expect(analysis.parsed && analysis.parsed->complete());
+  expect(analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
+  expect(analysis.parsed() && analysis.parsed()->complete());
   const auto preparation = prepareReferenceProgram(analysis);
   const auto main = symbol(analysis, "main");
   const auto nested = symbol(analysis, "nested", false);
@@ -1180,8 +1264,8 @@ end
   expect(readiness.ready());
   expect(readiness.certificate.has_value());
   if (readiness.certificate) {
-    expect(readiness.certificate->instanceId == analysis.instanceId);
-    expect(readiness.certificate->entry == *main);
+    expect(readiness.certificate->instanceId() == analysis.instanceId());
+    expect(readiness.certificate->entry() == *main);
     const auto execution =
         executeReferenceProgram(preparation, *readiness.certificate);
     expect(execution.isNormal());
@@ -1198,6 +1282,7 @@ int main() {
   callArgumentsAreLeftToRight();
   eagerBinaryOperandsAreLeftToRight();
   stringOwnershipAndInvalidOperators();
+  moveSelfAssignmentPreservesCarrier();
   unitDiscardTailAndControl();
   structConstructionAndProjection();
   capabilityAndValiditySeparation();

@@ -9,5 +9,5 @@ function sum_to(Int64 n) -> Int64
 end
 
 function main() -> Unit
-    discard sum_to(10)
+    println($"sum_to(10) = {sum_to(10)}")
 end

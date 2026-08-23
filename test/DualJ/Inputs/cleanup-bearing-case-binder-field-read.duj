@@ -14,8 +14,8 @@ end
 function main() -> Unit
     handle produceOwned(false)
     case OwnedBox box
-        println_int(box.value)
+        println(box.value)
     case Bool! error
-        println_int(0)
+        println(0)
     end
 end

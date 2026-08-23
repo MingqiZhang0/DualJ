@@ -2,6 +2,7 @@
 #define DUALJ_RUNTIME_REFERENCERUNTIMEVALUE_H
 
 #include "DualJ/Semantics/SemanticTypes.h"
+#include "DualJ/Runtime/ExactAlgebraicValue.h"
 
 #include <cstdint>
 #include <map>
@@ -49,22 +50,29 @@ enum class RuntimeScalarKind : std::uint8_t {
   Int64,
   Float64,
   Bool,
+  // Approximation Gate (0.0.2): IEEE-754 binary32 scalar. Ordinary Copy
+  // scalar, same identity/store architecture as Float64.
+  Float32,
 };
 
 struct RuntimeScalarPayload {
   RuntimeScalarKind kind = RuntimeScalarKind::Int64;
   std::int64_t int64Value = 0;
   double float64Value = 0.0;
+  float float32Value = 0.0f;
   bool boolValue = false;
 
   [[nodiscard]] static constexpr RuntimeScalarPayload int64(std::int64_t value) {
-    return {RuntimeScalarKind::Int64, value, 0.0, false};
+    return {RuntimeScalarKind::Int64, value, 0.0, 0.0f, false};
   }
   [[nodiscard]] static constexpr RuntimeScalarPayload float64(double value) {
-    return {RuntimeScalarKind::Float64, 0, value, false};
+    return {RuntimeScalarKind::Float64, 0, value, 0.0f, false};
+  }
+  [[nodiscard]] static constexpr RuntimeScalarPayload float32(float value) {
+    return {RuntimeScalarKind::Float32, 0, 0.0, value, false};
   }
   [[nodiscard]] static constexpr RuntimeScalarPayload boolean(bool value) {
-    return {RuntimeScalarKind::Bool, 0, 0.0, value};
+    return {RuntimeScalarKind::Bool, 0, 0.0, 0.0f, value};
   }
 
   friend constexpr bool operator==(const RuntimeScalarPayload &,
@@ -90,10 +98,41 @@ struct RuntimeStringPayload {
   std::string bytes;
 };
 
+// Exact real runtime payload (N1.3): the DualJ-owned ABSTRACT carrier
+// for exact Rational/Irrational runtime values. The concrete payload
+// (ExactAlgebraicPayload, FLINT-backed) lives in the optional exact
+// backend; this base is backend-agnostic, so the store and the default
+// (backend-OFF) build never see FLINT/GMP/MPFR.
+//
+// ONE carrier backs BOTH semantic classes: the payload is just an exact
+// number; the committed semantic class (Rational or Irrational) lives in
+// the StoredValue's SemanticType, established BEFORE the ValueInstance
+// is published and immutable afterwards. The payload NEVER mints a
+// semantic type.
+class RuntimeExactRealPayload {
+public:
+  virtual ~RuntimeExactRealPayload() = default;
+
+  // A RECORD of the already-validated classification decision that was
+  // committed when this payload was constructed — never a live tag that
+  // re-decides or creates mathematical truth, and never a third
+  // semantic branch (NonReal payloads are rejected at mint time).
+  [[nodiscard]] virtual ExactRealClassification classification() const = 0;
+
+  // Backend-owned exact read access for executor arithmetic and
+  // classification. Returns the immutable exact value; the generic
+  // runtime never sees the backend's own types (no FLINT crosses this
+  // interface).
+  [[nodiscard]] virtual const ExactAlgebraicValue &exactValue() const = 0;
+};
+
 // The per-execution concrete value store. The only authority that mints
 // RuntimeValueInstanceIds. Deterministic: identities are minted in
 // evaluation order, so a deterministic execution yields deterministic
 // numbering (numbering itself is NOT observable DualJ semantics).
+struct ExactValueConstructionResult;
+struct ExactForkCommitResult;
+
 class RuntimeValueStore {
 public:
   RuntimeValueStore() = default;
@@ -127,6 +166,28 @@ public:
   [[nodiscard]] const RuntimeStringPayload *
   string(RuntimeValueInstanceId value) const;
 
+  // Returns nullptr when the value is unknown or is not an exact real.
+  [[nodiscard]] const RuntimeExactRealPayload *
+  exactReal(RuntimeValueInstanceId value) const;
+
+  // Host/runtime reclamation of a DEAD exact-real payload (N1.3.1).
+  //
+  // This is NOT source cleanup: the value carries no source-visible
+  // cleanup obligation (Rational/Irrational are Copy, requiresCleanup
+  // = false). It is host memory management of an expensive immutable
+  // representation, invoked by the executor at points where the value
+  // is provably runtime-dead (temporary discharge, slot retirement,
+  // frame teardown). The identity tombstone (id + SemanticType +
+  // released state) is retained exactly as releaseDynamicPayload keeps
+  // it; only the payload REFERENCE is dropped. A shared payload stays
+  // alive through the remaining references — only the last live
+  // reference finalizes it.
+  //
+  // Returns false for unknown, already-released, or non-exact values
+  // (fail-closed; callers treat false on a live expectation as an
+  // invariant violation).
+  [[nodiscard]] bool releaseExactRealPayload(RuntimeValueInstanceId value);
+
   // -----------------------------------------------------------------
   // Storage-lifetime closeout (String v0): dynamic payload reclamation.
   //
@@ -158,10 +219,43 @@ public:
   // recursively fresh children). The source value is unchanged; no identity
   // is shared between source and copy. Fails (std::nullopt) on an unknown
   // source identity -- never fabricates a value.
+  //
+  // Exact real values (N1.3): a Copy mints a FRESH ValueInstance identity
+  // sharing the SAME immutable payload object. What is fresh is the
+  // identity; what is shared is the immutable exact number. This is
+  // sound here because payloads are never mutated and the store owns
+  // every value for the whole execution: the shared payload outlives
+  // every referencing identity. Mathematical equality of payloads never
+  // defines ValueInstance identity, and payload pointer equality is
+  // never used as value identity.
   [[nodiscard]] std::optional<RuntimeValueInstanceId>
   copyValue(RuntimeValueInstanceId source);
 
 private:
+  // Exact-real minting is CLOSED (N1.3.1 authority closure): the only
+  // mint path for exact Rational/Irrational values is the
+  // ExactValueConstructionAuthority. The gate below is fail-closed on
+  // every inconsistency (returns std::nullopt, never repairs, never
+  // fabricates):
+  //   - type must be builtin Rational or Irrational;
+  //   - payload must be present;
+  //   - the payload's recorded classification must EXACTLY match the
+  //     claimed semantic class (Rational<->Rational,
+  //     Irrational<->Irrational; a NonReal payload can never mint).
+  // The semantic class is fixed at mint time and never mutates. Because
+  // this mint is private, even a hostile RuntimeExactRealPayload
+  // subclass with a lying classification() cannot enter the store.
+  [[nodiscard]] std::optional<RuntimeValueInstanceId>
+  mintExactReal(semantics::SemanticType type,
+                std::shared_ptr<const RuntimeExactRealPayload> payload);
+
+  friend ExactValueConstructionResult
+  constructExactRealValue(RuntimeValueStore &store,
+                          const ExactAlgebraicValue &candidate);
+  friend ExactForkCommitResult commitExactForkOutcome(
+      RuntimeValueStore &store, const ExactAlgebraicValue &candidate,
+      const semantics::NumericBinaryOperationVerdict &authorized);
+
   struct StoredValue {
     semantics::SemanticType type;
     // std::monostate = RELEASED tombstone: the dynamic payload was
@@ -170,7 +264,8 @@ private:
   // this store never releases them.
     std::variant<std::monostate, RuntimeScalarPayload,
                  std::shared_ptr<const RuntimeAggregateValue>,
-                 std::shared_ptr<const RuntimeStringPayload>>
+                 std::shared_ptr<const RuntimeStringPayload>,
+                 std::shared_ptr<const RuntimeExactRealPayload>>
         payload;
   };
 

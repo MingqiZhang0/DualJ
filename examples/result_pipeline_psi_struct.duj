@@ -38,9 +38,9 @@ end
 function showCompute(consuming Pair pair, Int64 \\psi, Bool textError, Bool flagError) -> Unit
     handle compute(consuming pair, \\psi, textError, flagError)
     case Int64 value
-        println_int(value)
+        println($"value = {value}")
     case String! error
-        println(error)
+        println($"error = {error}")
     case Bool!
         println("Bool error")
     end
@@ -49,9 +49,9 @@ end
 function showWide(consuming Pair pair, Int64 \\psi, Int64 mode) -> Unit
     handle wide(consuming pair, \\psi, mode)
     case Int64 value
-        println_int(value)
+        println($"value = {value}")
     case String! error
-        println(error)
+        println($"error = {error}")
     case Bool!
         println("Bool error")
     case Float64

@@ -1,0 +1,6 @@
+function main() -> Unit
+    print("A")
+    print("B")
+    println("C")
+    print("D")
+end

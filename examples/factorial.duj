@@ -10,5 +10,5 @@ function factorial(Int64 n) -> Int64
 end
 
 function main() -> Unit
-    println_int(factorial(5))
+    println($"5! = {factorial(5)}")
 end

@@ -222,7 +222,7 @@ function add(Int64 a, Int64 b) -> Int64
 end
 
 function main() -> Unit
-    println_int(add(20, 22))
+    println(add(20, 22))
 end
 )duj";
 

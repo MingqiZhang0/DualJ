@@ -69,6 +69,57 @@ RuntimeValueStore::string(RuntimeValueInstanceId value) const {
   return stored == nullptr ? nullptr : stored->get();
 }
 
+std::optional<RuntimeValueInstanceId> RuntimeValueStore::mintExactReal(
+    semantics::SemanticType type,
+    std::shared_ptr<const RuntimeExactRealPayload> payload) {
+  // Construction Authority gate (N1.3): the claimed semantic class must
+  // be one of the exact-real classification classes, the payload must
+  // exist, and the payload's recorded classification must match the
+  // claim exactly. Anything else fails closed — the store never repairs
+  // an inconsistent state and never fabricates a semantic class.
+  const auto builtin = type.asBuiltin();
+  if (!builtin.has_value() || payload == nullptr)
+    return std::nullopt;
+  if (*builtin != semantics::BuiltinTypeKind::Rational &&
+      *builtin != semantics::BuiltinTypeKind::Irrational)
+    return std::nullopt;
+  const auto classification = payload->classification();
+  if (*builtin == semantics::BuiltinTypeKind::Rational &&
+      classification != ExactRealClassification::Rational)
+    return std::nullopt;
+  if (*builtin == semantics::BuiltinTypeKind::Irrational &&
+      classification != ExactRealClassification::Irrational)
+    return std::nullopt;
+  const RuntimeValueInstanceId id{nextId_++};
+  values_.emplace(id.value(), StoredValue{type, std::move(payload)});
+  return id;
+}
+
+const RuntimeExactRealPayload *
+RuntimeValueStore::exactReal(RuntimeValueInstanceId value) const {
+  const auto found = values_.find(value.value());
+  if (found == values_.end())
+    return nullptr;
+  const auto *stored =
+      std::get_if<std::shared_ptr<const RuntimeExactRealPayload>>(
+          &found->second.payload);
+  return stored == nullptr ? nullptr : stored->get();
+}
+
+bool RuntimeValueStore::releaseExactRealPayload(RuntimeValueInstanceId value) {
+  const auto found = values_.find(value.value());
+  if (found == values_.end())
+    return false;
+  if (!std::holds_alternative<std::shared_ptr<const RuntimeExactRealPayload>>(
+          found->second.payload))
+    return false; // unknown, already released, or not an exact real
+  // Drop only the payload REFERENCE; the identity tombstone (id + type
+  // + released state) survives. A shared payload stays alive through
+  // the remaining references.
+  found->second.payload = std::monostate{};
+  return true;
+}
+
 bool RuntimeValueStore::releaseDynamicPayload(RuntimeValueInstanceId value) {
   const auto found = values_.find(value.value());
   if (found == values_.end())
@@ -132,6 +183,16 @@ RuntimeValueStore::copyValueRecursive(RuntimeValueInstanceId source) {
           &stored.payload);
   if (stringPayload != nullptr && *stringPayload != nullptr)
     return std::nullopt;
+  // Exact real (N1.3): fresh ValueInstance identity sharing the same
+  // immutable payload object (see the copyValue contract comment).
+  const auto *exactPayload =
+      std::get_if<std::shared_ptr<const RuntimeExactRealPayload>>(
+          &stored.payload);
+  if (exactPayload != nullptr && *exactPayload != nullptr) {
+    const RuntimeValueInstanceId id{nextId_++};
+    values_.emplace(id.value(), StoredValue{stored.type, *exactPayload});
+    return id;
+  }
   const auto *aggregatePayload =
       std::get_if<std::shared_ptr<const RuntimeAggregateValue>>(
           &stored.payload);

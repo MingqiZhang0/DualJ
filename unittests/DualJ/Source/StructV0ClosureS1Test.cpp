@@ -218,6 +218,26 @@ binding(const SourceProgramResultAnalysis &results, std::string_view fnName,
   return nullptr;
 }
 
+[[nodiscard]] bool
+hasDiagnostic(const SourceFunctionResultAnalysis &function,
+              SourceDiagnosticKind kind) {
+  for (const auto &diagnostic : function.diagnostics)
+    if (diagnostic.kind == kind)
+      return true;
+  return false;
+}
+
+[[nodiscard]] std::optional<ValueInstanceId>
+parameterRootValue(const SourceFunctionResultAnalysis &function,
+                   std::uint32_t parameter) {
+  for (const auto &entry : function.provenance)
+    if (entry.kind == ValueLifetimeProvenanceKind::ParameterRoot &&
+        entry.parameter.has_value() &&
+        entry.parameter->value() == parameter)
+      return entry.value;
+  return std::nullopt;
+}
+
 [[nodiscard]] std::size_t
 obligationCount(const SourceProgramResultAnalysis &results,
                 std::string_view fnName, ValueInstanceId value) {
@@ -1116,6 +1136,94 @@ bool syntheticCarrierFirewall() {
   return ok;
 }
 
+// D1: nominal self-assignment closes the same type-decided assignment law
+// already used by builtins. Copy Struct self-assignment creates a fresh whole
+// aggregate; owned Move Struct self-assignment preserves SAME-V and its cleanup
+// carrier; a caller-retained Move Struct remains borrowed and cannot self-move.
+bool nominalSelfAssignmentAuthority() {
+  Fixture f;
+  bool ok = expect(f.context->nominalFormationSucceeded());
+
+  const auto copy = run(
+      "function copy_self() -> Position\n"
+      "  p = Position(x = 1.0, y = 2.0)\n"
+      "  p = p\n"
+      "  p\n"
+      "end\n",
+      f);
+  ok &= expect(copy.parsed.complete());
+  const auto *copyFn = function(copy.results, "copy_self");
+  const auto *copyExec = firstExecution(copy.results, "copy_self");
+  const auto *copyBinding = binding(copy.results, "copy_self", "p");
+  if (!expect(copyFn != nullptr) || !expect(copyExec != nullptr) ||
+      !expect(copyBinding != nullptr))
+    return false;
+  ok &= expect(copyFn->diagnostics.empty());
+  ok &= expect(copyBinding->init == InitState::Initialized);
+  ok &= expect(copyBinding->value.has_value());
+  ok &= expect(copyBinding->value != copyExec->publication.parentValue);
+  ok &= expect(graphRecordCount(copy.results, "copy_self",
+                                *f.desc("Position")) == 4);
+  ok &= expect(copyFn->observations.size() == 1);
+  if (copyFn->observations.size() == 1) {
+    const auto &tail = copyFn->observations.front();
+    ok &= expect(tail.carrierTransfer ==
+                 SourceResultObservation::CarrierTransfer::Copy);
+    ok &= expect(tail.concreteValue.has_value());
+    ok &= expect(tail.concreteValue != copyBinding->value);
+  }
+
+  const auto owned = run(
+      "function owned_move_self(consuming M value) -> Unit\n"
+      "  value = value\n"
+      "  ()\n"
+      "end\n",
+      f);
+  ok &= expect(owned.parsed.complete());
+  const auto *ownedFn = function(owned.results, "owned_move_self");
+  const auto *ownedBinding =
+      binding(owned.results, "owned_move_self", "value");
+  if (!expect(ownedFn != nullptr) || !expect(ownedBinding != nullptr))
+    return false;
+  const auto ownedParameterRoot = parameterRootValue(*ownedFn, 0);
+  ok &= expect(ownedFn->diagnostics.empty());
+  ok &= expect(ownedParameterRoot.has_value());
+  ok &= expect(ownedBinding->init == InitState::Initialized);
+  ok &= expect(ownedBinding->value == ownedParameterRoot);
+  ok &= expect(ownedBinding->ownsActiveCleanup);
+  ok &= expect(ownedFn->activeCleanupCount == 1);
+  ok &= expect(ownedFn->retiredCleanupCount == 0);
+  ok &= expect(graphRecordCount(owned.results, "owned_move_self",
+                                *f.desc("M")) == 1);
+
+  const auto borrowed = run(
+      "function borrowed_move_self(M value) -> Unit\n"
+      "  value = value\n"
+      "  ()\n"
+      "end\n",
+      f);
+  ok &= expect(borrowed.parsed.complete());
+  const auto *borrowedFn = function(borrowed.results, "borrowed_move_self");
+  const auto *borrowedBinding =
+      binding(borrowed.results, "borrowed_move_self", "value");
+  if (!expect(borrowedFn != nullptr) || !expect(borrowedBinding != nullptr))
+    return false;
+  const auto borrowedParameterRoot = parameterRootValue(*borrowedFn, 0);
+  ok &= expect(hasDiagnostic(*borrowedFn,
+                             SourceDiagnosticKind::AssignmentTransferUnavailable));
+  ok &= expect(borrowedParameterRoot.has_value());
+  ok &= expect(borrowedBinding->init == InitState::Initialized);
+  ok &= expect(borrowedBinding->value == borrowedParameterRoot);
+  ok &= expect(!borrowedBinding->ownsActiveCleanup);
+  ok &= expect(!borrowedBinding->lastMovedValue.has_value());
+  ok &= expect(borrowedFn->activeCleanupCount == 0);
+  ok &= expect(borrowedFn->retiredCleanupCount == 0);
+  ok &= expect(graphRecordCount(borrowed.results, "borrowed_move_self",
+                                *f.desc("M")) == 1);
+
+  return ok;
+}
+
 // STRUCT-V0-RHS-ASSIGN-01: the ENTIRE construction — every field
 // expression and publication — completes before the destination is
 // resolved or mutated.
@@ -1174,6 +1282,7 @@ int main() {
   ok &= divergenceCleansPrefix();
   ok &= typeMismatchRejects();
   ok &= syntheticCarrierFirewall();
+  ok &= nominalSelfAssignmentAuthority();
   ok &= rhsFirstAssignmentPreserved();
 
   if (!ok || failureCount != 0) {

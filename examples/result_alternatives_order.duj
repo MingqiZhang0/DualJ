@@ -1,10 +1,10 @@
 function first() -> Int64
-    println_int(1)
+    println(1)
     10
 end
 
 function middle(Bool fail) -> Int64 ? Bool!
-    println_int(2)
+    println(2)
     if fail
         false
     else
@@ -13,12 +13,12 @@ function middle(Bool fail) -> Int64 ? Bool!
 end
 
 function last() -> Int64
-    println_int(3)
+    println(3)
     30
 end
 
 function sink(Int64 a, Int64 b, Int64 c) -> Unit
-    println_int(4)
+    println(4)
 end
 
 function callOrder() -> Unit ? Bool!

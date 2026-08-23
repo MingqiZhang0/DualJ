@@ -673,6 +673,13 @@ private:
     case SourceSyntaxKind::StringLiteral:
     case SourceSyntaxKind::UnitLiteral:
     case SourceSyntaxKind::Error: return;
+    // N2 Gate C: interpolation holes are ordinary expressions in the
+    // ENCLOSING scope — interpolation is an expression, not a scope
+    // boundary. Segments carry no lexical content.
+    case SourceSyntaxKind::InterpolatedString:
+      for (const auto& child : node.children)
+        visitNode(*child, scope);
+      return;
     // Nominal construction: the head is an explicit TYPE name and is
     // resolved by the construction semantic layer against the program
     // type context (never recorded as a callable use); the initializer

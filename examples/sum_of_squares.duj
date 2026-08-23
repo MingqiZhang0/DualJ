@@ -10,5 +10,5 @@ function sumOfSquares(Int64 n) -> Int64
 end
 
 function main() -> Unit
-    println_int(sumOfSquares(10))
+    println($"sum of squares 1..10 = {sumOfSquares(10)}")
 end

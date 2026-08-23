@@ -8,6 +8,6 @@
 // exercises the full TYPE-FIRST surface: multi-declarator
 // `Int64 a = 0, b = 1, i = 0` and postfix `i++`. Real program stdout
 // happens during execution and precedes tool status.
-// CHECK-EXEC: 55
+// CHECK-EXEC: fibonacci(10) = 55
 // CHECK-EXEC: {{.*}}fibonacci.duj: execution Normal
 // CHECK-EXEC: execution time: {{[0-9]+\.[0-9][0-9][0-9] (ns|μs|ms|s)}}

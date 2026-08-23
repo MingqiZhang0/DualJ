@@ -1,0 +1,8 @@
+function main() -> Unit
+    Irrational x = sqrt(2)
+    Float32 y = approx.float32(x)
+    Float64 z = approx.float64(x)
+    println(x)
+    println(y)
+    println(z)
+end

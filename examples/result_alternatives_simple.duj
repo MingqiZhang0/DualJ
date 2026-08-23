@@ -9,9 +9,9 @@ end
 function showResult(Bool fail) -> Unit
     handle valueOrError(fail)
     case Int64 value
-        println_int(value)
+        println($"value = {value}")
     case String! error
-        println(error)
+        println($"error = {error}")
     end
 end
 

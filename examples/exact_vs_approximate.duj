@@ -1,0 +1,18 @@
+# DualJ 0.0.2 exact vs approximate: the explicit boundary.
+#
+# An exact value stays exact; approximation happens ONLY through the
+# explicit approx.* operation, producing a NEW floating value.
+# The exact source is never mutated, consumed, or reclassified.
+
+function main() -> Unit
+    Irrational exact = sqrt(2)
+    Float32 f32 = approx.float32(exact)
+    Float64 f64 = approx.float64(exact)
+
+    println($"exact = {exact}")
+    println($"float32 = {f32}")
+    println($"float64 = {f64}")
+
+    # The exact value is unchanged after both approximations.
+    println($"still exact = {exact}")
+end

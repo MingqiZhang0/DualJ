@@ -1,0 +1,4 @@
+function f(Irrational x, Irrational y) -> Irrational ? Rational
+    Irrational z = x * y
+    x * y
+end

@@ -21,9 +21,9 @@ function main() -> Unit
     case Box value
         handle choose(true)
         case Box nested
-            println_int(nested.result)
+            println(nested.result)
         case String!
-            println_int(identity(value.result))
+            println(identity(value.result))
         end
     case String! error
         println(error)

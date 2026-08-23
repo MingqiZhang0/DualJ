@@ -1,0 +1,17 @@
+function multiply(Irrational x, Irrational y) -> Irrational ? Rational
+    x * y
+end
+
+function showBranch(Irrational a, Irrational b) -> Unit
+    handle multiply(a, b)
+    case Irrational value
+        println(1)
+    case Rational value
+        println(2)
+    end
+end
+
+function main() -> Unit
+    showBranch(sqrt(2), sqrt(2))
+    showBranch(sqrt(2), sqrt(3))
+end

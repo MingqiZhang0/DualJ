@@ -10,5 +10,5 @@ function main() -> Unit
     Box first = Box(value=41)
     Box next = rebuild(consuming first)
     Box final = rebuild(consuming next)
-    println_int(final.value)
+    println(final.value)
 end

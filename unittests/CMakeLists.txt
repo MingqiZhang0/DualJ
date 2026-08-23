@@ -14,6 +14,8 @@ add_executable(DualJSemanticsTests EXCLUDE_FROM_ALL
   DualJ/Semantics/CallerVisibleParameterAttributionTest.cpp
   DualJ/Semantics/FunctionBoundaryAccessAnalysisTest.cpp
   DualJ/Semantics/NumericContractAnalysisTest.cpp
+  DualJ/Semantics/NumericClassificationAuthorityTest.cpp
+  DualJ/Semantics/ExactSqrtClassificationTest.cpp
   DualJ/Semantics/FunctionNumericContractCompositionTest.cpp
   DualJ/Semantics/ResultAnalysisTest.cpp
   DualJ/Semantics/FunctionBodySummaryTest.cpp
@@ -790,6 +792,53 @@ add_custom_target(check-dualj-reference-execution
   USES_TERMINAL
 )
 
+# N1.5.1 readiness/capability provenance adversarial audit: same-analysis
+# replay of a Ready certificate against capability-different preparations
+# must fail closed at the preparation/certificate boundary.
+add_executable(DualJReadinessCapabilityProvenanceTests EXCLUDE_FROM_ALL
+  DualJ/Runtime/ReadinessCapabilityProvenanceTest.cpp
+)
+
+target_link_libraries(DualJReadinessCapabilityProvenanceTests
+  PRIVATE
+    DualJReferenceRuntime
+)
+
+target_compile_features(DualJReadinessCapabilityProvenanceTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-readiness-capability-provenance
+  COMMAND $<TARGET_FILE:DualJReadinessCapabilityProvenanceTests>
+  DEPENDS
+    DualJReadinessCapabilityProvenanceTests
+  USES_TERMINAL
+)
+
+# N1.5.1 third pass: semantic-premise (provenance) integrity — copied
+# analyses must not be premise-mutable under one provenance token.
+add_executable(DualJReadinessPremiseIntegrityTests EXCLUDE_FROM_ALL
+  DualJ/Runtime/ReadinessPremiseIntegrityTest.cpp
+)
+
+target_link_libraries(DualJReadinessPremiseIntegrityTests
+  PRIVATE
+    DualJReferenceRuntime
+)
+
+target_compile_features(DualJReadinessPremiseIntegrityTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-readiness-premise-integrity
+  COMMAND $<TARGET_FILE:DualJReadinessPremiseIntegrityTests>
+  DEPENDS
+    DualJReadinessPremiseIntegrityTests
+  USES_TERMINAL
+)
+
 add_executable(DualJResultAlternativesV0Tests EXCLUDE_FROM_ALL
   DualJ/Runtime/ResultAlternativesV0Test.cpp
 )
@@ -804,6 +853,23 @@ target_compile_features(DualJResultAlternativesV0Tests PRIVATE cxx_std_20)
 add_custom_target(check-dualj-result-alternatives-v0
   COMMAND $<TARGET_FILE:DualJResultAlternativesV0Tests>
   DEPENDS DualJResultAlternativesV0Tests
+  USES_TERMINAL
+)
+
+add_executable(DualJNumericClassificationForkV0Tests EXCLUDE_FROM_ALL
+  DualJ/Source/NumericClassificationForkV0Test.cpp
+)
+
+target_link_libraries(DualJNumericClassificationForkV0Tests
+  PRIVATE
+    DualJReferenceRuntime
+)
+
+target_compile_features(DualJNumericClassificationForkV0Tests PRIVATE cxx_std_20)
+
+add_custom_target(check-dualj-numeric-classification-fork-v0
+  COMMAND $<TARGET_FILE:DualJNumericClassificationForkV0Tests>
+  DEPENDS DualJNumericClassificationForkV0Tests
   USES_TERMINAL
 )
 
@@ -927,6 +993,28 @@ add_custom_target(check-dualj-string-literal-syntax
   USES_TERMINAL
 )
 
+# N2 Gate C: interpolated String `$"..."` lexer/parser certificates.
+# Backend independent: syntax is the same OFF and ON.
+add_executable(DualJInterpolatedStringSyntaxTests EXCLUDE_FROM_ALL
+  DualJ/Source/InterpolatedStringSyntaxTest.cpp
+)
+
+target_link_libraries(DualJInterpolatedStringSyntaxTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJInterpolatedStringSyntaxTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-interpolated-string-syntax
+  COMMAND $<TARGET_FILE:DualJInterpolatedStringSyntaxTests>
+  DEPENDS DualJInterpolatedStringSyntaxTests
+  USES_TERMINAL
+)
+
 add_executable(DualJStringExecutionTests EXCLUDE_FROM_ALL
   DualJ/Runtime/StringExecutionTest.cpp
 )
@@ -966,3 +1054,222 @@ add_custom_target(check-dualj-string-storage-lifetime
   DEPENDS DualJStringStorageLifetimeTests
   USES_TERMINAL
 )
+
+# N2 Gate A: Unified Presentation Authority. Built in BOTH backend
+# configurations: scalar/String/fail-closed behavior is backend
+# independent; the exact-value section is compile-time guarded.
+add_executable(DualJReferencePresentationTests EXCLUDE_FROM_ALL
+  DualJ/Runtime/ReferencePresentationTest.cpp
+)
+
+target_link_libraries(DualJReferencePresentationTests
+  PRIVATE
+    DualJReferenceRuntime
+)
+
+target_compile_features(DualJReferencePresentationTests PRIVATE cxx_std_20)
+
+add_custom_target(check-dualj-reference-presentation
+  COMMAND $<TARGET_FILE:DualJReferencePresentationTests>
+  DEPENDS DualJReferencePresentationTests
+  USES_TERMINAL
+)
+
+# N1.2 optional exact-algebraic backend tests: registered only when the
+# backend is enabled (default OFF). The ordinary DualJ test suite never
+# depends on GMP/MPFR/FLINT.
+if(DUALJ_EXACT_ALGEBRAIC_BACKEND)
+  add_executable(DualJExactAlgebraicBackendTests EXCLUDE_FROM_ALL
+    DualJ/Runtime/ExactAlgebraicBackendTest.cpp
+  )
+
+  target_link_libraries(DualJExactAlgebraicBackendTests
+    PRIVATE
+      DualJExactAlgebraicBackend
+  )
+
+  target_compile_features(DualJExactAlgebraicBackendTests
+    PRIVATE
+      cxx_std_20
+  )
+
+  add_custom_target(check-dualj-exact-algebraic-backend
+    COMMAND $<TARGET_FILE:DualJExactAlgebraicBackendTests>
+    DEPENDS DualJExactAlgebraicBackendTests
+    USES_TERMINAL
+  )
+endif()
+
+# N2 Gate C: interpolated String execution through the ONE Presentation
+# Authority. Built in BOTH backend configurations.
+add_executable(DualJInterpolationExecutionTests EXCLUDE_FROM_ALL
+  DualJ/Runtime/InterpolationExecutionTest.cpp
+)
+
+target_link_libraries(DualJInterpolationExecutionTests
+  PRIVATE
+    DualJReferenceRuntime
+)
+
+target_compile_features(DualJInterpolationExecutionTests PRIVATE cxx_std_20)
+
+add_custom_target(check-dualj-interpolation-execution
+  COMMAND $<TARGET_FILE:DualJInterpolationExecutionTests>
+  DEPENDS DualJInterpolationExecutionTests
+  USES_TERMINAL
+)
+
+# N2 Gate B: print/println execution through the ONE Presentation
+# Authority. Built in BOTH backend configurations: the byte laws are
+# backend independent; the exact-value section is compile-time guarded.
+add_executable(DualJPrintExecutionTests EXCLUDE_FROM_ALL
+  DualJ/Runtime/PrintExecutionTest.cpp
+)
+
+target_link_libraries(DualJPrintExecutionTests
+  PRIVATE
+    DualJReferenceRuntime
+)
+
+target_compile_features(DualJPrintExecutionTests PRIVATE cxx_std_20)
+
+add_custom_target(check-dualj-print-execution
+  COMMAND $<TARGET_FILE:DualJPrintExecutionTests>
+  DEPENDS DualJPrintExecutionTests
+  USES_TERMINAL
+)
+
+# Approximation Gate: bit-level conversion certificates (backend ON only;
+# the Int64 integer path is backend-free but tested alongside).
+if(DUALJ_EXACT_ALGEBRAIC_BACKEND)
+  add_executable(DualJApproximationBitsTests EXCLUDE_FROM_ALL
+    DualJ/Runtime/ApproximationBitsTest.cpp
+  )
+
+  target_link_libraries(DualJApproximationBitsTests
+    PRIVATE
+      DualJExactAlgebraicBackend
+  )
+
+  # The MPFR oracle cross-check reads backend headers directly (test-only).
+  target_include_directories(DualJApproximationBitsTests
+    PRIVATE
+      ${DUALJ_FLINT_INCLUDE_DIR}
+      ${DUALJ_GMP_INCLUDE_DIR}
+      ${DUALJ_MPFR_INCLUDE_DIR}
+  )
+
+  target_compile_features(DualJApproximationBitsTests PRIVATE cxx_std_20)
+
+  add_custom_target(check-dualj-approximation-bits
+    COMMAND $<TARGET_FILE:DualJApproximationBitsTests>
+    DEPENDS DualJApproximationBitsTests
+    USES_TERMINAL
+  )
+endif()
+
+# Approximation Gate: source-level approx.* execution. Built in BOTH
+# backend configurations (Int64 approximation is backend-free; the
+# exact-value section is compile-time guarded).
+add_executable(DualJApproximationExecutionTests EXCLUDE_FROM_ALL
+  DualJ/Runtime/ApproximationExecutionTest.cpp
+)
+
+target_link_libraries(DualJApproximationExecutionTests
+  PRIVATE
+    DualJReferenceRuntime
+)
+
+target_compile_features(DualJApproximationExecutionTests PRIVATE cxx_std_20)
+
+add_custom_target(check-dualj-approximation-execution
+  COMMAND $<TARGET_FILE:DualJApproximationExecutionTests>
+  DEPENDS DualJApproximationExecutionTests
+  USES_TERMINAL
+)
+
+# N2 Gate A substrate: exact presentation tests — only with the backend.
+if(DUALJ_EXACT_ALGEBRAIC_BACKEND)
+  add_executable(DualJExactPresentationTests EXCLUDE_FROM_ALL
+    DualJ/Runtime/ExactPresentationTest.cpp
+  )
+
+  target_link_libraries(DualJExactPresentationTests
+    PRIVATE
+      DualJExactAlgebraicBackend
+  )
+
+  target_compile_features(DualJExactPresentationTests
+    PRIVATE
+      cxx_std_20
+  )
+
+  add_custom_target(check-dualj-exact-presentation
+    COMMAND $<TARGET_FILE:DualJExactPresentationTests>
+    DEPENDS DualJExactPresentationTests
+    USES_TERMINAL
+  )
+endif()
+
+# N1.3 exact value runtime integration tests: only with the backend.
+if(DUALJ_EXACT_ALGEBRAIC_BACKEND)
+  add_executable(DualJExactValueRuntimeIntegrationTests EXCLUDE_FROM_ALL
+    DualJ/Runtime/ExactValueRuntimeIntegrationTest.cpp
+  )
+
+  target_link_libraries(DualJExactValueRuntimeIntegrationTests
+    PRIVATE
+      DualJExactAlgebraicBackend
+  )
+
+  target_compile_features(DualJExactValueRuntimeIntegrationTests
+    PRIVATE
+      cxx_std_20
+  )
+
+  add_custom_target(check-dualj-exact-value-runtime
+    COMMAND $<TARGET_FILE:DualJExactValueRuntimeIntegrationTests>
+    DEPENDS DualJExactValueRuntimeIntegrationTests
+    USES_TERMINAL
+  )
+endif()
+
+add_executable(DualJExactSqrtSourceTests EXCLUDE_FROM_ALL
+  DualJ/Source/ExactSqrtSourceTest.cpp
+)
+
+target_link_libraries(DualJExactSqrtSourceTests
+  PRIVATE
+    DualJReferenceRuntime
+)
+
+target_compile_features(DualJExactSqrtSourceTests PRIVATE cxx_std_20)
+
+add_custom_target(check-dualj-exact-sqrt-source
+  COMMAND $<TARGET_FILE:DualJExactSqrtSourceTests>
+  DEPENDS DualJExactSqrtSourceTests
+  USES_TERMINAL
+)
+
+# N1.4/N1.5 exact execution integration tests: only with the backend.
+if(DUALJ_EXACT_ALGEBRAIC_BACKEND)
+  add_executable(DualJExactExecutionTests EXCLUDE_FROM_ALL
+    DualJ/Runtime/ExactExecutionTest.cpp
+  )
+
+  target_link_libraries(DualJExactExecutionTests
+    PRIVATE
+      DualJExactAlgebraicBackend
+  )
+
+  target_compile_features(DualJExactExecutionTests
+    PRIVATE
+      cxx_std_20
+  )
+
+  add_custom_target(check-dualj-exact-execution
+    COMMAND $<TARGET_FILE:DualJExactExecutionTests>
+    DEPENDS DualJExactExecutionTests
+    USES_TERMINAL
+  )
+endif()

@@ -13,5 +13,5 @@ function fibonacci(Int64 n) -> Int64
 end
 
 function main() -> Unit
-    println_int(fibonacci(10))
+    println($"fibonacci(10) = {fibonacci(10)}")
 end

@@ -13,5 +13,5 @@ end
 function main() -> Unit
     Pair p = Pair(x = 20, y = 22)
     p = passthrough(consuming p)
-    discard sum(p)
+    println($"pair sum = {sum(p)}")
 end

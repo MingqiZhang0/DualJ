@@ -5,6 +5,6 @@ end
 function main() -> Unit
     handle ordinary()
     case Int64 value
-        println_int(value)
+        println(value)
     end
 end

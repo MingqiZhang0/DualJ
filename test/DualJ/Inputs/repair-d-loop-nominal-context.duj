@@ -61,5 +61,5 @@ function main() -> Unit
     scalar_parameter(config.requestedShots)
     scalar_parameter_copy(config.requestedShots)
     non_loop_nominal_condition(config)
-    println_int(42)
+    println(42)
 end

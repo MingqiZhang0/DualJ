@@ -1,5 +1,8 @@
 #include "DualJ/Runtime/ReferenceProgramPreparation.h"
 
+#include "DualJ/Source/ExactSqrtIntrinsic.h"
+#include "DualJ/Source/ApproximationIntrinsics.h"
+#include "DualJ/Source/OutputIntrinsics.h"
 #include "DualJ/Source/SourceFieldRead.h"
 
 #include <algorithm>
@@ -27,6 +30,52 @@ failPreparation(ReferenceUnsupportedReasonKind reason, std::string detail) {
   throw PreparationFailure{reason, std::move(detail)};
 }
 
+// N1.5.1 second pass: mechanical validation of one submitted host binding
+// into an executable adapter. A binding OBJECT is not a capability; only a
+// validated adapter is. Checks, in order: the analysis-lineage retained
+// contract exists and semantically EQUALS the binding's declaration copy
+// (the binding never redefines semantics); the adapter shape is exactly the
+// executable v0 shape (one CallerRetains Int64-or-String parameter, Unit
+// normal result, no nontrivial result protocol); and the required
+// implementation callback is present. Returns the rejection reason, or
+// std::nullopt when the adapter is executable.
+[[nodiscard]] std::optional<std::string>
+validateHostBindingAdapter(const ReferenceHostCallableBinding &binding,
+                           const SourceCanonicalCallableDeclaration *retained) {
+  if (retained == nullptr)
+    return "no analysis-lineage canonical contract for this external "
+           "identity";
+  if (!(binding.declaration.contract == retained->contract))
+    return "binding contract contradicts the analysis-lineage canonical "
+           "contract";
+  const auto &contract = retained->contract;
+  if (contract.parameterTypes().size() != 1)
+    return "adapter arity is not the executable v0 host shape";
+  const auto &parameterType = contract.parameterTypes().front();
+  if (parameterType.kind != semantics::FunctionResultValueTypeKind::Mvm ||
+      !parameterType.mvmType.has_value())
+    return "adapter parameter is not a material v0 host type";
+  const auto builtin = parameterType.mvmType->asBuiltin();
+  if (builtin != semantics::BuiltinTypeKind::Int64 &&
+      builtin != semantics::BuiltinTypeKind::String)
+    return "adapter parameter type is not executable in v0 (Int64/String "
+           "only)";
+  if (contract.parameters().front().boundaryOwnership !=
+      semantics::BoundaryOwnership::CallerRetains)
+    return "host adapters never take ownership in v0";
+  if (contract.hasNontrivialResultContract())
+    return "host adapters have no nontrivial result protocol in v0";
+  const auto result = contract.ordinaryResultType();
+  if (!result.has_value() ||
+      *result != semantics::FunctionResultValueType::unit())
+    return "host adapter result is not Unit";
+  if (*builtin == semantics::BuiltinTypeKind::Int64 && !binding.int64ToUnit)
+    return "binding lacks the Int64 implementation callback";
+  if (*builtin == semantics::BuiltinTypeKind::String && !binding.stringToUnit)
+    return "binding lacks the String implementation callback";
+  return std::nullopt;
+}
+
 // The authoritative runtime-type support projection of one SemanticType.
 // Supported: Int64 / Float64 / Bool builtins and runtime-supported
 // nominal structs. Unsupported: VectorFloat64 (UnsupportedRuntimeType),
@@ -35,9 +84,13 @@ class PreparationState {
 public:
   explicit PreparationState(
       const SourceProgramSemanticAnalysis &analysis,
-      std::span<const ReferenceHostCallableBinding> hostCallables)
-      : analysis_(analysis), hostCallables_(hostCallables) {
-    if (analysis_.analysis.typeContext == nullptr)
+      std::span<const ReferenceHostCallableBinding> hostCallables,
+      const std::map<std::uint64_t, std::size_t> &validatedHostIndex,
+      RuntimeOutputSink *programOutput)
+      : analysis_(analysis), hostCallables_(hostCallables),
+        validatedHostIndex_(validatedHostIndex),
+        programOutput_(programOutput) {
+    if (analysis_.analysis().typeContext == nullptr)
       failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
                       "semantic analysis carries no program type context");
     buildStructTable();
@@ -48,22 +101,37 @@ public:
     return analysis_;
   }
 
-  [[nodiscard]] std::span<const ReferenceHostCallableBinding>
-  hostCallables() const {
-    return hostCallables_;
-  }
-
-  // The host binding for one external callable identity, or nullptr.
+  // The VALIDATED host adapter for one external callable identity, or
+  // nullptr. Rejected bindings are invisible here: call-site preparation
+  // through an invalid adapter fails closed as ExternalBindingUnavailable.
   [[nodiscard]] const ReferenceHostCallableBinding *
   findHostCallable(ExternalCallableId identity) const {
-    for (const auto &binding : hostCallables_)
-      if (binding.declaration.identity == identity)
-        return &binding;
+    const auto found = validatedHostIndex_.find(identity.value());
+    if (found == validatedHostIndex_.end())
+      return nullptr;
+    return &hostCallables_[found->second];
+  }
+
+  // The program-output capability for print/println (N2 Gate B), or
+  // nullptr when the embedding installed none. Preparing a Print
+  // expression without it fails closed as ExternalBindingUnavailable.
+  [[nodiscard]] RuntimeOutputSink *programOutput() const {
+    return programOutput_;
+  }
+
+  // The analysis-lineage canonical declaration for one external identity,
+  // or nullptr. This is the contract authority for host call preparation;
+  // the binding's own declaration copy is never consumed for semantics.
+  [[nodiscard]] const SourceCanonicalCallableDeclaration *
+  findRetainedExternalDeclaration(ExternalCallableId identity) const {
+    for (const auto &declaration : analysis_.externalDeclarations())
+      if (declaration.identity == identity)
+        return &declaration;
     return nullptr;
   }
 
   [[nodiscard]] const SourceProgramTypeContext &typeContext() const {
-    return *analysis_.analysis.typeContext;
+    return *analysis_.analysis().typeContext;
   }
 
   [[nodiscard]] std::size_t structIndexOf(semantics::SemanticType type) const {
@@ -107,10 +175,34 @@ public:
       switch (*builtin) {
       case semantics::BuiltinTypeKind::Int64:
       case semantics::BuiltinTypeKind::Float64:
+      case semantics::BuiltinTypeKind::Float32:
       case semantics::BuiltinTypeKind::Bool:
         return semantics::builtinTypeSemantics(*builtin);
       case semantics::BuiltinTypeKind::VectorFloat64:
         return std::nullopt;
+      // Numeric classification classes (N1/N1.4): exact-real
+      // classification classes have NO runtime representation unless the
+      // optional exact algebraic backend is compiled in. Float64 can
+      // never serve as exact Irrational authority — every finite binary
+      // float is rational — so no silent demotion is permitted. With the
+      // backend OFF, any callable touching these types becomes
+      // UnsupportedRuntimeType at preparation: `dualj check` stays Valid
+      // while reachable execution fails closed as NotExecutable.
+      //
+      // With the backend ON, "supported" means the engine can execute
+      // every value these programs can PRODUCE: all exact values in a
+      // closed program arise from the compiler-owned algebraic
+      // construction island (exact sqrt, closed algebraic + - *), never
+      // from external ingress (none exists). It does NOT claim total
+      // representation of the mathematical denotation ℝ∖ℚ — see the
+      // N1.4/N1.5.1 representation-capability records.
+      case semantics::BuiltinTypeKind::Rational:
+      case semantics::BuiltinTypeKind::Irrational:
+#if defined(DUALJ_EXACT_ALGEBRAIC_BACKEND)
+        return semantics::builtinTypeSemantics(*builtin);
+#else
+        return std::nullopt;
+#endif
       // String v0 is runtime-supported: storage-backed Move value in the
       // existing identity/store architecture.
       case semantics::BuiltinTypeKind::String:
@@ -175,9 +267,21 @@ public:
         switch (*builtin) {
         case semantics::BuiltinTypeKind::Int64:
         case semantics::BuiltinTypeKind::Float64:
+        case semantics::BuiltinTypeKind::Float32:
         case semantics::BuiltinTypeKind::Bool:
           continue;
         case semantics::BuiltinTypeKind::VectorFloat64:
+          supported = false;
+          break;
+        // Numeric classification classes (N1): an exact runtime
+        // representation exists when the exact algebraic backend is
+        // compiled in, but struct-field transport of classification
+        // classes is DEFERRED (like String fields below): no aggregate
+        // construction/projection authority for exact values exists yet.
+        // The struct fails closed as runtime-unsupported in BOTH builds
+        // (source stays Valid; run reports NotExecutable).
+        case semantics::BuiltinTypeKind::Rational:
+        case semantics::BuiltinTypeKind::Irrational:
           supported = false;
           break;
         // String v0 struct fields are DEFERRED: the frozen aggregate
@@ -256,10 +360,10 @@ public:
   // Maps every Function syntax node (root or nested) by its span offset
   // so formation records can find their body without re-parsing.
   void collectFunctionNodes() {
-    if (analysis_.parsed == nullptr)
+    if (analysis_.parsed() == nullptr)
       failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
                       "semantic analysis retained no parse artifact");
-    for (const auto &root : analysis_.parsed->roots)
+    for (const auto &root : analysis_.parsed()->roots)
       collectFunctionNodesFrom(*root);
   }
 
@@ -295,6 +399,8 @@ public:
 private:
   const SourceProgramSemanticAnalysis &analysis_;
   std::span<const ReferenceHostCallableBinding> hostCallables_;
+  const std::map<std::uint64_t, std::size_t> &validatedHostIndex_;
+  RuntimeOutputSink *programOutput_ = nullptr;
 };
 
 // The per-callable preparation walker. Throws PreparationFailure on the
@@ -437,7 +543,7 @@ private:
   // the lexical mint). Loop binders make the callable unsupported
   // (for iteration is excluded from Step 240).
   void buildBindingDomain() {
-    const auto &lexical = state_.analysis().analysis.program.lexical;
+    const auto &lexical = state_.analysis().analysis().program.lexical;
     std::map<std::uint32_t, const SourceSyntaxNode *> introducers;
     collectIntroducers(functionNode_, introducers);
 
@@ -553,7 +659,7 @@ private:
   flowTypeOfIntroducer(const SourceSyntaxNode &introducer,
                        semantics::BindingId binding) const {
     const auto *flow = state_.analysis()
-                           .analysis.program.controlFlow.findFunction(
+                           .analysis().program.controlFlow.findFunction(
                                record_.callable);
     if (flow == nullptr)
       failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
@@ -606,7 +712,7 @@ private:
 
   [[nodiscard]] std::size_t slotOfBindingFor(const std::string &name) const {
     for (const auto &declaration :
-         state_.analysis().analysis.program.lexical.declarations)
+         state_.analysis().analysis().program.lexical.declarations)
       if (declaration.callableOwner == record_.callable &&
           declaration.kind == SourceLexicalDeclarationKind::Parameter &&
           declaration.name == name && declaration.binding.has_value()) {
@@ -629,13 +735,13 @@ private:
 
   [[nodiscard]] const SourceLexicalResolutionRecord *
   resolution(const SourceSpan &span, SourceLexicalUseKind kind) const {
-    return state_.analysis().analysis.program.lexical.findResolution(span,
+    return state_.analysis().analysis().program.lexical.findResolution(span,
                                                                      kind);
   }
 
   [[nodiscard]] const SourceProgramCallEdge *
   callEdgeFor(const SourceSpan &span) const {
-    for (const auto &edge : state_.analysis().callEdges)
+    for (const auto &edge : state_.analysis().callEdges())
       if (edge.caller == record_.symbol && edge.span == span)
         return &edge;
     return nullptr;
@@ -768,7 +874,7 @@ private:
             syntax.sourceOrder};
         if (branch.nameSpan.has_value()) {
           const auto &declarations =
-              state_.analysis().analysis.program.lexical.declarations;
+              state_.analysis().analysis().program.lexical.declarations;
           for (const auto &declaration : declarations)
             if (declaration.callableOwner == record_.callable &&
                 declaration.kind ==
@@ -827,7 +933,7 @@ private:
       // lexical declaration evidence, and its own optional initializer.
       std::vector<ReferencePreparedStatement> prepared;
       const auto &declarations =
-          state_.analysis().analysis.program.lexical.declarations;
+          state_.analysis().analysis().program.lexical.declarations;
       for (const auto &declarator : node.declarators) {
         ReferencePreparedStatement statement;
         statement.kind = ReferencePreparedStatement::Kind::Assign;
@@ -907,8 +1013,11 @@ private:
       case semantics::BuiltinTypeKind::Float64:
         break;
       case semantics::BuiltinTypeKind::Bool:
+      case semantics::BuiltinTypeKind::Float32:
       case semantics::BuiltinTypeKind::VectorFloat64:
       case semantics::BuiltinTypeKind::String:
+      case semantics::BuiltinTypeKind::Rational:
+      case semantics::BuiltinTypeKind::Irrational:
         failPreparation(
             ReferenceUnsupportedReasonKind::UnsupportedPrimitiveOperation,
             "compound assignment has no authorized arithmetic for this type");
@@ -1088,6 +1197,31 @@ private:
       expression->stringPayload = node.text; // already decoded + valid
       return finish(std::move(expression), semantics::SemanticType::builtin(
                                     semantics::BuiltinTypeKind::String));
+    case SourceSyntaxKind::InterpolatedString: {
+      // N2 Gate C: holes were proven printable by the analysis lanes;
+      // preparation re-checks defensively and projects the structure.
+      // An exact-typed hole under the OFF backend fails inside the
+      // hole's own preparation (requireSupportedRuntimeType) — the
+      // backend firewall is inherited, never re-decided here.
+      expression->kind = ReferencePreparedExpression::Kind::InterpolatedString;
+      expression->type = semantics::FunctionResultValueType::mvm(
+          semantics::SemanticType::builtin(
+              semantics::BuiltinTypeKind::String));
+      expression->stringSegments = node.stringSegments;
+      for (const auto &child : node.children) {
+        auto hole = prepareExpression(*child);
+        if (!hole->type.has_value() ||
+            hole->type->kind != semantics::FunctionResultValueTypeKind::Mvm ||
+            !hole->type->mvmType.has_value() ||
+            !isPrintableV0(*hole->type->mvmType))
+          failPreparation(
+              ReferenceUnsupportedReasonKind::UnsupportedRuntimeType,
+              "interpolation hole type is not printable in v0");
+        expression->holes.push_back(std::move(hole));
+      }
+      return finish(std::move(expression), semantics::SemanticType::builtin(
+                                    semantics::BuiltinTypeKind::String));
+    }
     case SourceSyntaxKind::Identifier:
     case SourceSyntaxKind::MathematicalVariable:
       return prepareRead(node);
@@ -1195,6 +1329,70 @@ private:
   prepareBinary(const SourceSyntaxNode &node) {
     auto lhs = prepareExpression(*node.children[0]);
     auto rhs = prepareExpression(*node.children[1]);
+    // Exact classification-class arithmetic (N1.4): if either operand is
+    // a classification class, the NumericClassificationAuthority alone
+    // decides — including the ONLY mixed-type rows it accepts
+    // (Rational/Irrational mixes), which the ordinary exact-type law
+    // below would reject.
+    if (lhs->type.has_value() && rhs->type.has_value() &&
+        lhs->type->kind == semantics::FunctionResultValueTypeKind::Mvm &&
+        rhs->type->kind == semantics::FunctionResultValueTypeKind::Mvm &&
+        lhs->type->mvmType.has_value() && rhs->type->mvmType.has_value() &&
+        (semantics::isNumericClassificationClass(*lhs->type->mvmType) ||
+         semantics::isNumericClassificationClass(*rhs->type->mvmType))) {
+#if defined(DUALJ_EXACT_ALGEBRAIC_BACKEND)
+      const auto authorityOp = [&]() {
+        if (node.text == "+")
+          return std::optional<semantics::NumericBinaryArithmeticOperator>(
+              semantics::NumericBinaryArithmeticOperator::Add);
+        if (node.text == "-")
+          return std::optional<semantics::NumericBinaryArithmeticOperator>(
+              semantics::NumericBinaryArithmeticOperator::Subtract);
+        if (node.text == "*")
+          return std::optional<semantics::NumericBinaryArithmeticOperator>(
+              semantics::NumericBinaryArithmeticOperator::Multiply);
+        return std::optional<semantics::NumericBinaryArithmeticOperator>();
+      }();
+      const auto verdict =
+          authorityOp.has_value()
+              ? semantics::classifyNumericBinaryOperation(
+                    *authorityOp, *lhs->type->mvmType, *rhs->type->mvmType)
+              : std::nullopt;
+      if (!verdict.has_value())
+        failPreparation(
+            ReferenceUnsupportedReasonKind::UnsupportedPrimitiveOperation,
+            "classification-class operation has no classification authority");
+      auto expression = std::make_unique<ReferencePreparedExpression>();
+      expression->kind = ReferencePreparedExpression::Kind::Binary;
+      expression->binaryOp = binaryOpKind(node.text);
+      expression->binaryLhs = std::move(lhs);
+      expression->binaryRhs = std::move(rhs);
+      expression->exactVerdict = *verdict;
+      if (verdict->isOrdinary()) {
+        expression->type = semantics::FunctionResultValueType::mvm(
+            verdict->ordinaryType());
+        return finish(std::move(expression), verdict->ordinaryType());
+      }
+      // Fork row: no ordinary projection — the two NORMAL alternatives
+      // are the sole authority (mirroring a nontrivial result call).
+      // Both branch types must be runtime-supported.
+      state_.requireSupportedRuntimeType(verdict->forkFirst());
+      state_.requireSupportedRuntimeType(verdict->forkSecond());
+      expression->resultAlternatives = {
+          semantics::FunctionResultAlternative{
+              semantics::FunctionResultValueType::mvm(verdict->forkFirst()),
+              semantics::FunctionResultAlternativeRole::Normal, 0},
+          semantics::FunctionResultAlternative{
+              semantics::FunctionResultValueType::mvm(verdict->forkSecond()),
+              semantics::FunctionResultAlternativeRole::Normal, 1}};
+      return expression;
+#else
+      failPreparation(
+          ReferenceUnsupportedReasonKind::UnsupportedPrimitiveOperation,
+          "classification-class arithmetic is not executable without the "
+          "exact algebraic backend");
+#endif
+    }
     if (!lhs->type.has_value() || !rhs->type.has_value() ||
         lhs->type != rhs->type ||
         lhs->type->kind != semantics::FunctionResultValueTypeKind::Mvm ||
@@ -1224,6 +1422,14 @@ private:
       break;
     case semantics::BuiltinTypeKind::Float64:
       break;
+    case semantics::BuiltinTypeKind::Float32:
+      // Approximation Gate: Float32 is constructible, storable, and
+      // presentable; Float32 arithmetic/comparison is DEFERRED to the
+      // base-type expansion gate.
+      failPreparation(
+          ReferenceUnsupportedReasonKind::UnsupportedPrimitiveOperation,
+          "Float32 arithmetic is not supported in v0");
+      break;
     case semantics::BuiltinTypeKind::Bool:
       if (!(op == ReferenceBinaryOpKind::Equal ||
             op == ReferenceBinaryOpKind::NotEqual))
@@ -1234,6 +1440,16 @@ private:
     case semantics::BuiltinTypeKind::VectorFloat64:
       failPreparation(ReferenceUnsupportedReasonKind::UnsupportedPrimitiveOperation,
                       "Vector arithmetic is not supported");
+    // Numeric classification classes (N1): defensive fail-closed arm.
+    // Classification-class binaries are diverted to the exact-verdict
+    // path above before this switch; with the backend ON that path owns
+    // all authorized exact + - * rows, and with the backend OFF it
+    // rejects them. This arm is reachable only if a classification-class
+    // operand ever escapes BOTH gates; keep preparation total if so.
+    case semantics::BuiltinTypeKind::Rational:
+    case semantics::BuiltinTypeKind::Irrational:
+      failPreparation(ReferenceUnsupportedReasonKind::UnsupportedPrimitiveOperation,
+                      "classification-class arithmetic is not executable in v0");
     // Defensive: the flow authority already rejects String operators as
     // source-Invalid; this keeps preparation total if one ever arrives.
     case semantics::BuiltinTypeKind::String:
@@ -1257,11 +1473,11 @@ private:
 
   [[nodiscard]] std::unique_ptr<ReferencePreparedExpression>
   prepareConstruct(const SourceSyntaxNode &node) {
-    if (state_.analysis().constructions == nullptr)
+    if (state_.analysis().constructions() == nullptr)
       failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
                       "semantic analysis retained no construction resolution");
     const auto *construction =
-        state_.analysis().constructions->findConstruction(&node);
+        state_.analysis().constructions()->findConstruction(&node);
     if (construction == nullptr || !construction->valid ||
         construction->target == nullptr)
       failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
@@ -1300,11 +1516,11 @@ private:
 
   [[nodiscard]] std::unique_ptr<ReferencePreparedExpression>
   prepareZeroClauseConstruction(const SourceSyntaxNode &node) {
-    if (state_.analysis().constructions == nullptr)
+    if (state_.analysis().constructions() == nullptr)
       failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
                       "semantic analysis retained no construction resolution");
     const auto *construction =
-        state_.analysis().constructions->findConstruction(&node);
+        state_.analysis().constructions()->findConstruction(&node);
     if (construction == nullptr || !construction->valid ||
         construction->target == nullptr)
       failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
@@ -1322,18 +1538,24 @@ private:
                                   construction->target->instance));
   }
 
-  // Host-bound external call preparation (pre-publish 0.0.1). Projects
-  // the call through the binding's canonical source declaration: argument
-  // count/types are verified against the authoritative contract, ownership
-  // transfer to host callables is rejected in v0, and only the
-  // (Int64) -> Unit executable shape is accepted.
+  // Host-bound external call preparation (pre-publish 0.0.1). The contract
+  // authority is the ANALYSIS-LINEAGE retained canonical declaration (N1.5.1
+  // second pass): the binding supplied only the validated implementation
+  // adapter, never the semantics. Argument count/types are verified against
+  // that retained contract, ownership transfer to host callables is rejected
+  // in v0, and only the executable Unit shapes are accepted.
   [[nodiscard]] std::unique_ptr<ReferencePreparedExpression>
   prepareHostCall(const SourceSyntaxNode &node, ExternalCallableId identity) {
     const auto *binding = state_.findHostCallable(identity);
     if (binding == nullptr)
       failPreparation(ReferenceUnsupportedReasonKind::ExternalBindingUnavailable,
-                      "external callable: no runtime binding");
-    const auto &contract = binding->declaration.contract;
+                      "external callable: no validated runtime binding");
+    const auto *retained = state_.findRetainedExternalDeclaration(identity);
+    if (retained == nullptr)
+      failPreparation(ReferenceUnsupportedReasonKind::ExternalBindingUnavailable,
+                      "external callable: no analysis-lineage canonical "
+                      "contract");
+    const auto &contract = retained->contract;
     if (node.children.size() != contract.parameterTypes().size())
       failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
                       "argument count contradicts the canonical contract");
@@ -1377,9 +1599,9 @@ private:
     // The frozen S() zero-clause classification is consumed here, never
     // re-derived: a Call-shaped node classified as zero-field
     // construction must NOT run ordinary call preparation.
-    if (state_.analysis().constructions != nullptr) {
+    if (state_.analysis().constructions() != nullptr) {
       const auto classification =
-          state_.analysis().constructions->classifyCallLike(node);
+          state_.analysis().constructions()->classifyCallLike(node);
       if (classification ==
           SourceCallLikeClassification::ZeroFieldConstruction)
         return prepareZeroClauseConstruction(node);
@@ -1389,9 +1611,104 @@ private:
     }
 
     const auto *edge = callEdgeFor(node.span);
-    if (edge == nullptr)
+    if (edge == nullptr) {
+      // N1.4 exact-sqrt construction intrinsic: the ONE shared
+      // predicate (mirroring both analysis lanes). A user-declared
+      // function named sqrt always carries applied-call evidence, so it
+      // never reaches this branch — the host-callable shadowing law is
+      // preserved. Invalid shapes cannot arrive from Valid analysis;
+      // they fail closed defensively.
+      const auto intrinsic = classifyExactSqrtCall(node);
+      if (intrinsic.kind ==
+          ExactSqrtCallClassification::Kind::Constructible) {
+#if defined(DUALJ_EXACT_ALGEBRAIC_BACKEND)
+        auto expression = std::make_unique<ReferencePreparedExpression>();
+        expression->kind = ReferencePreparedExpression::Kind::ExactSqrt;
+        expression->exactSqrtRadicand = intrinsic.radicand;
+        expression->type =
+            semantics::FunctionResultValueType::mvm(intrinsic.resultClass);
+        return finish(std::move(expression), intrinsic.resultClass);
+#else
+        failPreparation(
+            ReferenceUnsupportedReasonKind::UnsupportedRuntimeType,
+            "exact sqrt construction requires the optional exact "
+            "algebraic backend");
+#endif
+      }
+      if (intrinsic.kind ==
+          ExactSqrtCallClassification::Kind::InvalidArgument)
+        failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
+                        "exact sqrt construction requires one nonnegative "
+                        "Int64 literal argument");
+      // N2 Gate B output intrinsics: print/println. The analysis lanes
+      // already proved the shape (one printable argument); preparation
+      // projects it into a Print expression and gates the runtime
+      // capabilities honestly: the program-output capability must exist,
+      // and exact-value output requires the exact algebraic backend
+      // (backend OFF: Valid source, NotExecutable — the firewall).
+      const auto outputShape = classifyOutputCall(node, std::nullopt);
+      if (outputShape.kind != OutputCallClassification::Kind::NotOutput) {
+        if (outputShape.kind ==
+            OutputCallClassification::Kind::InvalidArity)
+          failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
+                          "print/println require exactly one argument");
+        if (state_.programOutput() == nullptr)
+          failPreparation(
+              ReferenceUnsupportedReasonKind::ExternalBindingUnavailable,
+              "print/println require the program-output capability");
+        auto argument = prepareExpression(*node.children.front());
+        if (!argument->type.has_value() ||
+            argument->type->kind !=
+                semantics::FunctionResultValueTypeKind::Mvm ||
+            !argument->type->mvmType.has_value() ||
+            !isPrintableV0(*argument->type->mvmType))
+          failPreparation(ReferenceUnsupportedReasonKind::UnsupportedRuntimeType,
+                          "print/println argument type is not printable in "
+                          "v0");
+        // Print observes; it never consumes. CallerRetains mirrors the
+        // analysis lanes: a binding argument stays valid after printing.
+        auto expression = std::make_unique<ReferencePreparedExpression>();
+        expression->kind = ReferencePreparedExpression::Kind::Print;
+        expression->printAppendsNewline = outputShape.newline;
+        expression->type = semantics::FunctionResultValueType::unit();
+        expression->callArguments.push_back(
+            {std::move(argument), semantics::BoundaryOwnership::CallerRetains});
+        return expression;
+      }
+      // Approximation Gate: approx.float32 / approx.float64. The
+      // analysis lanes already proved the shape (one exact-domain
+      // argument); preparation projects it into an Approx expression.
+      // Int64 arguments need no backend (DualJ-owned integer
+      // conversion); Rational/Irrational arguments are gated by their
+      // own preparation (OFF: UnsupportedRuntimeType — the firewall).
+      const auto approx = classifyApproxCall(node, std::nullopt);
+      if (approx.kind != ApproxCallClassification::Kind::NotApprox) {
+        if (approx.kind == ApproxCallClassification::Kind::InvalidArity)
+          failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
+                          "approx.float32/approx.float64 require exactly one "
+                          "argument");
+        auto argument = prepareExpression(*node.children.front());
+        if (!argument->type.has_value() ||
+            argument->type->kind !=
+                semantics::FunctionResultValueTypeKind::Mvm ||
+            !argument->type->mvmType.has_value() ||
+            !isApproximableExactV0(*argument->type->mvmType))
+          failPreparation(ReferenceUnsupportedReasonKind::UnsupportedRuntimeType,
+                          "approx.* argument type is not in the exact "
+                          "source domain");
+        // Approximation observes; it never consumes. CallerRetains
+        // mirrors the analysis lanes.
+        auto expression = std::make_unique<ReferencePreparedExpression>();
+        expression->kind = ReferencePreparedExpression::Kind::Approx;
+        expression->type =
+            semantics::FunctionResultValueType::mvm(approx.target);
+        expression->callArguments.push_back(
+            {std::move(argument), semantics::BoundaryOwnership::CallerRetains});
+        return finish(std::move(expression), approx.target);
+      }
       failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
                       "applied-call evidence missing for this call site");
+    }
     if (edge->callee.kind() == ResolvedCallableKind::External)
       return prepareHostCall(node,
                              ExternalCallableId{edge->callee.value()});
@@ -1579,6 +1896,15 @@ ReferenceProgramPreparation::findHostCallable(
   return &hostCallables_[found->second];
 }
 
+std::optional<std::string_view>
+ReferenceProgramPreparation::rejectedHostCallableReason(
+    ExternalCallableId identity) const {
+  for (const auto &rejected : rejectedHostCallables_)
+    if (rejected.identity == identity)
+      return rejected.reason;
+  return std::nullopt;
+}
+
 const ReferencePreparedStruct *
 ReferenceProgramPreparation::findStruct(semantics::SemanticType type) const {
   const auto nominal = type.asNominal();
@@ -1605,9 +1931,17 @@ SourceExecutionAvailabilityAnswer
 ReferenceEngineCapabilityAuthority::queryExecutionAvailability(
     ResolvedCallableIdentity callable) const {
   if (callable.kind() == ResolvedCallableKind::External) {
-    if (preparation_.findHostCallable(
-            ExternalCallableId{callable.value()}) != nullptr)
+    const auto identity = ExternalCallableId{callable.value()};
+    if (preparation_.findHostCallable(identity) != nullptr)
       return {SourceExecutionAvailability::Supported, {}};
+    // Honest unavailability: distinguish "no binding was installed" from
+    // "a binding was installed but is not a validated executable adapter".
+    if (const auto rejected =
+            preparation_.rejectedHostCallableReason(identity);
+        rejected.has_value())
+      return {SourceExecutionAvailability::Unavailable,
+              "host binding is not an executable adapter: " +
+                  std::string{*rejected}};
     return {SourceExecutionAvailability::Unavailable,
             "external runtime bindings are unavailable"};
   }
@@ -1624,16 +1958,62 @@ ReferenceEngineCapabilityAuthority::queryExecutionAvailability(
 
 ReferenceProgramPreparation prepareReferenceProgram(
     const SourceProgramSemanticAnalysis &analysis,
-    std::span<const ReferenceHostCallableBinding> hostCallables) {
+    std::span<const ReferenceHostCallableBinding> hostCallables,
+    RuntimeOutputSink *programOutput) {
   ReferenceProgramPreparation result;
-  result.analysisInstanceId_ = analysis.instanceId;
+  result.analysisInstanceId_ = analysis.instanceId();
+  result.programOutput_ = programOutput;
   result.hostCallables_.assign(hostCallables.begin(), hostCallables.end());
-  for (std::size_t i = 0; i < result.hostCallables_.size(); ++i)
-    result.hostCallableIndex_.emplace(
-        result.hostCallables_[i].declaration.identity.value(), i);
-  PreparationState state{analysis, hostCallables};
 
-  for (const auto &record : analysis.analysis.formation.records) {
+  // N1.5.1 second pass: join implementations by ExternalCallableId and
+  // expose only VALIDATED executable adapters.
+  //
+  // Retained-contract table from the analysis lineage. One external
+  // identity must denote exactly one canonical semantic contract within
+  // the domain: duplicate retained identities with EQUAL contracts are
+  // interchangeable copies and accepted; with DIFFERING contracts the
+  // identity is conflicted and every binding for it fails closed.
+  std::map<std::uint64_t, const SourceCanonicalCallableDeclaration *>
+      retainedById;
+  std::set<std::uint64_t> conflictedIds;
+  for (const auto &declaration : analysis.externalDeclarations()) {
+    const auto [it, inserted] =
+        retainedById.emplace(declaration.identity.value(), &declaration);
+    if (!inserted && !(it->second->contract == declaration.contract))
+      conflictedIds.insert(declaration.identity.value());
+  }
+  // Duplicate runtime bindings for one identity are a configuration
+  // conflict: callback equality is undecidable, so every binding for a
+  // duplicated identity fails closed.
+  std::map<std::uint64_t, std::size_t> bindingCounts;
+  for (const auto &binding : result.hostCallables_)
+    ++bindingCounts[binding.declaration.identity.value()];
+  for (std::size_t i = 0; i < result.hostCallables_.size(); ++i) {
+    const auto &binding = result.hostCallables_[i];
+    const std::uint64_t id = binding.declaration.identity.value();
+    std::optional<std::string> rejection;
+    if (bindingCounts[id] > 1) {
+      rejection = "duplicate host bindings for one external identity";
+    } else if (conflictedIds.count(id) != 0) {
+      rejection = "conflicting analysis-lineage declarations for this "
+                  "external identity";
+    } else {
+      const auto found = retainedById.find(id);
+      rejection = validateHostBindingAdapter(
+          binding, found == retainedById.end() ? nullptr : found->second);
+    }
+    if (rejection.has_value())
+      result.rejectedHostCallables_.push_back(
+          ReferenceRejectedHostBinding{binding.declaration.identity,
+                                       std::move(*rejection)});
+    else
+      result.hostCallableIndex_.emplace(id, i);
+  }
+
+  PreparationState state{analysis, hostCallables, result.hostCallableIndex_,
+                         programOutput};
+
+  for (const auto &record : analysis.analysis().formation.records) {
     const auto *functionNode = state.functionNodeFor(record);
     UnsupportedCallable unsupported{record.symbol, record.name};
     if (functionNode == nullptr) {

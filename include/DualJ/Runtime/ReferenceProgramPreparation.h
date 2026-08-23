@@ -3,6 +3,7 @@
 
 #include "DualJ/Runtime/ReferenceRuntimeValue.h"
 #include "DualJ/Runtime/RuntimeOutputSink.h"
+#include "DualJ/Semantics/NumericClassificationAuthority.h"
 #include "DualJ/Source/SourceProgramReadiness.h"
 
 #include <cstdint>
@@ -122,6 +123,10 @@ struct ReferencePreparedExpression {
     Construct,
     FieldRead,
     Unit,
+    ExactSqrt,
+    Print,
+    InterpolatedString,
+    Approx,
   };
   Kind kind = Kind::Unit;
 
@@ -140,6 +145,44 @@ struct ReferencePreparedExpression {
   ReferenceBinaryOpKind binaryOp = ReferenceBinaryOpKind::Add;
   std::unique_ptr<ReferencePreparedExpression> binaryLhs;
   std::unique_ptr<ReferencePreparedExpression> binaryRhs;
+  // Exact classification-class arithmetic (N1.4, backend-ON only): the
+  // STATIC verdict of the compiler-owned NumericClassificationAuthority
+  // for this operation. Ordinary rows mint an ordinary result; fork
+  // rows select their branch from exact runtime evidence validated
+  // against this verdict. The static authority never follows runtime
+  // evidence; evidence must match this verdict.
+  std::optional<semantics::NumericBinaryOperationVerdict> exactVerdict;
+
+  // ExactSqrt (N1.4): the radicand is a preparation fact — the argument
+  // is a nonnegative Int64 literal by the construction contract. The
+  // result class (Rational iff perfect square) is the statically
+  // committed 'type'; runtime execution must reproduce it exactly.
+  std::int64_t exactSqrtRadicand = 0;
+
+  // Print (N2 Gate B): the compiler-owned output intrinsic. The single
+  // argument lives in callArguments (one entry, CallerRetains); the
+  // executor renders it through the ONE Presentation Authority and
+  // writes the text to the program-output sink. printAppendsNewline is
+  // the ONLY print/println difference: println appends exactly one LF
+  // after the presentation. The argument's printable type is a
+  // preparation fact; presentation never re-decides it.
+  bool printAppendsNewline = false;
+
+  // Approx (Approximation Gate): the compiler-owned approx.float32 /
+  // approx.float64 intrinsic. The single exact-domain argument lives in
+  // callArguments (one entry, CallerRetains — approximation OBSERVES the
+  // source value); the destination type is 'type' (Float32/Float64),
+  // statically committed.
+  // (No extra payload: kind + argument + type carry everything.)
+
+  // InterpolatedString (N2 Gate C): decoded literal segments
+  // (holes.size() + 1 entries; segment i precedes hole i) and the
+  // prepared hole expressions in source order. The executor assembles
+  // the complete String in memory through the ONE Presentation
+  // Authority, then mints ONE ordinary runtime String — interpolation
+  // never touches the output sink directly.
+  std::vector<std::string> stringSegments;
+  std::vector<std::unique_ptr<ReferencePreparedExpression>> holes;
 
   // Call
   CallableSymbolId callee{0};
@@ -330,13 +373,23 @@ struct ReferencePreparedStruct {
 };
 
 // ---------------------------------------------------------------------------
-// One host-runtime binding for an EXTERNAL callable (pre-publish 0.0.1
-// program-stdout V0). The binding carries the callable's canonical source
-// declaration (single source of truth for identity, spelling, and
-// signature) plus the host implementation of the ONE executable v0 shape:
-// (Int64) -> Unit. The host function receives the validated runtime Int64
-// payload and performs the host-side effect (e.g. RuntimeOutputSink
-// writeInt64); it never sees engine slots, identities, or frames.
+// One host-runtime binding for an EXTERNAL callable. The binding joins a
+// callable's ExternalCallableId to
+// the host IMPLEMENTATION of the ONE executable v0 shape: (Int64) -> Unit
+// or (String) -> Unit. The host function receives the validated runtime
+// Int64 / length-aware String payload and performs the host-side effect;
+// it never sees engine slots,
+// identities, or frames.
+//
+// N1.5.1 second pass: a binding OBJECT is not an executable capability.
+// The binding's own declaration copy is NOT contract authority — the
+// canonical contract comes from the semantic-analysis lineage
+// (SourceProgramSemanticAnalysis::externalDeclarations); preparation
+// validates the binding against it by semantic equality, validates the
+// executable adapter shape (arity, parameter type, CallerRetains, Unit
+// result, the required callback present), and exposes only VALIDATED
+// adapters as executable. Invalid or duplicate bindings are recorded as
+// rejected and answer Unavailable.
 // ---------------------------------------------------------------------------
 struct ReferenceHostCallableBinding {
   SourceCanonicalCallableDeclaration declaration;
@@ -344,6 +397,13 @@ struct ReferenceHostCallableBinding {
   // The String payload crosses the host boundary length-aware.
   std::function<void(std::int64_t)> int64ToUnit;
   std::function<void(std::string_view)> stringToUnit;
+};
+
+// One rejected host binding: the identity plus the mechanical reason the
+// adapter is not executable. Audit evidence; never semantic authority.
+struct ReferenceRejectedHostBinding {
+  ExternalCallableId identity{0};
+  std::string reason;
 };
 
 // Immutable prepared program. Construction is closed: only
@@ -362,8 +422,17 @@ public:
   [[nodiscard]] const UnsupportedCallable *
   findUnsupported(CallableSymbolId symbol) const;
 
+  // The VALIDATED executable adapter for one external identity, or
+  // nullptr. A submitted binding that failed mechanical validation
+  // (shape, callback, contract mismatch, duplicate identity) is not
+  // executable and is not returned here; it is audit-listed in
+  // rejectedHostCallables().
   [[nodiscard]] const ReferenceHostCallableBinding *
   findHostCallable(ExternalCallableId identity) const;
+
+  // The rejection reason for a submitted-but-invalid binding, or nullopt.
+  [[nodiscard]] std::optional<std::string_view>
+  rejectedHostCallableReason(ExternalCallableId identity) const;
 
   [[nodiscard]] const ReferencePreparedStruct *
   findStruct(semantics::SemanticType type) const;
@@ -390,6 +459,22 @@ public:
     return hostCallables_;
   }
 
+  [[nodiscard]] std::span<const ReferenceRejectedHostBinding>
+  rejectedHostCallables() const {
+    return rejectedHostCallables_;
+  }
+
+  // The program-output capability (N2 Gate B): the sink that
+  // print/println execution writes presented text through. Non-owning;
+  // the pointed-to sink must outlive preparation and execution. nullptr
+  // when the embedding installed no output capability — in that case any
+  // callable containing print/println was prepared Unsupported with
+  // ExternalBindingUnavailable (capability honesty: Valid source is not
+  // executable without the output capability).
+  [[nodiscard]] RuntimeOutputSink *programOutput() const {
+    return programOutput_;
+  }
+
   [[nodiscard]] bool
   isSupported(CallableSymbolId symbol) const {
     return findCallable(symbol) != nullptr;
@@ -398,15 +483,20 @@ public:
 private:
   friend ReferenceProgramPreparation prepareReferenceProgram(
       const SourceProgramSemanticAnalysis &analysis,
-      std::span<const ReferenceHostCallableBinding> hostCallables);
+      std::span<const ReferenceHostCallableBinding> hostCallables,
+      RuntimeOutputSink *programOutput);
 
   ProgramAnalysisInstanceId analysisInstanceId_;
+  RuntimeOutputSink *programOutput_ = nullptr;
   std::vector<ReferencePreparedCallable> callables_;
   std::vector<UnsupportedCallable> unsupported_;
   std::vector<ReferencePreparedStruct> structs_;
   std::vector<ReferenceHostCallableBinding> hostCallables_;
+  std::vector<ReferenceRejectedHostBinding> rejectedHostCallables_;
   std::map<std::uint64_t, std::size_t> callableIndex_;
   std::map<std::uint64_t, std::size_t> unsupportedIndex_;
+  // Validated executable adapters only: identity -> index in
+  // hostCallables_. Rejected bindings never appear here.
   std::map<std::uint64_t, std::size_t> hostCallableIndex_;
   std::map<std::pair<std::uint64_t, std::uint64_t>, std::size_t>
       structIndex_;
@@ -418,17 +508,25 @@ private:
 // binding in `hostCallables` become executable host calls; external
 // callables without a binding stay UnsupportedCallable with
 // ExternalBindingUnavailable (the frozen Step 240 default when the
-// span is empty). Deterministic and pure: no minting, no mutation, no
-// re-analysis.
+// span is empty). `programOutput` is the program-output capability for
+// the compiler-owned print/println intrinsics (N2 Gate B): non-owning,
+// must outlive the preparation and its execution; when nullptr, every
+// callable containing print/println becomes UnsupportedCallable with
+// ExternalBindingUnavailable. Deterministic and pure: no minting, no
+// mutation, no re-analysis.
 [[nodiscard]] ReferenceProgramPreparation prepareReferenceProgram(
     const SourceProgramSemanticAnalysis &analysis,
-    std::span<const ReferenceHostCallableBinding> hostCallables = {});
+    std::span<const ReferenceHostCallableBinding> hostCallables = {},
+    RuntimeOutputSink *programOutput = nullptr);
 
 // The Step-238 execution-capability authority backed by a preparation:
 // internal callables answer Supported iff prepared; external callables
-// answer Supported iff the preparation carries a host runtime binding
-// for them, Unavailable otherwise (the frozen Step 240 answer when no
-// bindings were installed). Answers are per-callable and non-transitive.
+// answer Supported iff the preparation carries a VALIDATED executable
+// host adapter for them, Unavailable otherwise (with the typed rejection
+// reason when a submitted binding failed validation). This is the ONE
+// definition of Supported, consumed by readiness issuance and by the
+// executor's certificate revalidation alike. Answers are per-callable
+// and non-transitive.
 class ReferenceEngineCapabilityAuthority final
     : public SourceExecutionCapabilityAuthority {
 public:

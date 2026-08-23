@@ -924,6 +924,173 @@ end
          expect(!withoutContext.has_value());
 }
 
+// M2: a direct declaration initializer must use the same contextual
+// TypeSemantics authority as ordinary assignment. The placement matrix proves
+// the defect is not loop-specific; the Move rows pin ownership boundaries.
+[[nodiscard]] bool nominalDeclarationInitializerAuthorityCasesHold() {
+  const auto analyzeContextual = [](std::string_view source) {
+    Analysis result;
+    result.syntax = parseDualJSource(source);
+    SourceProgramTypeContext context;
+    context.formNominalTypes(result.syntax);
+    const bool nominalReady = context.nominalFormationSucceeded();
+    result.lexical = resolveSourceSyntaxLexically(result.syntax);
+    result.flow = analyzeSourceControlFlow(result.syntax, result.lexical,
+                                           authority, nullptr, context);
+    return std::pair{std::move(result), nominalReady};
+  };
+
+  constexpr std::string_view boxHeader = R"duj(
+struct Box
+  Int64 value
+end
+)duj";
+
+  struct CopyCase {
+    std::string_view name;
+    std::string_view body;
+    std::size_t loops;
+  };
+
+  const std::vector<CopyCase> copyCases{
+      {"root_copy", R"duj(
+function root_copy(Box seed) -> Unit
+  Box box = seed
+end
+)duj", 0},
+
+      {"branch_copy", R"duj(
+function branch_copy(Box seed, Bool cond) -> Unit
+  if cond
+    Box box = seed
+  end
+end
+)duj", 0},
+
+      {"loop_copy", R"duj(
+function loop_copy(Box seed, Bool cond) -> Unit
+  while cond
+    Box box = seed
+    break
+  end
+end
+)duj", 1},
+
+      {"nested_loop_copy", R"duj(
+function nested_loop_copy(Box seed, Bool outer, Bool inner) -> Unit
+  while outer
+    while inner
+      Box box = seed
+      break
+    end
+    break
+  end
+end
+)duj", 2},
+  };
+
+  for (const auto &test : copyCases) {
+    auto [analysis, nominalReady] = analyzeContextual(
+        std::string(boxHeader) + "\n" + std::string(test.body));
+
+    const auto *result = function(analysis, test.name);
+
+    if (!expect(analysis.syntax.complete() && nominalReady) ||
+        !expect(result != nullptr && result->diagnostics.empty()) ||
+        !expect(result->loops.size() == test.loops))
+      return false;
+
+    for (const auto &loop : result->loops) {
+      ++fixedPointCertificates;
+      if (!expect(loop.iterations > 0 &&
+                  loop.iterations <= loop.iterationBudget))
+        return false;
+    }
+
+    if (test.name == "root_copy") {
+      const auto *seed =
+          binding(*result->normal.environment, analysis.lexical, "seed");
+      const auto *box =
+          binding(*result->normal.environment, analysis.lexical, "box");
+
+      if (!expect(seed != nullptr && box != nullptr) ||
+          !expect(seed->core.init == InitState::Initialized) ||
+          !expect(box->core.init == InitState::Initialized))
+        return false;
+    }
+  }
+
+  constexpr std::string_view holderHeader = R"duj(
+struct Holder
+  String label
+end
+)duj";
+
+  const auto withHolder = [&](std::string_view body) {
+    return std::string(holderHeader) + "\n" + std::string(body);
+  };
+
+  auto [ownedMove, ownedReady] = analyzeContextual(withHolder(R"duj(
+function owned_move(consuming Holder seed) -> Unit
+  Holder moved = seed
+end
+)duj"));
+
+  auto [borrowedMove, borrowedReady] = analyzeContextual(withHolder(R"duj(
+function borrowed_move(Holder seed) -> Unit
+  Holder moved = seed
+end
+)duj"));
+
+  auto [useAfterMove, useAfterReady] = analyzeContextual(withHolder(R"duj(
+function use_after_move(consuming Holder seed) -> Unit
+  Holder moved = seed
+  Holder again = seed
+end
+)duj"));
+
+  const auto *owned = function(ownedMove, "owned_move");
+  const auto *borrowed = function(borrowedMove, "borrowed_move");
+  const auto *afterMove = function(useAfterMove, "use_after_move");
+
+  const auto *borrowedSeed =
+      borrowed != nullptr && borrowed->normal.reachable()
+          ? binding(*borrowed->normal.environment, borrowedMove.lexical, "seed")
+          : nullptr;
+  const auto *borrowedDestination =
+      borrowed != nullptr && borrowed->normal.reachable()
+          ? binding(*borrowed->normal.environment, borrowedMove.lexical, "moved")
+          : nullptr;
+
+  bool borrowedFailureScheduledCleanup = false;
+  if (borrowed != nullptr && borrowedDestination != nullptr)
+    for (const auto &action : borrowed->cleanup)
+      borrowedFailureScheduledCleanup =
+          borrowedFailureScheduledCleanup ||
+          action.binding == borrowedDestination->core.binding;
+
+  return expect(ownedReady && borrowedReady && useAfterReady) &&
+         expect(owned != nullptr && owned->diagnostics.empty()) &&
+         expect(borrowed != nullptr && borrowed->diagnostics.size() == 1 &&
+                borrowed->diagnostics.front().kind ==
+                    SourceControlFlowDiagnosticKind::
+                        AssignmentTransferUnavailable &&
+                borrowed->diagnostics.front().message ==
+                    "Move initializer requires uniform owned authority") &&
+         expect(borrowedSeed != nullptr && borrowedDestination != nullptr) &&
+         expect(borrowedSeed->core.init == InitState::Initialized &&
+                borrowedSeed->ownership == SourceOwnershipFlowState::Borrowed &&
+                !borrowedSeed->absentCauses.contains(
+                    SourceAbsentCause::MovedFrom)) &&
+         expect(borrowedDestination->core.init == InitState::Uninitialized &&
+                borrowedDestination->absentCauses.contains(
+                    SourceAbsentCause::NeverInitialized)) &&
+         expect(!borrowedFailureScheduledCleanup) &&
+         expect(afterMove != nullptr &&
+                hasDiagnostic(*afterMove,
+                              SourceControlFlowDiagnosticKind::UseAfterMove));
+}
+
 [[nodiscard]] bool conditionAndIterableCasesHold() {
   constexpr std::string_view source = R"duj(
 function diverging_condition() -> Int64
@@ -1116,6 +1283,7 @@ int main() {
       !postJoinAndCleanupCasesHold() || !loopCasesHold() ||
       !nominalLoopContextCasesHold() ||
       !cleanupBearingNominalLoopCasesHold() ||
+      !nominalDeclarationInitializerAuthorityCasesHold() ||
       !conditionAndIterableCasesHold() || !quantityCasesHold() ||
       !generatedCasesHold() ||
       !largeStressHolds(largeMs, largeSourceBytes, largeMaximumLoopIterations))

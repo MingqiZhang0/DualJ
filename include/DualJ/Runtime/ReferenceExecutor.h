@@ -21,11 +21,18 @@ using namespace dualj::source;
 //   executeReferenceProgram(preparation, certificate, controls)
 //
 // is the ONE production execution entry: it validates provenance
-// (preparation.analysisInstanceId == certificate.instanceId -- cross-
+// (preparation.analysisInstanceId == certificate.instanceId() -- cross-
 // analysis pairing is EngineFault / API misuse, never a source
-// diagnostic), locates the certificate's prepared entry callable,
-// creates an empty-argument entry frame, executes it, discharges the
-// Unit result, verifies the cleanup ledger is empty, and returns Normal.
+// diagnostic), then validates the certificate's EXECUTION-CAPABILITY
+// claims against this preparation (N1.5.1: every certificate-reachable
+// internal callable must be prepared here and every reachable external
+// callable must carry a host runtime binding here -- analysis provenance
+// alone does not carry the capability Ready was proven against, since
+// host bindings are preparation inputs; capability-equivalent
+// preparations of one analysis remain interchangeable), locates the
+// certificate's prepared entry callable, creates an empty-argument
+// entry frame, executes it, discharges the Unit result, verifies the
+// cleanup ledger is empty, and returns Normal.
 //
 //   invokeValidatedCallable(...)
 //
@@ -89,7 +96,8 @@ struct ReferenceExecutionControls {
   // to empty: production semantics never depend on them.
   //
   // hostCallObserver: invoked inside the engine immediately after every
-  // host callable execution (println / println_int), with the live
+  // host observable effect (external host callable execution, and
+  // print/println program output), with the live
   // value store and cleanup ledger.
   // finalInspector: invoked inside the engine after the entry frame's
   // obligations are retired and the ledger-empty check passed, just
@@ -150,11 +158,14 @@ struct ReferenceValidatedArgument {
     Float64,
     Bool,
     Struct,
+    // Approximation Gate: binary32 validated argument (test API).
+    Float32,
   };
 
   Kind kind = Kind::Unit;
   std::int64_t int64Value = 0;
   double float64Value = 0.0;
+  float float32Value = 0.0f;
   bool boolValue = false;
   std::vector<ReferenceValidatedArgument> fields;
 
@@ -169,6 +180,12 @@ struct ReferenceValidatedArgument {
     ReferenceValidatedArgument argument;
     argument.kind = Kind::Float64;
     argument.float64Value = value;
+    return argument;
+  }
+  [[nodiscard]] static ReferenceValidatedArgument float32(float value) {
+    ReferenceValidatedArgument argument;
+    argument.kind = Kind::Float32;
+    argument.float32Value = value;
     return argument;
   }
   [[nodiscard]] static ReferenceValidatedArgument boolean(bool value) {

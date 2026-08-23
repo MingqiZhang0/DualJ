@@ -1,0 +1,3 @@
+function f(Irrational x, Irrational y) -> Irrational ? Rational!
+    x * y
+end

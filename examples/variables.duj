@@ -4,5 +4,5 @@ function main() -> Unit
 
     inferred = c + 12
 
-    println_int(inferred)
+    println($"inferred = {inferred}")
 end

@@ -13,6 +13,6 @@ function main() -> Unit
         i += 1
     end
 
-    println_int(total)
+    println(total)
     ()
 end

@@ -17,9 +17,9 @@ end
 function runHandler(Bool chooseError) -> Unit
     handle viaTry(chooseError)
     case String! error
-        println(error)
+        println($"error = {error}")
     case Int64 value
-        println_int(value)
+        println($"value = {value}")
     end
 end
 
@@ -30,7 +30,7 @@ function main() -> Unit
     discard parseLike(true)
     handle forward(false)
     case Int64 value
-        println_int(value)
+        println($"forwarded = {value}")
     case String!
         ()
     end

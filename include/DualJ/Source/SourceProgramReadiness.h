@@ -173,26 +173,66 @@ struct SourceProgramCallEdge {
 // the derived program-layer facts (unit check status and the resolved call
 // graph). Engine and entry selection are deliberately NOT inputs here: the
 // same source yields the same semantic analysis under every tool mode.
-struct SourceProgramSemanticAnalysis {
-  SourceProgramContractAnalysis analysis;
-  CompilationUnitCheckStatus unitStatus = CompilationUnitCheckStatus::Valid;
+//
+// N1.5.1 third pass: this is a closed invariant-bearing value type, NOT a
+// public aggregate. The provenance pairing law
+//
+//   matching issued provenance => same SourceProgramSemanticAnalysis lineage
+//
+// is sound only if every semantic fact covered by the lineage is immutable
+// after issuance (adversaries G1/G2/G3: a copied-and-premise-mutated
+// analysis otherwise obtains authentic certificates from the mutated
+// premises under the SAME token). The canonical factory is the ONLY
+// construction authority; copies/moves preserve every fact and the
+// provenance token; callers observe through const accessors and cannot
+// mutate the premises. No fresh token is minted on copy: the model is
+// "copy of an immutable semantic snapshot -> same provenance".
+class SourceProgramSemanticAnalysis {
+public:
+  // The per-function authorities (type context, formation, program
+  // results). Const: the pipeline's outputs are immutable lineage facts.
+  [[nodiscard]] const SourceProgramContractAnalysis &analysis() const {
+    return analysis_;
+  }
+  [[nodiscard]] CompilationUnitCheckStatus unitStatus() const {
+    return unitStatus_;
+  }
   // Provenance of THIS analysis lineage, issued once by the canonical
-  // factory below. Copies/moves of this object preserve it; re-analyzing
-  // the same source issues a fresh one. Unissued when the object was
-  // aggregate-constructed outside the factory; such artifacts never
-  // establish a provenance match.
-  ProgramAnalysisInstanceId instanceId;
+  // factory. Copies/moves preserve it; re-analyzing the same source
+  // issues a fresh one.
+  [[nodiscard]] ProgramAnalysisInstanceId instanceId() const {
+    return instanceId_;
+  }
   // Deterministic order: callable declaration preorder, then applied-call
   // recording order within each function.
-  std::vector<SourceProgramCallEdge> callEdges;
-  // Step 240: the canonical factory retains the SAME parse and nominal-
-  // construction resolution artifacts the pipeline consumed (immutable,
-  // shared, provenance-tied to this lineage). Execution preparation
-  // projects authoritative facts from these retained artifacts; it never
-  // re-parses, never re-resolves names, and never re-derives semantics.
-  // Aggregate-constructed analyses outside the factory leave both null.
-  std::shared_ptr<const SourceParseResult> parsed;
-  std::shared_ptr<const SourceNominalConstructionResolution> constructions;
+  [[nodiscard]] std::span<const SourceProgramCallEdge> callEdges() const {
+    return callEdges_;
+  }
+  // Step 240: the SAME parse and nominal-construction resolution artifacts
+  // the pipeline consumed (immutable, shared, provenance-tied to this
+  // lineage). Execution preparation projects authoritative facts from
+  // these retained artifacts; it never re-parses, never re-resolves names,
+  // and never re-derives semantics.
+  [[nodiscard]] const std::shared_ptr<const SourceParseResult> &
+  parsed() const {
+    return parsed_;
+  }
+  [[nodiscard]] const std::shared_ptr<const SourceNominalConstructionResolution> &
+  constructions() const {
+    return constructions_;
+  }
+  // N1.5.1 second pass: the canonical external callable declarations this
+  // analysis lineage resolved against, COPIED from the semantic
+  // authorities at factory time. Runtime preparation joins host
+  // IMPLEMENTATION bindings by ExternalCallableId and validates them
+  // against these retained contracts — a runtime binding never becomes a
+  // second contract authority. Legacy SourceKnownCallable adapters are
+  // canonicalized ONLY inside the resolver; they are not retained here,
+  // so legacy-minted identities fail closed at the host join.
+  [[nodiscard]] std::span<const SourceCanonicalCallableDeclaration>
+  externalDeclarations() const {
+    return externalDeclarations_;
+  }
 
   [[nodiscard]] const SourceCallableContractFormationRecord *
   findFormationRecord(CallableSymbolId symbol) const;
@@ -204,6 +244,43 @@ struct SourceProgramSemanticAnalysis {
   // True when the symbol's function-symbol declaration lives in the program
   // root scope (Step 233 lexical evidence; never a spelling test).
   [[nodiscard]] bool isRootLevelCallable(CallableSymbolId symbol) const;
+
+  SourceProgramSemanticAnalysis(const SourceProgramSemanticAnalysis &) =
+      default;
+  SourceProgramSemanticAnalysis &
+  operator=(const SourceProgramSemanticAnalysis &) = default;
+  SourceProgramSemanticAnalysis(SourceProgramSemanticAnalysis &&) = default;
+  SourceProgramSemanticAnalysis &
+  operator=(SourceProgramSemanticAnalysis &&) = default;
+
+private:
+  friend SourceProgramSemanticAnalysis analyzeDualJSourceProgramSemantics(
+      std::string_view source, const SourceSemanticAuthorities &authorities,
+      std::span<const std::pair<CallableSymbolId,
+                                semantics::CanonicalCallableContract>>
+          declaredContracts);
+
+  SourceProgramSemanticAnalysis(
+      SourceProgramContractAnalysis analysis,
+      CompilationUnitCheckStatus unitStatus,
+      ProgramAnalysisInstanceId instanceId,
+      std::vector<SourceProgramCallEdge> callEdges,
+      std::shared_ptr<const SourceParseResult> parsed,
+      std::shared_ptr<const SourceNominalConstructionResolution>
+          constructions,
+      std::vector<SourceCanonicalCallableDeclaration> externalDeclarations)
+      : analysis_(std::move(analysis)), unitStatus_(unitStatus),
+        instanceId_(instanceId), callEdges_(std::move(callEdges)),
+        parsed_(std::move(parsed)), constructions_(std::move(constructions)),
+        externalDeclarations_(std::move(externalDeclarations)) {}
+
+  SourceProgramContractAnalysis analysis_;
+  CompilationUnitCheckStatus unitStatus_ = CompilationUnitCheckStatus::Valid;
+  ProgramAnalysisInstanceId instanceId_;
+  std::vector<SourceProgramCallEdge> callEdges_;
+  std::shared_ptr<const SourceParseResult> parsed_;
+  std::shared_ptr<const SourceNominalConstructionResolution> constructions_;
+  std::vector<SourceCanonicalCallableDeclaration> externalDeclarations_;
 };
 
 // Runs the existing program pipeline (parse, nominal type formation,
@@ -442,17 +519,65 @@ struct SourceProgramReadinessDiagnostic {
   std::string message;
 };
 
+struct SourceProgramExecutionReadiness;
+
 // Proof that every program/entry/closure/engine condition held. Created only
 // on full success; there is no certificate-with-ready=false representation.
 // It certifies eligibility for handoff to an execution engine; it does not
 // run anything and it copies no source semantics into itself.
-struct SourceExecutionReadinessCertificate {
+//
+// N1.5.1 second pass: this is an invariant-bearing VALUE TYPE, not a public
+// aggregate. Only analyzeProgramExecutionReadiness constructs one; callers
+// may copy an authentic certificate and observe its proof statement, but
+// cannot mutate or hand-forge one. The requirement vectors ARE the proof:
+// letting a caller shrink them would let a certificate outrun the readiness
+// analysis that issued it. ProgramAnalysisInstanceId stays exactly what its
+// frozen docs say — a process-local analysis-lineage pairing guard, not a
+// security capability, not semantic identity, not authorization.
+class SourceExecutionReadinessCertificate {
+public:
   // Verbatim copy of the issuing analysis's provenance. Never regenerated
   // at issuance; a future prepared program must bind the same token.
-  ProgramAnalysisInstanceId instanceId;
-  CallableSymbolId entry;
-  std::vector<CallableSymbolId> reachableInternal;
-  std::vector<ExternalCallableId> reachableExternal;
+  [[nodiscard]] ProgramAnalysisInstanceId instanceId() const {
+    return instanceId_;
+  }
+  [[nodiscard]] CallableSymbolId entry() const { return entry_; }
+  // The complete execution obligations certified by readiness: Req(C) =
+  // Reach_A(entry) at issuance. Read-only; spans into this certificate.
+  [[nodiscard]] std::span<const CallableSymbolId> reachableInternal() const {
+    return reachableInternal_;
+  }
+  [[nodiscard]] std::span<const ExternalCallableId> reachableExternal() const {
+    return reachableExternal_;
+  }
+
+  SourceExecutionReadinessCertificate(
+      const SourceExecutionReadinessCertificate &) = default;
+  SourceExecutionReadinessCertificate &
+  operator=(const SourceExecutionReadinessCertificate &) = default;
+  SourceExecutionReadinessCertificate(
+      SourceExecutionReadinessCertificate &&) = default;
+  SourceExecutionReadinessCertificate &
+  operator=(SourceExecutionReadinessCertificate &&) = default;
+
+private:
+  friend SourceProgramExecutionReadiness analyzeProgramExecutionReadiness(
+      const SourceProgramSemanticAnalysis &program,
+      const SourceEntrySelectionRequest &selection,
+      const SourceExecutionCapabilityAuthority &capability);
+
+  SourceExecutionReadinessCertificate(
+      ProgramAnalysisInstanceId instanceId, CallableSymbolId entry,
+      std::vector<CallableSymbolId> reachableInternal,
+      std::vector<ExternalCallableId> reachableExternal)
+      : instanceId_(instanceId), entry_(entry),
+        reachableInternal_(std::move(reachableInternal)),
+        reachableExternal_(std::move(reachableExternal)) {}
+
+  ProgramAnalysisInstanceId instanceId_;
+  CallableSymbolId entry_{0};
+  std::vector<CallableSymbolId> reachableInternal_;
+  std::vector<ExternalCallableId> reachableExternal_;
 };
 
 struct SourceProgramExecutionReadiness {

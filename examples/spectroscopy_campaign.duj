@@ -1,4 +1,4 @@
-# DualJ 0.0.1 integration example:
+# DualJ 0.0.2 integration example:
 # deterministic spectroscopy-campaign controller.
 #
 # The numerical model is intentionally simple. The purpose of this file is to
@@ -416,8 +416,7 @@ function classifyMeasurement(consuming Measurement measurement, Float64 \\Delta)
 end
 
 function printMeasurementSummary(Measurement measurement) -> Unit
-    println("measurement")
-    println_int(measurement.detectedAtoms)
+    println($"measurement {measurement.detectedAtoms}")
 
     if measurement.accepted
         println("accepted")
@@ -429,8 +428,7 @@ end
 function printClassification(consuming Measurement measurement, Float64 \\Delta) -> Unit
     handle classifyMeasurement(consuming measurement, \\Delta)
     case Int64 score
-        println("integer quality score")
-        println_int(score)
+        println($"integer quality score {score}")
     case String! error
         println(error)
     case Bool!
@@ -482,8 +480,7 @@ end
 
 function campaignBanner(ExperimentConfig config) -> Unit
     println("DualJ spectroscopy campaign")
-    println("requested shots")
-    println_int(config.requestedShots)
+    println($"requested shots {config.requestedShots}")
 
     if config.compensationEnabled
         println("compensation enabled")
@@ -499,8 +496,7 @@ function runCampaign(ExperimentConfig config, Calibration calibration, Float64 \
     Int64 errors = 0
 
     while Int64 shot = 1; shot <= config.requestedShots
-        println("shot")
-        println_int(shot)
+        println($"shot {shot}")
 
         handle runShot(config, calibration, shot, \\psi, \\Delta)
         case Measurement measurement
@@ -512,8 +508,7 @@ function runCampaign(ExperimentConfig config, Calibration calibration, Float64 \
 
                 handle classifyMeasurement(consuming measurement, \\Delta)
                 case Int64 score
-                    println("quality")
-                    println_int(score)
+                    println($"quality {score}")
                 case String! error
                     rejected += 1
                     println(error)
@@ -539,14 +534,10 @@ function runCampaign(ExperimentConfig config, Calibration calibration, Float64 \
     end
 
     println("campaign complete")
-    println("completed")
-    println_int(completed)
-    println("accepted")
-    println_int(accepted)
-    println("rejected")
-    println_int(rejected)
-    println("errors")
-    println_int(errors)
+    println($"completed {completed}")
+    println($"accepted {accepted}")
+    println($"rejected {rejected}")
+    println($"errors {errors}")
 
     ()
 end
@@ -570,8 +561,7 @@ end
 function inspectDirectForwardingProbe(ExperimentConfig config, Calibration calibration, Float64 \\psi, Float64 \\Delta) -> Unit
     handle runDirectForwardingProbe(config, calibration, \\psi, \\Delta)
     case Measurement measurement
-        println("forwarding probe")
-        println_int(measurement.detectedAtoms)
+        println($"forwarding probe {measurement.detectedAtoms}")
     case String! error
         println(error)
     case Bool!

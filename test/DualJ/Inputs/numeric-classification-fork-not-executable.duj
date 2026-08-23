@@ -1,0 +1,4 @@
+function main() -> Unit
+    Irrational x
+    ()
+end

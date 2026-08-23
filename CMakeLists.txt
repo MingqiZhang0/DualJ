@@ -5,6 +5,17 @@ set(CMAKE_BUILD_WITH_INSTALL_NAME_DIR ON)
 
 set(CMAKE_CXX_STANDARD 20 CACHE STRING "C++ standard to conform to")
 
+# N1.2: optional FLINT-backed exact-algebraic Reference Engine backend.
+# OFF by default: the ordinary DualJ build keeps LLVM/MLIR as its only
+# external dependency. When ON, GMP/MPFR/FLINT are located through the
+# usual CMake search paths (hint: -DCMAKE_PREFIX_PATH=<prefix>). The
+# backend is a Runtime-only dependency boundary: Source/Semantics never
+# see it, and availability may only affect Executable/Ready, never the
+# meaning of Valid source.
+option(DUALJ_EXACT_ALGEBRAIC_BACKEND
+       "Enable the optional FLINT-backed exact-algebraic runtime backend"
+       OFF)
+
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   set(EXTERNAL_PROJECT_BUILD FALSE)
   find_package(MLIR REQUIRED CONFIG)
@@ -55,6 +66,16 @@ include_directories(${STANDALONE_SOURCE_DIR}/include)
 include_directories(${STANDALONE_BINARY_DIR}/include)
 link_directories(${LLVM_BUILD_LIBRARY_DIR})
 add_definitions(${LLVM_DEFINITIONS})
+
+# N1.2/N1.4: gates backend-only execution paths (support gate, prepared
+# exact expressions, executor exact paths) and backend-aware tests. This
+# is a compile definition only — Source/Semantics link no backend code.
+# It MUST come after find_package(MLIR): HandleLLVMOptions rebuilds
+# LLVM_DEFINITIONS from the top-level COMPILE_DEFINITIONS property, so a
+# definition added earlier would be re-emitted in malformed form.
+if(DUALJ_EXACT_ALGEBRAIC_BACKEND)
+  add_compile_definitions(DUALJ_EXACT_ALGEBRAIC_BACKEND=1)
+endif()
 
 add_subdirectory(include)
 add_subdirectory(lib)

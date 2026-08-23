@@ -12,6 +12,5 @@ function triangleArea(Float64 x1, Float64 y1, Float64 x2, Float64 y2, Float64 x3
 end
 
 function main() -> Unit
-    triangleArea(0.0, 0.0, 4.0, 0.0, 0.0, 3.0)
-    ()
+    println($"triangle area = {triangleArea(0.0, 0.0, 4.0, 0.0, 0.0, 3.0)}")
 end

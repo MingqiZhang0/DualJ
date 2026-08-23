@@ -3,5 +3,5 @@ function main() -> Unit
     # Comments may appear between statements.
     Int64 value = 40
     value += 2
-    println_int(value) # Inline comment.
+    println($"value = {value}") # Inline comment.
 end

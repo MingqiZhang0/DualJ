@@ -4,7 +4,7 @@ function printUntil(Int64 limit) -> Unit
             return
         end
 
-        println_int(i)
+        println(i)
         i++
     end
 end

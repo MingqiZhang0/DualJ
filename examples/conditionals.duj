@@ -7,5 +7,5 @@ function maximum(Int64 a, Int64 b) -> Int64
 end
 
 function main() -> Unit
-    println_int(maximum(7, 9))
+    println($"maximum(7, 9) = {maximum(7, 9)}")
 end

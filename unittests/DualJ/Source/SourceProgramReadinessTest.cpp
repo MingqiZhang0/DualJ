@@ -146,13 +146,13 @@ analyze(std::string_view source) { return analyze(source, allowDiscard); }
 [[nodiscard]] std::optional<CallableSymbolId>
 findFunctionSymbol(const SourceProgramSemanticAnalysis &program,
                    std::string_view name, bool rootOnly) {
-  for (const auto &declaration : program.analysis.program.lexical.declarations) {
+  for (const auto &declaration : program.analysis().program.lexical.declarations) {
     if (declaration.kind != SourceLexicalDeclarationKind::FunctionSymbol ||
         declaration.name != name || !declaration.symbol.has_value())
       continue;
     if (rootOnly) {
       const auto *scope =
-          program.analysis.program.lexical.findScope(declaration.scope);
+          program.analysis().program.lexical.findScope(declaration.scope);
       if (scope == nullptr ||
           scope->kind != SourceLexicalScopeKind::ProgramRoot)
         continue;
@@ -181,21 +181,27 @@ readinessDiagnosticKinds(
 }
 
 [[nodiscard]] std::vector<std::uint64_t>
-identityValues(std::vector<CallableSymbolId> symbols) {
+identityValues(std::span<const CallableSymbolId> symbols) {
   std::vector<std::uint64_t> values;
   for (const auto symbol : symbols)
     values.push_back(symbol.value());
   return values;
 }
 
+[[nodiscard]] std::vector<std::uint64_t>
+identityValues(std::initializer_list<CallableSymbolId> symbols) {
+  return identityValues(
+      std::span<const CallableSymbolId>{symbols.begin(), symbols.size()});
+}
+
 [[nodiscard]] bool
 sameEdges(const SourceProgramSemanticAnalysis &lhs,
           const SourceProgramSemanticAnalysis &rhs) {
-  if (lhs.callEdges.size() != rhs.callEdges.size())
+  if (lhs.callEdges().size() != rhs.callEdges().size())
     return false;
-  for (std::size_t i = 0; i < lhs.callEdges.size(); ++i) {
-    const auto &a = lhs.callEdges[i];
-    const auto &b = rhs.callEdges[i];
+  for (std::size_t i = 0; i < lhs.callEdges().size(); ++i) {
+    const auto &a = lhs.callEdges()[i];
+    const auto &b = rhs.callEdges()[i];
     if (!(a.caller == b.caller) || !(a.callee == b.callee) ||
         !(a.span == b.span))
       return false;
@@ -445,8 +451,8 @@ namespace {
     // A fully valid library unit: Valid, but no entry anywhere.
     const auto program = analyze(fixture("program_valid_library.duj"));
     ++realSourceFixtures;
-    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
-    ok &= expect(program.callEdges.size() == 1);
+    ok &= expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
+    ok &= expect(program.callEdges().size() == 1);
     const auto resolution =
         resolveProgramEntry(program, SourceEntrySelectionRequest::none());
     ok &= expect(resolution.kind == SourceEntryResolutionKind::NoSelection);
@@ -468,7 +474,7 @@ namespace {
     ok &= expect(hasReadinessDiagnostic(
         defaultReadiness,
         SourceProgramReadinessDiagnosticKind::EntrySelectionNotFound));
-    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    ok &= expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
   }
 
   {
@@ -476,7 +482,7 @@ namespace {
     // decided purely by the capability authority.
     const auto program = analyze(fixture("program_main_unit.duj"));
     ++realSourceFixtures;
-    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    ok &= expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
     const auto main = findFunctionSymbol(program, "main", true);
     ok &= expect(main.has_value());
     // A function named main is NOT an entry without a selection request.
@@ -512,10 +518,10 @@ namespace {
     ok &= expect(ready.ready());
     ok &= expect(ready.diagnostics.empty());
     if (ready.certificate.has_value()) {
-      ok &= expect(ready.certificate->entry == *main);
-      ok &= expect(identityValues(ready.certificate->reachableInternal) ==
+      ok &= expect(ready.certificate->entry() == *main);
+      ok &= expect(identityValues(ready.certificate->reachableInternal()) ==
                    identityValues({*main}));
-      ok &= expect(ready.certificate->reachableExternal.empty());
+      ok &= expect(ready.certificate->reachableExternal().empty());
     }
   }
 
@@ -523,7 +529,7 @@ namespace {
     // Missing result annotation is source-invalid under the frozen contract.
     const auto program = analyze(fixture("program_main_inferred.duj"));
     ++realSourceFixtures;
-    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Invalid);
+    ok &= expect(program.unitStatus() == CompilationUnitCheckStatus::Invalid);
     const auto readiness = analyzeProgramExecutionReadiness(
         program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
     ok &= expect(!readiness.ready());
@@ -535,7 +541,7 @@ namespace {
     // Explicit selection of a non-main callable: entry is solve, not main.
     const auto program = analyze(fixture("program_explicit_solve.duj"));
     ++realSourceFixtures;
-    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    ok &= expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
     const auto solve = findFunctionSymbol(program, "solve", true);
     const auto main = findFunctionSymbol(program, "main", true);
     ok &= expect(solve.has_value() && main.has_value());
@@ -548,7 +554,7 @@ namespace {
         supportAll);
     ok &= expect(readiness.ready());
     if (readiness.ready())
-      ok &= expect(readiness.certificate->entry == *solve);
+      ok &= expect(readiness.certificate->entry() == *solve);
     // An explicit symbol that names nothing of this unit: SelectionNotFound,
     // never a source UnknownCallable.
     const auto missing = analyzeProgramExecutionReadiness(
@@ -565,7 +571,7 @@ namespace {
     // Unknown callable in an unreachable function: unit-wide Invalid.
     const auto program = analyze(fixture("program_broken_unreachable.duj"));
     ++realSourceFixtures;
-    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Invalid);
+    ok &= expect(program.unitStatus() == CompilationUnitCheckStatus::Invalid);
     const auto readiness = analyzeProgramExecutionReadiness(
         program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
     ok &= expect(!readiness.ready());
@@ -579,7 +585,7 @@ namespace {
     // the callee exists later and the caller is unreachable from main.
     const auto program = analyze(fixture("program_forward_ref.duj"));
     ++realSourceFixtures;
-    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Invalid);
+    ok &= expect(program.unitStatus() == CompilationUnitCheckStatus::Invalid);
     const auto readiness = analyzeProgramExecutionReadiness(
         program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
     ok &= expect(!readiness.ready() &&
@@ -592,7 +598,7 @@ namespace {
     // Parameterized main: selected by tool default, ineligible.
     const auto program = analyze(fixture("program_main_parameterized.duj"));
     ++realSourceFixtures;
-    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    ok &= expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
     const auto resolution = resolveProgramEntry(
         program, SourceEntrySelectionRequest::defaultRootMain());
     ok &= expect(resolution.kind == SourceEntryResolutionKind::Selected);
@@ -612,7 +618,7 @@ namespace {
     // Scalar termination results are rejected; the function stays legal.
     const auto program = analyze(fixture("program_main_scalar.duj"));
     ++realSourceFixtures;
-    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    ok &= expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
     const auto resolution = resolveProgramEntry(
         program, SourceEntrySelectionRequest::defaultRootMain());
     ok &= expect(resolution.kind == SourceEntryResolutionKind::Selected);
@@ -628,7 +634,7 @@ namespace {
     // Reachable vs unreachable engine gaps.
     const auto program = analyze(fixture("program_main_helpers.duj"));
     ++realSourceFixtures;
-    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    ok &= expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
     const auto main = findFunctionSymbol(program, "main", true);
     const auto used = findFunctionSymbol(program, "used", true);
     const auto unused = findFunctionSymbol(program, "unused", true);
@@ -661,7 +667,7 @@ namespace {
         program, SourceEntrySelectionRequest::defaultRootMain(), reachableOnly);
     ok &= expect(ready.ready());
     if (ready.ready())
-      ok &= expect(ready.certificate->reachableInternal.size() == 2);
+      ok &= expect(ready.certificate->reachableInternal().size() == 2);
   }
 
   {
@@ -669,7 +675,7 @@ namespace {
     // and no engine can repair it.
     const auto program = analyze(fixture("program_capture_unavailable.duj"));
     ++realSourceFixtures;
-    ok &= expect(program.unitStatus ==
+    ok &= expect(program.unitStatus() ==
                  CompilationUnitCheckStatus::AnalysisUnavailable);
     const auto readiness = analyzeProgramExecutionReadiness(
         program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
@@ -686,7 +692,7 @@ namespace {
     const auto unavailable =
         analyze(fixture("program_discard_unknown.duj"), conservativeDiscard);
     ++realSourceFixtures;
-    ok &= expect(unavailable.unitStatus ==
+    ok &= expect(unavailable.unitStatus() ==
                  CompilationUnitCheckStatus::AnalysisUnavailable);
     const auto blocked = analyzeProgramExecutionReadiness(
         unavailable, SourceEntrySelectionRequest::defaultRootMain(),
@@ -697,14 +703,14 @@ namespace {
                                   UnitAnalysisUnavailable));
     const auto valid =
         analyze(fixture("program_discard_unknown.duj"), allowDiscard);
-    ok &= expect(valid.unitStatus == CompilationUnitCheckStatus::Valid);
+    ok &= expect(valid.unitStatus() == CompilationUnitCheckStatus::Valid);
   }
 
   {
     // A nested main is invisible to DefaultRootMain.
     const auto program = analyze(fixture("program_nested_main.duj"));
     ++realSourceFixtures;
-    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    ok &= expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
     const auto resolution = resolveProgramEntry(
         program, SourceEntrySelectionRequest::defaultRootMain());
     ok &= expect(resolution.kind ==
@@ -735,7 +741,7 @@ namespace {
         "end\n";
     const auto program = analyze(source);
     ++realSourceFixtures;
-    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    ok &= expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
     const auto readiness = analyzeProgramExecutionReadiness(
         program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
     ok &= expect(readiness.ready());
@@ -784,7 +790,7 @@ namespace {
               : unavailable
                   ? CompilationUnitCheckStatus::AnalysisUnavailable
                   : CompilationUnitCheckStatus::Valid;
-          ok &= expect(program.unitStatus == expectedStatus);
+          ok &= expect(program.unitStatus() == expectedStatus);
           const auto readiness = analyzeProgramExecutionReadiness(
               program, SourceEntrySelectionRequest::defaultRootMain(),
               engineAll ? static_cast<const SourceExecutionCapabilityAuthority
@@ -859,7 +865,7 @@ namespace {
                      : entry;
           const auto program = analyze(source);
           if (form == ResultForm::Missing) {
-            ok &= expect(program.unitStatus ==
+            ok &= expect(program.unitStatus() ==
                          CompilationUnitCheckStatus::Invalid);
             const auto readiness = analyzeProgramExecutionReadiness(
                 program, SourceEntrySelectionRequest::defaultRootMain(),
@@ -955,7 +961,7 @@ namespace {
       for (const auto engine :
            {EngineForm::None, EngineForm::Partial, EngineForm::All}) {
         const auto program = analyze(source, conservativeDiscard);
-        ok &= expect(program.unitStatus == status);
+        ok &= expect(program.unitStatus() == status);
         const auto main = findFunctionSymbol(program, "main", true);
         const auto used = findFunctionSymbol(program, "used", true);
         const auto unused = findFunctionSymbol(program, "unused", true);
@@ -979,8 +985,8 @@ namespace {
         ok &= expect(readiness.ready() == expectReady);
         if (expectReady) {
           ok &= expect(readiness.certificate.has_value() &&
-                       readiness.certificate->entry == *main &&
-                       readiness.certificate->reachableInternal.size() == 2);
+                       readiness.certificate->entry() == *main &&
+                       readiness.certificate->reachableInternal().size() == 2);
         } else {
           ok &= expect(!readiness.certificate.has_value());
           const auto kinds = readinessDiagnosticKinds(readiness);
@@ -1031,7 +1037,7 @@ namespace {
     SyntheticExecutionCapabilityAuthority supportAll{true};
     const auto readiness = analyzeProgramExecutionReadiness(
         program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
-    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Invalid);
+    ok &= expect(program.unitStatus() == CompilationUnitCheckStatus::Invalid);
     ok &= expect(!readiness.ready() && hasReadinessDiagnostic(
                                          readiness,
                                          SourceProgramReadinessDiagnosticKind::
@@ -1064,11 +1070,11 @@ namespace {
     const auto program = analyzeDualJSourceProgramSemantics(fixture("program_external_call.duj"), authorities);
     ++realSourceFixtures;
     ++externalBindingCases;
-    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    ok &= expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
     const auto main = findFunctionSymbol(program, "main", true);
     ok &= expect(main.has_value());
-    ok &= expect(program.callEdges.size() == 1 &&
-                 program.callEdges.front().callee == externalIdentity);
+    ok &= expect(program.callEdges().size() == 1 &&
+                 program.callEdges().front().callee == externalIdentity);
     const auto closure = evaluateSourceSemanticClosure(program, *main);
     // Semantic closure is complete; readiness is not.
     ok &= expect(closure.closed());
@@ -1095,9 +1101,12 @@ namespace {
     const auto ready = analyzeProgramExecutionReadiness(
         program, SourceEntrySelectionRequest::defaultRootMain(), bound);
     ok &= expect(ready.ready());
-    if (ready.ready())
-      ok &= expect(ready.certificate->reachableExternal ==
+    if (ready.ready()) {
+      const auto external = ready.certificate->reachableExternal();
+      ok &= expect(std::vector<ExternalCallableId>(external.begin(),
+                                                   external.end()) ==
                    std::vector{ExternalCallableId{100}});
+    }
     ++externalBindingCases;
   }
 
@@ -1105,7 +1114,7 @@ namespace {
     // Unreachable external with no binding: readiness unaffected.
     const auto program = analyzeDualJSourceProgramSemantics(fixture("program_external_unreachable.duj"), authorities);
     ++realSourceFixtures;
-    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    ok &= expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
     const auto main = findFunctionSymbol(program, "main", true);
     ok &= expect(main.has_value());
     SyntheticExecutionCapabilityAuthority mainOnly{false};
@@ -1144,7 +1153,7 @@ namespace {
     const auto program =
         analyzeDualJSourceProgramSemantics(source, panicAuthorities);
     ++realSourceFixtures;
-    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    ok &= expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
     const auto main = findFunctionSymbol(program, "main", true);
     ok &= expect(main.has_value());
     const auto *record = program.findFormationRecord(*main);
@@ -1272,9 +1281,9 @@ namespace {
     const auto program =
         analyzeDualJSourceProgramSemantics(source, authorities, declared);
     ++realSourceFixtures;
-    ok &= expect(program.unitStatus == CompilationUnitCheckStatus::Valid);
+    ok &= expect(program.unitStatus() == CompilationUnitCheckStatus::Valid);
     bool selfEdge = false;
-    for (const auto &edgeRecord : program.callEdges)
+    for (const auto &edgeRecord : program.callEdges())
       selfEdge = selfEdge || (edgeRecord.caller == *recursive &&
                               edgeRecord.callee ==
                                   ResolvedCallableIdentity::internal(
@@ -1310,7 +1319,7 @@ namespace {
   for (const auto &source : sources) {
     const auto first = analyze(source);
     const auto second = analyze(source);
-    ok &= expect(first.unitStatus == second.unitStatus);
+    ok &= expect(first.unitStatus() == second.unitStatus());
     ok &= expect(sameEdges(first, second));
     const auto resolutionFirst = resolveProgramEntry(
         first, SourceEntrySelectionRequest::defaultRootMain());
@@ -1364,10 +1373,10 @@ namespace {
 
   const auto first = analyze(source);
   const auto second = analyze(source);
-  ok &= expect(first.unitStatus == CompilationUnitCheckStatus::Valid);
+  ok &= expect(first.unitStatus() == CompilationUnitCheckStatus::Valid);
   // 399 chain edges + 200 fan-out edges + 49 unreachable-chain edges + 1
   // entry edge.
-  ok &= expect(first.callEdges.size() == 399 + 200 + 49 + 1);
+  ok &= expect(first.callEdges().size() == 399 + 200 + 49 + 1);
   ok &= expect(sameEdges(first, second));
 
   const auto main = findFunctionSymbol(first, "main", true);
@@ -1387,7 +1396,7 @@ namespace {
       first, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
   ok &= expect(ready.ready());
   if (ready.ready())
-    ok &= expect(ready.certificate->reachableInternal.size() == chain + 1);
+    ok &= expect(ready.certificate->reachableInternal().size() == chain + 1);
   AbsentExecutionCapabilityAuthority absent;
   const auto blocked = analyzeProgramExecutionReadiness(
       first, SourceEntrySelectionRequest::defaultRootMain(), absent);
@@ -1437,7 +1446,7 @@ static_assert(!std::is_integral_v<ProgramAnalysisInstanceId>);
   {
     // Fresh analysis carries issued provenance.
     const auto program = analyze(mainUnit);
-    ok &= expect(program.instanceId.issued());
+    ok &= expect(program.instanceId().issued());
     ++provenanceCases;
   }
 
@@ -1447,12 +1456,12 @@ static_assert(!std::is_integral_v<ProgramAnalysisInstanceId>);
     // distinct. The instance id is not a source fingerprint.
     const auto a = analyze(source);
     const auto b = analyze(source);
-    ok &= expect(a.instanceId.issued() && b.instanceId.issued());
-    ok &= expect(a.instanceId != b.instanceId);
+    ok &= expect(a.instanceId().issued() && b.instanceId().issued());
+    ok &= expect(a.instanceId() != b.instanceId());
     ok &= expect(
-        !isProgramAnalysisProvenanceMatch(a.instanceId, b.instanceId));
+        !isProgramAnalysisProvenanceMatch(a.instanceId(), b.instanceId()));
     // Semantic projection equality: status, edges, readiness outcome.
-    ok &= expect(a.unitStatus == b.unitStatus && sameEdges(a, b));
+    ok &= expect(a.unitStatus() == b.unitStatus() && sameEdges(a, b));
     const auto ra = analyzeProgramExecutionReadiness(
         a, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
     const auto rb = analyzeProgramExecutionReadiness(
@@ -1462,18 +1471,18 @@ static_assert(!std::is_integral_v<ProgramAnalysisInstanceId>);
                  readinessDiagnosticKinds(rb));
     if (ra.ready() && rb.ready()) {
       // Same numeric entry and reachable ids across both analyses...
-      ok &= expect(ra.certificate->entry == rb.certificate->entry);
-      ok &= expect(identityValues(ra.certificate->reachableInternal) ==
-                   identityValues(rb.certificate->reachableInternal));
+      ok &= expect(ra.certificate->entry() == rb.certificate->entry());
+      ok &= expect(identityValues(ra.certificate->reachableInternal()) ==
+                   identityValues(rb.certificate->reachableInternal()));
       // ...but each certificate belongs only to its own analysis lineage.
       ok &= expect(isProgramAnalysisProvenanceMatch(
-          a.instanceId, ra.certificate->instanceId));
+          a.instanceId(), ra.certificate->instanceId()));
       ok &= expect(isProgramAnalysisProvenanceMatch(
-          b.instanceId, rb.certificate->instanceId));
+          b.instanceId(), rb.certificate->instanceId()));
       ok &= expect(!isProgramAnalysisProvenanceMatch(
-          a.instanceId, rb.certificate->instanceId));
+          a.instanceId(), rb.certificate->instanceId()));
       ok &= expect(!isProgramAnalysisProvenanceMatch(
-          b.instanceId, ra.certificate->instanceId));
+          b.instanceId(), ra.certificate->instanceId()));
       crossProgramCases += 2;
     }
     ++sameSourceReanalysisCases;
@@ -1484,12 +1493,12 @@ static_assert(!std::is_integral_v<ProgramAnalysisInstanceId>);
     // Copy/move of one analysis preserves its lineage.
     auto original = analyze(mainUnit);
     const auto copied = original;
-    ok &= expect(copied.instanceId == original.instanceId);
-    ok &= expect(isProgramAnalysisProvenanceMatch(copied.instanceId,
-                                                  original.instanceId));
+    ok &= expect(copied.instanceId() == original.instanceId());
+    ok &= expect(isProgramAnalysisProvenanceMatch(copied.instanceId(),
+                                                  original.instanceId()));
     ++copyMoveLineageCases;
     const auto moved = std::move(original);
-    ok &= expect(moved.instanceId == copied.instanceId);
+    ok &= expect(moved.instanceId() == copied.instanceId());
     ++copyMoveLineageCases;
     // Transitivity: a certificate issued from the moved artifact matches
     // the copy's provenance too.
@@ -1497,8 +1506,8 @@ static_assert(!std::is_integral_v<ProgramAnalysisInstanceId>);
         moved, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
     ok &= expect(readiness.ready() &&
                  isProgramAnalysisProvenanceMatch(
-                     copied.instanceId,
-                     readiness.certificate->instanceId));
+                     copied.instanceId(),
+                     readiness.certificate->instanceId()));
     ++provenanceCases;
   }
 
@@ -1510,10 +1519,10 @@ static_assert(!std::is_integral_v<ProgramAnalysisInstanceId>);
     const auto second = analyzeProgramExecutionReadiness(
         program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
     ok &= expect(first.ready() && second.ready());
-    ok &= expect(first.certificate->instanceId == program.instanceId);
-    ok &= expect(second.certificate->instanceId == program.instanceId);
-    ok &= expect(first.certificate->instanceId ==
-                 second.certificate->instanceId);
+    ok &= expect(first.certificate->instanceId() == program.instanceId());
+    ok &= expect(second.certificate->instanceId() == program.instanceId());
+    ok &= expect(first.certificate->instanceId() ==
+                 second.certificate->instanceId());
     ++provenanceCases;
   }
 
@@ -1535,13 +1544,13 @@ static_assert(!std::is_integral_v<ProgramAnalysisInstanceId>);
         supportAll);
     ok &= expect(bySolve.ready() && byDefault.ready() &&
                  byExplicitMain.ready());
-    ok &= expect(bySolve.certificate->entry == *solve &&
-                 byDefault.certificate->entry == *main &&
-                 byExplicitMain.certificate->entry == *main);
-    ok &= expect(bySolve.certificate->instanceId == program.instanceId &&
-                 byDefault.certificate->instanceId == program.instanceId &&
-                 byExplicitMain.certificate->instanceId ==
-                     program.instanceId);
+    ok &= expect(bySolve.certificate->entry() == *solve &&
+                 byDefault.certificate->entry() == *main &&
+                 byExplicitMain.certificate->entry() == *main);
+    ok &= expect(bySolve.certificate->instanceId() == program.instanceId() &&
+                 byDefault.certificate->instanceId() == program.instanceId() &&
+                 byExplicitMain.certificate->instanceId() ==
+                     program.instanceId());
     ++realSourceFixtures;
     ++provenanceCases;
   }
@@ -1558,17 +1567,17 @@ static_assert(!std::is_integral_v<ProgramAnalysisInstanceId>);
     const auto certB = analyzeProgramExecutionReadiness(
         b, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
     ok &= expect(certA.ready() && certB.ready());
-    ok &= expect(certA.certificate->entry == certB.certificate->entry);
-    ok &= expect(certA.certificate->instanceId !=
-                 certB.certificate->instanceId);
+    ok &= expect(certA.certificate->entry() == certB.certificate->entry());
+    ok &= expect(certA.certificate->instanceId() !=
+                 certB.certificate->instanceId());
     ok &= expect(isProgramAnalysisProvenanceMatch(
-        a.instanceId, certA.certificate->instanceId));
+        a.instanceId(), certA.certificate->instanceId()));
     ok &= expect(isProgramAnalysisProvenanceMatch(
-        b.instanceId, certB.certificate->instanceId));
+        b.instanceId(), certB.certificate->instanceId()));
     ok &= expect(!isProgramAnalysisProvenanceMatch(
-        a.instanceId, certB.certificate->instanceId));
+        a.instanceId(), certB.certificate->instanceId()));
     ok &= expect(!isProgramAnalysisProvenanceMatch(
-        b.instanceId, certA.certificate->instanceId));
+        b.instanceId(), certA.certificate->instanceId()));
     crossProgramCases += 2;
     ++provenanceCases;
   }
@@ -1576,7 +1585,7 @@ static_assert(!std::is_integral_v<ProgramAnalysisInstanceId>);
   {
     // Invalid analysis: provenance exists, no certificate is issued.
     const auto broken = analyze(fixture("program_broken_unreachable.duj"));
-    ok &= expect(broken.instanceId.issued());
+    ok &= expect(broken.instanceId().issued());
     const auto readiness = analyzeProgramExecutionReadiness(
         broken, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
     ok &= expect(!readiness.ready() && !readiness.certificate.has_value());
@@ -1597,8 +1606,17 @@ static_assert(!std::is_integral_v<ProgramAnalysisInstanceId>);
 
   {
     // Unissued/default provenance fails closed: it never matches anything,
-    // not even itself or another unissued token, and a fabricated
-    // certificate carrying it matches no real analysis.
+    // not even itself or another unissued token.
+    // N1.5.1 second pass: the certificate is an invariant-bearing value
+    // type — not an aggregate, not default-constructible. A fabricated
+    // certificate cannot be expressed through the public API at all; only
+    // analyzeProgramExecutionReadiness issues one. Copying an authentic
+    // certificate remains legal.
+    static_assert(!std::is_aggregate_v<SourceExecutionReadinessCertificate>);
+    static_assert(
+        !std::is_default_constructible_v<SourceExecutionReadinessCertificate>);
+    static_assert(
+        std::is_copy_constructible_v<SourceExecutionReadinessCertificate>);
     const ProgramAnalysisInstanceId unissued;
     const ProgramAnalysisInstanceId alsoUnissued;
     ok &= expect(!unissued.issued());
@@ -1607,11 +1625,7 @@ static_assert(!std::is_integral_v<ProgramAnalysisInstanceId>);
         !isProgramAnalysisProvenanceMatch(unissued, alsoUnissued));
     const auto program = analyze(mainUnit);
     ok &= expect(
-        !isProgramAnalysisProvenanceMatch(unissued, program.instanceId));
-    const SourceExecutionReadinessCertificate fabricated{
-        unissued, CallableSymbolId{1}, {}, {}};
-    ok &= expect(!isProgramAnalysisProvenanceMatch(
-        program.instanceId, fabricated.instanceId));
+        !isProgramAnalysisProvenanceMatch(unissued, program.instanceId()));
     ++provenanceCases;
   }
 
@@ -1623,8 +1637,8 @@ static_assert(!std::is_integral_v<ProgramAnalysisInstanceId>);
         program, SourceEntrySelectionRequest::defaultRootMain(), supportAll);
     ok &= expect(readiness.ready() &&
                  isProgramAnalysisProvenanceMatch(
-                     program.instanceId,
-                     readiness.certificate->instanceId));
+                     program.instanceId(),
+                     readiness.certificate->instanceId()));
     ++provenanceCases;
   }
 
@@ -1632,7 +1646,7 @@ static_assert(!std::is_integral_v<ProgramAnalysisInstanceId>);
     // No selection: a valid library unit issues no certificate, hence no
     // provenance artifact, while the analysis itself still carries one.
     const auto program = analyze(fixture("program_valid_library.duj"));
-    ok &= expect(program.instanceId.issued());
+    ok &= expect(program.instanceId().issued());
     const auto readiness = analyzeProgramExecutionReadiness(
         program, SourceEntrySelectionRequest::none(), supportAll);
     ok &= expect(!readiness.ready() && !readiness.certificate.has_value());
