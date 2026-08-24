@@ -10,4 +10,4 @@
 // happens during execution and precedes tool status.
 // CHECK-EXEC: fibonacci(10) = 55
 // CHECK-EXEC: {{.*}}fibonacci.duj: execution Normal
-// CHECK-EXEC: execution time: {{[0-9]+\.[0-9][0-9][0-9] (ns|μs|ms|s)}}
+// CHECK-EXEC: execution time: {{[0-9]+\.[0-9][0-9][0-9] (ns|μs|ms|s)}} | total run time: {{[0-9]+\.[0-9][0-9][0-9] (ns|μs|ms|s)}}{{$}}

@@ -10,3 +10,4 @@
 // CHECK-NOT: step240
 // CHECK-NOT: execution Normal
 // CHECK-NOT: execution time:
+// CHECK-NOT: total run time:

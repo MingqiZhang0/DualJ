@@ -16,7 +16,7 @@
 // RUN: dualj -log run %t.duj %t.custom.log | FileCheck %s --check-prefix=CUSTOM
 // RUN: FileCheck %s --check-prefix=LOGCUSTOM --input-file=%t.custom.log
 // RUNOK: {{.*}}execution Normal
-// RUNOK: execution time: {{[0-9]+\.[0-9][0-9][0-9] (ns|μs|ms|s)}}
+// RUNOK: execution time: {{[0-9]+\.[0-9][0-9][0-9] (ns|μs|ms|s)}} | total run time: {{[0-9]+\.[0-9][0-9][0-9] (ns|μs|ms|s)}}{{$}}
 // RUNOK: log file {{.*}}.log saved to {{.*}}
 // LOGENTRY: version: dualj 0.0.2
 // LOGENTRY: timestamp: {{[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9][+-][0-9][0-9]:[0-9][0-9]}}
@@ -31,7 +31,7 @@
 // LOGENTRY: execution_status: Normal
 // LOGENTRY: execution_time: {{[0-9]+\.[0-9][0-9][0-9] (ns|μs|ms|s)}}
 // ONCE: 1
-// MSLINE: execution time: {{[0-9]+\.[0-9][0-9][0-9]}} ms
+// MSLINE: execution time: {{[0-9]+\.[0-9][0-9][0-9]}} ms | total run time: {{[0-9]+\.[0-9][0-9][0-9] (ns|μs|ms|s)}}{{$}}
 // TWICE: 2
 // LOGMS: etu: ms
 // LOGMS: execution_time: {{[0-9]+\.[0-9][0-9][0-9]}} ms

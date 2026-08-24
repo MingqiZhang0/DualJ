@@ -5,3 +5,4 @@
 // and no execution-timing line may appear (execution never started).
 // CHECK-NOT: : error: callable
 // CHECK-NOT: execution time:
+// CHECK-NOT: total run time:

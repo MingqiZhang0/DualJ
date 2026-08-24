@@ -7,12 +7,14 @@
 // RUN: dualj etu=us run %S/../../examples/hello.duj | FileCheck %s --check-prefix=US
 // RUN: dualj etu=ms run %S/../../examples/hello.duj | FileCheck %s --check-prefix=MS
 // RUN: dualj etu=s run %S/../../examples/hello.duj | FileCheck %s --check-prefix=S
+// RUN: %python %S/Inputs/cli_run_timing_contract.py "%duj_tool_binary" %S/../../examples/hello.duj %S/../../examples/invalid.duj %S/../../examples/unsupported.duj %S/../../examples/does-not-exist.duj | FileCheck %s --check-prefix=CONTRACT
 // DEFAULT: {{.*}}hello.duj: execution Normal
-// DEFAULT: execution time: {{[0-9]+\.[0-9][0-9][0-9] (ns|μs|ms|s)}}{{$}}
-// NS: execution time: {{[0-9]+\.[0-9][0-9][0-9]}} ns{{$}}
-// US: execution time: {{[0-9]+\.[0-9][0-9][0-9]}} μs{{$}}
-// MS: execution time: {{[0-9]+\.[0-9][0-9][0-9]}} ms{{$}}
-// S: execution time: {{[0-9]+\.[0-9][0-9][0-9]}} s{{$}}
+// DEFAULT: execution time: {{[0-9]+\.[0-9][0-9][0-9] (ns|μs|ms|s)}} | total run time: {{[0-9]+\.[0-9][0-9][0-9] (ns|μs|ms|s)}}{{$}}
+// NS: execution time: {{[0-9]+\.[0-9][0-9][0-9]}} ns | total run time: {{[0-9]+\.[0-9][0-9][0-9] (ns|μs|ms|s)}}{{$}}
+// US: execution time: {{[0-9]+\.[0-9][0-9][0-9]}} μs | total run time: {{[0-9]+\.[0-9][0-9][0-9] (ns|μs|ms|s)}}{{$}}
+// MS: execution time: {{[0-9]+\.[0-9][0-9][0-9]}} ms | total run time: {{[0-9]+\.[0-9][0-9][0-9] (ns|μs|ms|s)}}{{$}}
+// S: execution time: {{[0-9]+\.[0-9][0-9][0-9]}} s | total run time: {{[0-9]+\.[0-9][0-9][0-9] (ns|μs|ms|s)}}{{$}}
+// CONTRACT: DUALJ_RUN_TIMING_CONTRACT_PASS
 //
 // Negative lanes: etu is invalid everywhere except immediately before run
 // (all exit 2; never silently ignored).

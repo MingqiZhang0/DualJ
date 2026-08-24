@@ -51,21 +51,23 @@ enum class DualJToolOutcomeKind : std::uint8_t {
 // One driver invocation's complete report. `status` is the single
 // human-facing status line (host tool UI, printed on stdout);
 // `diagnostics` are the rendered diagnostic lines (stderr); `timing` is
-// the optional execution-time line (stdout, after status), present exactly
-// when the Reference Executor was actually invoked - regardless of its
-// outcome. Language observable I/O and tool status rendering stay
-// separate: the driver never claims the .duj program printed anything,
-// and the timing line is host instrumentation the program cannot observe.
+// the optional same-line execution-time and total-run-time report (stdout,
+// after status), present exactly when the Reference Executor was actually
+// invoked - regardless of its outcome. Language observable I/O and tool
+// status rendering stay separate: the driver never claims the .duj program
+// printed anything, and the timing line is host instrumentation the program
+// cannot observe.
 struct DualJToolReport {
   DualJToolOutcomeKind kind = DualJToolOutcomeKind::Normal;
   std::string status;
   std::vector<std::string> diagnostics;
   std::string timing;
   // Structured result facts for '-log' tool logging (added for the
-  // logging closeout). They duplicate nothing: timing is
-  // "execution time: " + executionTime, and executionStatus is the
-  // outcome name of an actually-executed run (empty = execution never
-  // started, e.g. check or pre-execution failure).
+  // logging closeout). `executionTime` retains only the executor interval
+  // for the RESULT summary; `timing` also includes the total run-pipeline
+  // interval. executionStatus is the outcome name of an actually-executed
+  // run (empty = execution never started, e.g. check or pre-execution
+  // failure).
   std::string executionStatus;
   std::string executionTime;
 
@@ -89,9 +91,10 @@ struct DualJToolReport {
 // language diagnostic.
 //
 // executionTimeUnit is the CLI `etu=<unit>` DISPLAY override: it selects
-// the execution-time line unit only (Auto = the adaptive default). It
-// never reaches the executor, the analysis, or the .duj program; the
-// measurement boundary around executeReferenceProgram is unchanged.
+// only the execution-time field's unit (Auto = the adaptive default). The
+// total-run-time field always uses the established adaptive format. The
+// override never reaches the executor, the analysis, or the .duj program;
+// the measurement boundary around executeReferenceProgram is unchanged.
 [[nodiscard]] DualJToolReport
 runDualJFile(const std::string &path,
              ExecutionTimeUnit executionTimeUnit);

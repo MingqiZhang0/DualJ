@@ -3,4 +3,5 @@
 // The executor must not be entered for invalid source.
 // CHECK-NOT: execution Normal
 // CHECK-NOT: execution time:
+// CHECK-NOT: total run time:
 // CHECK-NOT: reference engine fault

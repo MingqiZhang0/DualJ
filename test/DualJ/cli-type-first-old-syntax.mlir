@@ -6,3 +6,4 @@
 // RUN: not dualj run %S/Inputs/type_first_old_syntax.duj 2>&1 | FileCheck %s
 // CHECK-NOT: execution Normal
 // CHECK-NOT: execution time:
+// CHECK-NOT: total run time:

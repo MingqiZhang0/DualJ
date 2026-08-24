@@ -274,6 +274,10 @@ DualJToolReport checkDualJFile(const std::string &path) {
 
 DualJToolReport runDualJFile(const std::string &path,
                              ExecutionTimeUnit executionTimeUnit) {
+  // Run-pipeline timing starts after CLI dispatch has selected `run`, at
+  // the driver boundary immediately before source loading. It deliberately
+  // excludes process/loader startup and CLI argument parsing.
+  const auto runStart = std::chrono::steady_clock::now();
   const auto load = loadDualJSourceFile(path);
   if (!load.file.has_value()) {
     DualJToolReport report;
@@ -326,8 +330,9 @@ DualJToolReport runDualJFile(const std::string &path,
   const auto executionStart = std::chrono::steady_clock::now();
   const auto execution = executeReferenceProgram(
       preparation, *readiness.certificate, ReferenceExecutionControls{});
-  const auto executionElapsed =
-      std::chrono::steady_clock::now() - executionStart;
+  const auto executionEnd = std::chrono::steady_clock::now();
+  const auto executionElapsed = executionEnd - executionStart;
+  const auto totalRunElapsed = executionEnd - runStart;
   // Adaptive SI display: unit selection happens in the isolated Tool
   // formatter over the highest-precision duration available from the
   // steady clock (nanoseconds), never via an intermediate millisecond
@@ -335,13 +340,20 @@ DualJToolReport runDualJFile(const std::string &path,
   const auto executionNanoseconds =
       std::chrono::duration_cast<std::chrono::nanoseconds>(
           executionElapsed);
+  const auto totalRunNanoseconds =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(totalRunElapsed);
 
   DualJToolReport report;
   // etu=<unit> is presentation only: the SAME measured duration is
   // formatted with the requested display unit (Auto = adaptive).
   report.executionTime =
       formatExecutionTime(executionNanoseconds, executionTimeUnit);
-  report.timing = "execution time: " + report.executionTime;
+  // The total uses the established adaptive formatter independently of the
+  // execution-only `etu` presentation override. Both observations share the
+  // execution end point and are emitted as one physical Tool-output line.
+  report.timing = "execution time: " + report.executionTime +
+                  " | total run time: " +
+                  formatAdaptiveExecutionTime(totalRunNanoseconds);
   switch (execution.outcome.kind) {
   case ReferenceExecutionOutcomeKind::Normal:
     report.kind = DualJToolOutcomeKind::Normal;
