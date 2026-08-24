@@ -94,10 +94,20 @@ function enoughAtoms(Int64 atoms) -> Bool
 end
 
 function buildConfig() -> ExperimentConfig
-    ExperimentConfig(requestedShots=12,targetTemperature=2.5,maximumDetuning=1.0,basePulseDuration=1.5,basePulseAmplitude=2.0,compensationEnabled=true)
+    ExperimentConfig(
+        requestedShots = 12,
+        targetTemperature = 2.5,
+        maximumDetuning = 1.0,
+        basePulseDuration = 1.5,
+        basePulseAmplitude = 2.0,
+        compensationEnabled = true,
+    )
 end
 
-function calibrationFromReference(Float64 reference, Float64 \\omega) -> Calibration ? String! ? Bool!
+function calibrationFromReference(
+    Float64 reference,
+    Float64 \\omega,
+) -> Calibration ? String! ? Bool!
     if reference < 0.0
         "negative calibration reference"
     else
@@ -129,7 +139,12 @@ function obtainCalibration(Float64 reference, Float64 \\omega) -> Calibration ? 
     verifyCalibration(raw)
 end
 
-function buildPulsePlan(ExperimentConfig config, Calibration calibration, Int64 shot, Float64 \\Delta) -> PulsePlan
+function buildPulsePlan(
+    ExperimentConfig config,
+    Calibration calibration,
+    Int64 shot,
+    Float64 \\Delta,
+) -> PulsePlan
     Float64 duration = config.basePulseDuration
     Float64 amplitude = config.basePulseAmplitude
     Float64 detuning = \\Delta + calibration.offset
@@ -259,12 +274,21 @@ function loadSample(Int64 shot, Float64 \\psi) -> AtomSample ? String! ? Bool!
             Float64 temperature = initialTemperatureForShot(shot) + \\psi * 0.10
             Float64 coherence = initialCoherenceForShot(shot)
             Float64 population = 0.82
-            AtomSample(atomCount=atoms,temperature=temperature,coherence=coherence,population=population,prepared=false)
+            AtomSample(
+                atomCount = atoms,
+                temperature = temperature,
+                coherence = coherence,
+                population = population,
+                prepared = false,
+            )
         end
     end
 end
 
-function prepareSample(consuming AtomSample sample, ExperimentConfig config) -> AtomSample ? String! ? Bool!
+function prepareSample(
+    consuming AtomSample sample,
+    ExperimentConfig config,
+) -> AtomSample ? String! ? Bool!
     if enoughAtoms(sample.atomCount)
         Float64 correctedTemperature = sample.temperature
 
@@ -273,7 +297,13 @@ function prepareSample(consuming AtomSample sample, ExperimentConfig config) -> 
         end
 
         Float64 correctedCoherence = clampUnit(sample.coherence + 0.03)
-        AtomSample(atomCount=sample.atomCount,temperature=correctedTemperature,coherence=correctedCoherence,population=sample.population,prepared=true)
+        AtomSample(
+            atomCount = sample.atomCount,
+            temperature = correctedTemperature,
+            coherence = correctedCoherence,
+            population = sample.population,
+            prepared = true,
+        )
     else
         "insufficient atom count"
     end
@@ -297,18 +327,33 @@ function applyPulse(consuming AtomSample sample, PulsePlan pulse) -> AtomSample 
         Float64 newTemperature = clampZero(sample.temperature - cooling)
         Float64 newCoherence = clampUnit(sample.coherence - penalty + 0.02)
         Float64 newPopulation = clampUnit(sample.population - 0.01)
-        AtomSample(atomCount=sample.atomCount,temperature=newTemperature,coherence=newCoherence,population=newPopulation,prepared=true)
+        AtomSample(
+            atomCount = sample.atomCount,
+            temperature = newTemperature,
+            coherence = newCoherence,
+            population = newPopulation,
+            prepared = true,
+        )
     else
         true
     end
 end
 
-function applySecondStage(consuming AtomSample sample, PulsePlan pulse) -> AtomSample ? String! ? Bool!
+function applySecondStage(
+    consuming AtomSample sample,
+    PulsePlan pulse,
+) -> AtomSample ? String! ? Bool!
     if pulse.stages == 2
         Float64 extraCooling = pulse.amplitude * 0.12
         Float64 newTemperature = clampZero(sample.temperature - extraCooling)
         Float64 newCoherence = clampUnit(sample.coherence + 0.01)
-        AtomSample(atomCount=sample.atomCount,temperature=newTemperature,coherence=newCoherence,population=sample.population,prepared=true)
+        AtomSample(
+            atomCount = sample.atomCount,
+            temperature = newTemperature,
+            coherence = newCoherence,
+            population = sample.population,
+            prepared = true,
+        )
     else
         sample
     end
@@ -340,7 +385,11 @@ function detectionLoss(Int64 atoms, Int64 shot) -> Int64
     end
 end
 
-function measureSample(consuming AtomSample sample, ExperimentConfig config, Int64 shot) -> Measurement ? String! ? Bool!
+function measureSample(
+    consuming AtomSample sample,
+    ExperimentConfig config,
+    Int64 shot,
+) -> Measurement ? String! ? Bool!
     if sample.prepared
         Int64 loss = detectionLoss(sample.atomCount, shot)
         Int64 detected = sample.atomCount - loss
@@ -358,13 +407,25 @@ function measureSample(consuming AtomSample sample, ExperimentConfig config, Int
             end
         end
 
-        Measurement(detectedAtoms=detected,fluorescence=fluorescence,temperatureEstimate=estimate,coherenceEstimate=coherenceEstimate,accepted=accepted)
+        Measurement(
+            detectedAtoms = detected,
+            fluorescence = fluorescence,
+            temperatureEstimate = estimate,
+            coherenceEstimate = coherenceEstimate,
+            accepted = accepted,
+        )
     else
         "measurement received an unprepared sample"
     end
 end
 
-function runShot(ExperimentConfig config, Calibration calibration, Int64 shot, Float64 \\psi, Float64 \\Delta) -> Measurement ? String! ? Bool!
+function runShot(
+    ExperimentConfig config,
+    Calibration calibration,
+    Int64 shot,
+    Float64 \\psi,
+    Float64 \\Delta,
+) -> Measurement ? String! ? Bool!
     AtomSample loaded = try loadSample(shot, \\psi)
     AtomSample prepared = try prepareSample(consuming loaded, config)
     PulsePlan proposed = buildPulsePlan(config, calibration, shot, \\Delta)
@@ -399,7 +460,10 @@ function floatingDiagnosticScore(Measurement measurement, Float64 \\Delta) -> Fl
     atomTerm + coherenceTerm - detuningTerm
 end
 
-function classifyMeasurement(consuming Measurement measurement, Float64 \\Delta) -> Int64 ? String! ? Bool! ? Float64
+function classifyMeasurement(
+    consuming Measurement measurement,
+    Float64 \\Delta,
+) -> Int64 ? String! ? Bool! ? Float64
     if measurement.accepted
         if measurement.temperatureEstimate <= 3.0
             integerQualityScore(measurement)
@@ -489,7 +553,12 @@ function campaignBanner(ExperimentConfig config) -> Unit
     end
 end
 
-function runCampaign(ExperimentConfig config, Calibration calibration, Float64 \\psi, Float64 \\Delta) -> Unit
+function runCampaign(
+    ExperimentConfig config,
+    Calibration calibration,
+    Float64 \\psi,
+    Float64 \\Delta,
+) -> Unit
     Int64 completed = 0
     Int64 accepted = 0
     Int64 rejected = 0
@@ -542,7 +611,12 @@ function runCampaign(ExperimentConfig config, Calibration calibration, Float64 \
     ()
 end
 
-function runDiscardProbe(ExperimentConfig config, Calibration calibration, Float64 \\psi, Float64 \\Delta) -> Unit
+function runDiscardProbe(
+    ExperimentConfig config,
+    Calibration calibration,
+    Float64 \\psi,
+    Float64 \\Delta,
+) -> Unit
     handle runShot(config, calibration, 1, \\psi, \\Delta)
     case Measurement measurement
         discardClassification(consuming measurement, \\Delta)
@@ -554,11 +628,21 @@ function runDiscardProbe(ExperimentConfig config, Calibration calibration, Float
     end
 end
 
-function runDirectForwardingProbe(ExperimentConfig config, Calibration calibration, Float64 \\psi, Float64 \\Delta) -> Measurement ? String! ? Bool!
+function runDirectForwardingProbe(
+    ExperimentConfig config,
+    Calibration calibration,
+    Float64 \\psi,
+    Float64 \\Delta,
+) -> Measurement ? String! ? Bool!
     return runShot(config, calibration, 2, \\psi, \\Delta)
 end
 
-function inspectDirectForwardingProbe(ExperimentConfig config, Calibration calibration, Float64 \\psi, Float64 \\Delta) -> Unit
+function inspectDirectForwardingProbe(
+    ExperimentConfig config,
+    Calibration calibration,
+    Float64 \\psi,
+    Float64 \\Delta,
+) -> Unit
     handle runDirectForwardingProbe(config, calibration, \\psi, \\Delta)
     case Measurement measurement
         println($"forwarding probe {measurement.detectedAtoms}")

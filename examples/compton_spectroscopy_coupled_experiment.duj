@@ -148,10 +148,20 @@ function enoughAtoms(Int64 atoms) -> Bool
 end
 
 function buildConfig() -> ExperimentConfig
-    ExperimentConfig(requestedShots=12,targetTemperature=2.5,maximumDetuning=1.0,basePulseDuration=1.5,basePulseAmplitude=2.0,compensationEnabled=true)
+    ExperimentConfig(
+        requestedShots = 12,
+        targetTemperature = 2.5,
+        maximumDetuning = 1.0,
+        basePulseDuration = 1.5,
+        basePulseAmplitude = 2.0,
+        compensationEnabled = true,
+    )
 end
 
-function calibrationFromReference(Float64 reference, Float64 \\omega) -> Calibration ? String! ? Bool!
+function calibrationFromReference(
+    Float64 reference,
+    Float64 \\omega,
+) -> Calibration ? String! ? Bool!
     if reference < 0.0
         "negative calibration reference"
     else
@@ -183,7 +193,12 @@ function obtainCalibration(Float64 reference, Float64 \\omega) -> Calibration ? 
     verifyCalibration(raw)
 end
 
-function buildPulsePlan(ExperimentConfig config, Calibration calibration, Int64 shot, Float64 \\Delta) -> PulsePlan
+function buildPulsePlan(
+    ExperimentConfig config,
+    Calibration calibration,
+    Int64 shot,
+    Float64 \\Delta,
+) -> PulsePlan
     Float64 duration = config.basePulseDuration
     Float64 amplitude = config.basePulseAmplitude
     Float64 detuning = \\Delta + calibration.offset
@@ -313,12 +328,21 @@ function loadSample(Int64 shot, Float64 \\psi) -> AtomSample ? String! ? Bool!
             Float64 temperature = initialTemperatureForShot(shot) + \\psi * 0.10
             Float64 coherence = initialCoherenceForShot(shot)
             Float64 population = 0.82
-            AtomSample(atomCount=atoms,temperature=temperature,coherence=coherence,population=population,prepared=false)
+            AtomSample(
+                atomCount = atoms,
+                temperature = temperature,
+                coherence = coherence,
+                population = population,
+                prepared = false,
+            )
         end
     end
 end
 
-function prepareSample(consuming AtomSample sample, ExperimentConfig config) -> AtomSample ? String! ? Bool!
+function prepareSample(
+    consuming AtomSample sample,
+    ExperimentConfig config,
+) -> AtomSample ? String! ? Bool!
     if enoughAtoms(sample.atomCount)
         Float64 correctedTemperature = sample.temperature
 
@@ -327,7 +351,13 @@ function prepareSample(consuming AtomSample sample, ExperimentConfig config) -> 
         end
 
         Float64 correctedCoherence = clampUnit(sample.coherence + 0.03)
-        AtomSample(atomCount=sample.atomCount,temperature=correctedTemperature,coherence=correctedCoherence,population=sample.population,prepared=true)
+        AtomSample(
+            atomCount = sample.atomCount,
+            temperature = correctedTemperature,
+            coherence = correctedCoherence,
+            population = sample.population,
+            prepared = true,
+        )
     else
         "insufficient atom count"
     end
@@ -351,18 +381,33 @@ function applyPulse(consuming AtomSample sample, PulsePlan pulse) -> AtomSample 
         Float64 newTemperature = clampZero(sample.temperature - cooling)
         Float64 newCoherence = clampUnit(sample.coherence - penalty + 0.02)
         Float64 newPopulation = clampUnit(sample.population - 0.01)
-        AtomSample(atomCount=sample.atomCount,temperature=newTemperature,coherence=newCoherence,population=newPopulation,prepared=true)
+        AtomSample(
+            atomCount = sample.atomCount,
+            temperature = newTemperature,
+            coherence = newCoherence,
+            population = newPopulation,
+            prepared = true,
+        )
     else
         true
     end
 end
 
-function applySecondStage(consuming AtomSample sample, PulsePlan pulse) -> AtomSample ? String! ? Bool!
+function applySecondStage(
+    consuming AtomSample sample,
+    PulsePlan pulse,
+) -> AtomSample ? String! ? Bool!
     if pulse.stages == 2
         Float64 extraCooling = pulse.amplitude * 0.12
         Float64 newTemperature = clampZero(sample.temperature - extraCooling)
         Float64 newCoherence = clampUnit(sample.coherence + 0.01)
-        AtomSample(atomCount=sample.atomCount,temperature=newTemperature,coherence=newCoherence,population=sample.population,prepared=true)
+        AtomSample(
+            atomCount = sample.atomCount,
+            temperature = newTemperature,
+            coherence = newCoherence,
+            population = sample.population,
+            prepared = true,
+        )
     else
         sample
     end
@@ -394,7 +439,11 @@ function detectionLoss(Int64 atoms, Int64 shot) -> Int64
     end
 end
 
-function measureSample(consuming AtomSample sample, ExperimentConfig config, Int64 shot) -> Measurement ? String! ? Bool!
+function measureSample(
+    consuming AtomSample sample,
+    ExperimentConfig config,
+    Int64 shot,
+) -> Measurement ? String! ? Bool!
     if sample.prepared
         Int64 loss = detectionLoss(sample.atomCount, shot)
         Int64 detected = sample.atomCount - loss
@@ -412,13 +461,25 @@ function measureSample(consuming AtomSample sample, ExperimentConfig config, Int
             end
         end
 
-        Measurement(detectedAtoms=detected,fluorescence=fluorescence,temperatureEstimate=estimate,coherenceEstimate=coherenceEstimate,accepted=accepted)
+        Measurement(
+            detectedAtoms = detected,
+            fluorescence = fluorescence,
+            temperatureEstimate = estimate,
+            coherenceEstimate = coherenceEstimate,
+            accepted = accepted,
+        )
     else
         "measurement received an unprepared sample"
     end
 end
 
-function runShot(ExperimentConfig config, Calibration calibration, Int64 shot, Float64 \\psi, Float64 \\Delta) -> Measurement ? String! ? Bool!
+function runShot(
+    ExperimentConfig config,
+    Calibration calibration,
+    Int64 shot,
+    Float64 \\psi,
+    Float64 \\Delta,
+) -> Measurement ? String! ? Bool!
     AtomSample loaded = try loadSample(shot, \\psi)
     AtomSample prepared = try prepareSample(consuming loaded, config)
     PulsePlan proposed = buildPulsePlan(config, calibration, shot, \\Delta)
@@ -453,7 +514,10 @@ function floatingDiagnosticScore(Measurement measurement, Float64 \\Delta) -> Fl
     atomTerm + coherenceTerm - detuningTerm
 end
 
-function classifyMeasurement(consuming Measurement measurement, Float64 \\Delta) -> Int64 ? String! ? Bool! ? Float64
+function classifyMeasurement(
+    consuming Measurement measurement,
+    Float64 \\Delta,
+) -> Int64 ? String! ? Bool! ? Float64
     if measurement.accepted
         if measurement.temperatureEstimate <= 3.0
             integerQualityScore(measurement)
@@ -543,7 +607,12 @@ function campaignBanner(ExperimentConfig config) -> Unit
     end
 end
 
-function runCampaign(ExperimentConfig config, Calibration calibration, Float64 \\psi, Float64 \\Delta) -> Unit
+function runCampaign(
+    ExperimentConfig config,
+    Calibration calibration,
+    Float64 \\psi,
+    Float64 \\Delta,
+) -> Unit
     Int64 completed = 0
     Int64 accepted = 0
     Int64 rejected = 0
@@ -596,7 +665,12 @@ function runCampaign(ExperimentConfig config, Calibration calibration, Float64 \
     ()
 end
 
-function runDiscardProbe(ExperimentConfig config, Calibration calibration, Float64 \\psi, Float64 \\Delta) -> Unit
+function runDiscardProbe(
+    ExperimentConfig config,
+    Calibration calibration,
+    Float64 \\psi,
+    Float64 \\Delta,
+) -> Unit
     handle runShot(config, calibration, 1, \\psi, \\Delta)
     case Measurement measurement
         discardClassification(consuming measurement, \\Delta)
@@ -608,11 +682,21 @@ function runDiscardProbe(ExperimentConfig config, Calibration calibration, Float
     end
 end
 
-function runDirectForwardingProbe(ExperimentConfig config, Calibration calibration, Float64 \\psi, Float64 \\Delta) -> Measurement ? String! ? Bool!
+function runDirectForwardingProbe(
+    ExperimentConfig config,
+    Calibration calibration,
+    Float64 \\psi,
+    Float64 \\Delta,
+) -> Measurement ? String! ? Bool!
     return runShot(config, calibration, 2, \\psi, \\Delta)
 end
 
-function inspectDirectForwardingProbe(ExperimentConfig config, Calibration calibration, Float64 \\psi, Float64 \\Delta) -> Unit
+function inspectDirectForwardingProbe(
+    ExperimentConfig config,
+    Calibration calibration,
+    Float64 \\psi,
+    Float64 \\Delta,
+) -> Unit
     handle runDirectForwardingProbe(config, calibration, \\psi, \\Delta)
     case Measurement measurement
         println($"forwarding probe {measurement.detectedAtoms}")
@@ -911,7 +995,11 @@ function sineMicros(Int64 angleDeg) -> Int64 ? String!
     end
 end
 
-function scaledSignedProduct(Int64 magnitude, Int64 signedScaleValue, Int64 scale) -> Int64 ? String!
+function scaledSignedProduct(
+    Int64 magnitude,
+    Int64 signedScaleValue,
+    Int64 scale,
+) -> Int64 ? String!
     if magnitude < 0
         "scaledSignedProduct requires a nonnegative magnitude"
     else
@@ -974,32 +1062,89 @@ function calculateAtAngleV2(Int64 angleDeg) -> ScatteringResultV2 ? String!
     Int64 incidentPhotonWavelengthFm = try dividePositive(hcEvFm, incidentEnergyEv)
     Int64 wavelengthShiftFm = try dividePositive(comptonWavelengthFm * oneMinusCos, trigScale)
     Int64 scatteredPhotonWavelengthFm = incidentPhotonWavelengthFm + wavelengthShiftFm
-    Int64 scatteredPhotonWavelengthFromEnergyFm = try dividePositive(hcEvFm, scatteredPhotonEnergyEv)
-    Int64 photonWavelengthResidualFm = absoluteDifference(scatteredPhotonWavelengthFm, scatteredPhotonWavelengthFromEnergyFm)
+    Int64 scatteredPhotonWavelengthFromEnergyFm = try dividePositive(
+        hcEvFm,
+        scatteredPhotonEnergyEv,
+    )
+    Int64 photonWavelengthResidualFm = absoluteDifference(
+        scatteredPhotonWavelengthFm,
+        scatteredPhotonWavelengthFromEnergyFm,
+    )
 
     Int64 scatteredPhotonMomentumEvC = scatteredPhotonEnergyEv
-    Int64 scatteredPhotonPxEvC = try scaledSignedProduct(scatteredPhotonMomentumEvC, cosMicro, trigScale)
-    Int64 scatteredPhotonPyEvC = try scaledSignedProduct(scatteredPhotonMomentumEvC, sinMicro, trigScale)
+    Int64 scatteredPhotonPxEvC = try scaledSignedProduct(
+        scatteredPhotonMomentumEvC,
+        cosMicro,
+        trigScale,
+    )
+    Int64 scatteredPhotonPyEvC = try scaledSignedProduct(
+        scatteredPhotonMomentumEvC,
+        sinMicro,
+        trigScale,
+    )
 
     Int64 electronPxEvC = incidentEnergyEv - scatteredPhotonPxEvC
     Int64 electronPyEvC = 0 - scatteredPhotonPyEvC
 
-    Int64 electronVectorMomentumSquared = electronPxEvC * electronPxEvC + electronPyEvC * electronPyEvC
+    Int64 electronVectorMomentumSquared = (
+        electronPxEvC * electronPxEvC
+        + electronPyEvC * electronPyEvC
+    )
     Int64 electronMomentumVectorEvC = try integerSqrt(electronVectorMomentumSquared)
 
-    Int64 electronRelMomentumSquared = electronKineticEnergyEv * (electronKineticEnergyEv + electronRestEnergyEv + electronRestEnergyEv)
+    Int64 electronRelMomentumSquared = (
+        electronKineticEnergyEv
+        * (
+            electronKineticEnergyEv
+            + electronRestEnergyEv
+            + electronRestEnergyEv
+        )
+    )
     Int64 electronMomentumRelEvC = try integerSqrt(electronRelMomentumSquared)
 
-    Int64 electronMomentumResidualEvC = absoluteDifference(electronMomentumVectorEvC, electronMomentumRelEvC)
+    Int64 electronMomentumResidualEvC = absoluteDifference(
+        electronMomentumVectorEvC,
+        electronMomentumRelEvC,
+    )
     Int64 electronDeBroglieWavelengthFm = try dividePositive(hcEvFm, electronMomentumRelEvC)
 
-    Int64 electronGammaMicro = try dividePositive(electronTotalEnergyEv * trigScale, electronRestEnergyEv)
-    Int64 electronBetaMicro = try dividePositive(electronMomentumRelEvC * trigScale, electronTotalEnergyEv)
+    Int64 electronGammaMicro = try dividePositive(
+        electronTotalEnergyEv * trigScale,
+        electronRestEnergyEv,
+    )
+    Int64 electronBetaMicro = try dividePositive(
+        electronMomentumRelEvC * trigScale,
+        electronTotalEnergyEv,
+    )
 
     Int64 electronAngleDeg = try electronRecoilAngleDeg(angleDeg)
     Int64 energyResidualEv = incidentEnergyEv - scatteredPhotonEnergyEv - electronKineticEnergyEv
 
-    ScatteringResultV2(incidentEnergyEv=incidentEnergyEv, photonAngleDeg=angleDeg, incidentPhotonWavelengthFm=incidentPhotonWavelengthFm, wavelengthShiftFm=wavelengthShiftFm, scatteredPhotonWavelengthFm=scatteredPhotonWavelengthFm, scatteredPhotonWavelengthFromEnergyFm=scatteredPhotonWavelengthFromEnergyFm, photonWavelengthResidualFm=photonWavelengthResidualFm, scatteredPhotonEnergyEv=scatteredPhotonEnergyEv, scatteredPhotonMomentumEvC=scatteredPhotonMomentumEvC, scatteredPhotonPxEvC=scatteredPhotonPxEvC, scatteredPhotonPyEvC=scatteredPhotonPyEvC, electronKineticEnergyEv=electronKineticEnergyEv, electronTotalEnergyEv=electronTotalEnergyEv, electronMomentumRelEvC=electronMomentumRelEvC, electronMomentumVectorEvC=electronMomentumVectorEvC, electronMomentumResidualEvC=electronMomentumResidualEvC, electronPxEvC=electronPxEvC, electronPyEvC=electronPyEvC, electronRecoilAngleDeg=electronAngleDeg, electronDeBroglieWavelengthFm=electronDeBroglieWavelengthFm, electronGammaMicro=electronGammaMicro, electronBetaMicro=electronBetaMicro, energyResidualEv=energyResidualEv)
+    ScatteringResultV2(
+        incidentEnergyEv = incidentEnergyEv,
+        photonAngleDeg = angleDeg,
+        incidentPhotonWavelengthFm = incidentPhotonWavelengthFm,
+        wavelengthShiftFm = wavelengthShiftFm,
+        scatteredPhotonWavelengthFm = scatteredPhotonWavelengthFm,
+        scatteredPhotonWavelengthFromEnergyFm = scatteredPhotonWavelengthFromEnergyFm,
+        photonWavelengthResidualFm = photonWavelengthResidualFm,
+        scatteredPhotonEnergyEv = scatteredPhotonEnergyEv,
+        scatteredPhotonMomentumEvC = scatteredPhotonMomentumEvC,
+        scatteredPhotonPxEvC = scatteredPhotonPxEvC,
+        scatteredPhotonPyEvC = scatteredPhotonPyEvC,
+        electronKineticEnergyEv = electronKineticEnergyEv,
+        electronTotalEnergyEv = electronTotalEnergyEv,
+        electronMomentumRelEvC = electronMomentumRelEvC,
+        electronMomentumVectorEvC = electronMomentumVectorEvC,
+        electronMomentumResidualEvC = electronMomentumResidualEvC,
+        electronPxEvC = electronPxEvC,
+        electronPyEvC = electronPyEvC,
+        electronRecoilAngleDeg = electronAngleDeg,
+        electronDeBroglieWavelengthFm = electronDeBroglieWavelengthFm,
+        electronGammaMicro = electronGammaMicro,
+        electronBetaMicro = electronBetaMicro,
+        energyResidualEv = energyResidualEv,
+    )
 end
 
 function printScatteringResultV2(ScatteringResultV2 result) -> Unit
@@ -1233,31 +1378,64 @@ function detectorWindowHalfWidthEv(Int64 broadeningClass) -> Int64
     end
 end
 
-function kleinNishinaShapeMicro(ScatteringResultV2 scattering, Int64 photonAngleDeg) -> Int64 ? String!
+function kleinNishinaShapeMicro(
+    ScatteringResultV2 scattering,
+    Int64 photonAngleDeg,
+) -> Int64 ? String!
     Int64 scale = 1000000
     Int64 sinMicro = try sineMicros(photonAngleDeg)
 
-    Int64 energyRatioMicro = try dividePositive(scattering.scatteredPhotonEnergyEv * scale, scattering.incidentEnergyEv)
-    Int64 inverseEnergyRatioMicro = try dividePositive(scattering.incidentEnergyEv * scale, scattering.scatteredPhotonEnergyEv)
+    Int64 energyRatioMicro = try dividePositive(
+        scattering.scatteredPhotonEnergyEv * scale,
+        scattering.incidentEnergyEv,
+    )
+    Int64 inverseEnergyRatioMicro = try dividePositive(
+        scattering.incidentEnergyEv * scale,
+        scattering.scatteredPhotonEnergyEv,
+    )
 
-    Int64 energyRatioSquaredMicro = try fixedPointMultiplyPositive(energyRatioMicro, energyRatioMicro, scale)
+    Int64 energyRatioSquaredMicro = try fixedPointMultiplyPositive(
+        energyRatioMicro,
+        energyRatioMicro,
+        scale,
+    )
     Int64 sinSquaredMicro = try fixedPointMultiplyPositive(sinMicro, sinMicro, scale)
 
     Int64 bracketMicro = energyRatioMicro + inverseEnergyRatioMicro - sinSquaredMicro
-    Int64 productMicro = try fixedPointMultiplyPositive(energyRatioSquaredMicro, bracketMicro, scale)
+    Int64 productMicro = try fixedPointMultiplyPositive(
+        energyRatioSquaredMicro,
+        bracketMicro,
+        scale,
+    )
 
     try dividePositive(productMicro, 2)
 end
 
-function expectedRelativeYieldMilli(Measurement measurement, Int64 kleinNishinaMicro, Int64 targetWeightMicro, Int64 calibrationWeight) -> Int64 ? String!
+function expectedRelativeYieldMilli(
+    Measurement measurement,
+    Int64 kleinNishinaMicro,
+    Int64 targetWeightMicro,
+    Int64 calibrationWeight,
+) -> Int64 ? String!
     Int64 scale = 1000000
 
-    Int64 geometricYieldMilli = try dividePositive(measurement.detectedAtoms * kleinNishinaMicro * 1000, scale)
-    Int64 targetWeightedYieldMilli = try fixedPointMultiplyPositive(geometricYieldMilli, targetWeightMicro, scale)
+    Int64 geometricYieldMilli = try dividePositive(
+        measurement.detectedAtoms * kleinNishinaMicro * 1000,
+        scale,
+    )
+    Int64 targetWeightedYieldMilli = try fixedPointMultiplyPositive(
+        geometricYieldMilli,
+        targetWeightMicro,
+        scale,
+    )
     try fixedPointMultiplyPositive(targetWeightedYieldMilli, calibrationWeight, scale)
 end
 
-function coupledCertificateAccepts(Measurement measurement, Calibration calibration, ScatteringResultV2 scattering) -> Bool
+function coupledCertificateAccepts(
+    Measurement measurement,
+    Calibration calibration,
+    ScatteringResultV2 scattering,
+) -> Bool
     Bool accepted = false
 
     if measurement.accepted
@@ -1307,7 +1485,14 @@ function requireAcceptedMeasurement(Measurement measurement) -> Measurement ? Bo
     end
 end
 
-function buildCoupledObservation(ExperimentConfig config, Calibration calibration, Int64 shot, Int64 photonAngleDeg, Float64 \\psi, Float64 \\Delta) -> CoupledObservation ? String! ? Bool!
+function buildCoupledObservation(
+    ExperimentConfig config,
+    Calibration calibration,
+    Int64 shot,
+    Int64 photonAngleDeg,
+    Float64 \\psi,
+    Float64 \\Delta,
+) -> CoupledObservation ? String! ? Bool!
     Measurement measurement = try runShot(config, calibration, shot, \\psi, \\Delta)
     Measurement acceptedMeasurement = try requireAcceptedMeasurement(measurement)
     ScatteringResultV2 scattering = try calculateAtAngleV2(photonAngleDeg)
@@ -1315,7 +1500,12 @@ function buildCoupledObservation(ExperimentConfig config, Calibration calibratio
     Int64 targetWeight = targetQualityWeightMicro(acceptedMeasurement)
     Int64 calibrationWeight = calibrationWeightMicro(calibration)
     Int64 kleinNishinaWeight = try kleinNishinaShapeMicro(scattering, photonAngleDeg)
-    Int64 yieldMilli = try expectedRelativeYieldMilli(acceptedMeasurement, kleinNishinaWeight, targetWeight, calibrationWeight)
+    Int64 yieldMilli = try expectedRelativeYieldMilli(
+        acceptedMeasurement,
+        kleinNishinaWeight,
+        targetWeight,
+        calibrationWeight,
+    )
 
     Int64 broadeningClass = targetBroadeningClass(acceptedMeasurement)
     Int64 halfWidthEv = detectorWindowHalfWidthEv(broadeningClass)
@@ -1330,7 +1520,21 @@ function buildCoupledObservation(ExperimentConfig config, Calibration calibratio
 
     Bool accepted = coupledCertificateAccepts(acceptedMeasurement, calibration, scattering)
 
-    CoupledObservation(shot=shot,photonAngleDeg=photonAngleDeg,targetMeasurement=acceptedMeasurement,scattering=scattering,targetQualityWeightMicro=targetWeight,calibrationWeightMicro=calibrationWeight,kleinNishinaShapeMicro=kleinNishinaWeight,expectedRelativeYieldMilli=yieldMilli,targetBroadeningClass=broadeningClass,detectorWindowHalfWidthEv=halfWidthEv,detectorWindowLowEv=lowEnergyEv,detectorWindowHighEv=highEnergyEv,coupledAccepted=accepted)
+    CoupledObservation(
+        shot = shot,
+        photonAngleDeg = photonAngleDeg,
+        targetMeasurement = acceptedMeasurement,
+        scattering = scattering,
+        targetQualityWeightMicro = targetWeight,
+        calibrationWeightMicro = calibrationWeight,
+        kleinNishinaShapeMicro = kleinNishinaWeight,
+        expectedRelativeYieldMilli = yieldMilli,
+        targetBroadeningClass = broadeningClass,
+        detectorWindowHalfWidthEv = halfWidthEv,
+        detectorWindowLowEv = lowEnergyEv,
+        detectorWindowHighEv = highEnergyEv,
+        coupledAccepted = accepted,
+    )
 end
 
 function printCoupledObservation(CoupledObservation observation) -> Unit
@@ -1391,13 +1595,38 @@ function printCoupledCampaignSummary(CoupledCampaignSummary summary) -> Unit
     println($"maximum photon-wavelength residual [fm] {summary.maximumWavelengthResidualFm}")
 end
 
-function emitCoupledCampaignSummary(Int64 attempted, Int64 completed, Int64 accepted, Int64 rejected, Int64 stringErrors, Int64 boolErrors, Int64 totalRelativeYieldMilli, Int64 maximumMomentumResidualEvC, Int64 maximumWavelengthResidualFm) -> Unit
-    CoupledCampaignSummary summary = CoupledCampaignSummary(attempted=attempted,completed=completed,accepted=accepted,rejected=rejected,stringErrors=stringErrors,boolErrors=boolErrors,totalRelativeYieldMilli=totalRelativeYieldMilli,maximumMomentumResidualEvC=maximumMomentumResidualEvC,maximumWavelengthResidualFm=maximumWavelengthResidualFm)
+function emitCoupledCampaignSummary(
+    Int64 attempted,
+    Int64 completed,
+    Int64 accepted,
+    Int64 rejected,
+    Int64 stringErrors,
+    Int64 boolErrors,
+    Int64 totalRelativeYieldMilli,
+    Int64 maximumMomentumResidualEvC,
+    Int64 maximumWavelengthResidualFm,
+) -> Unit
+    CoupledCampaignSummary summary = CoupledCampaignSummary(
+        attempted = attempted,
+        completed = completed,
+        accepted = accepted,
+        rejected = rejected,
+        stringErrors = stringErrors,
+        boolErrors = boolErrors,
+        totalRelativeYieldMilli = totalRelativeYieldMilli,
+        maximumMomentumResidualEvC = maximumMomentumResidualEvC,
+        maximumWavelengthResidualFm = maximumWavelengthResidualFm,
+    )
     printCoupledCampaignSummary(summary)
     ()
 end
 
-function runCoupledCampaign(ExperimentConfig config, Calibration calibration, Float64 \\psi, Float64 \\Delta) -> Unit
+function runCoupledCampaign(
+    ExperimentConfig config,
+    Calibration calibration,
+    Float64 \\psi,
+    Float64 \\Delta,
+) -> Unit
     Int64 attempted = 0
     Int64 completed = 0
     Int64 accepted = 0
@@ -1430,8 +1659,14 @@ function runCoupledCampaign(ExperimentConfig config, Calibration calibration, Fl
         Int64 momentumResidualEvC30 = scattering30.electronMomentumResidualEvC
         Int64 wavelengthResidualFm30 = scattering30.photonWavelengthResidualFm
 
-        maximumMomentumResidualEvC = updateMaximum(maximumMomentumResidualEvC, momentumResidualEvC30)
-        maximumWavelengthResidualFm = updateMaximum(maximumWavelengthResidualFm, wavelengthResidualFm30)
+        maximumMomentumResidualEvC = updateMaximum(
+            maximumMomentumResidualEvC,
+            momentumResidualEvC30,
+        )
+        maximumWavelengthResidualFm = updateMaximum(
+            maximumWavelengthResidualFm,
+            wavelengthResidualFm30,
+        )
 
         if observation30.coupledAccepted
             accepted += 1
@@ -1462,8 +1697,14 @@ function runCoupledCampaign(ExperimentConfig config, Calibration calibration, Fl
         Int64 momentumResidualEvC60 = scattering60.electronMomentumResidualEvC
         Int64 wavelengthResidualFm60 = scattering60.photonWavelengthResidualFm
 
-        maximumMomentumResidualEvC = updateMaximum(maximumMomentumResidualEvC, momentumResidualEvC60)
-        maximumWavelengthResidualFm = updateMaximum(maximumWavelengthResidualFm, wavelengthResidualFm60)
+        maximumMomentumResidualEvC = updateMaximum(
+            maximumMomentumResidualEvC,
+            momentumResidualEvC60,
+        )
+        maximumWavelengthResidualFm = updateMaximum(
+            maximumWavelengthResidualFm,
+            wavelengthResidualFm60,
+        )
 
         if observation60.coupledAccepted
             accepted += 1
@@ -1494,8 +1735,14 @@ function runCoupledCampaign(ExperimentConfig config, Calibration calibration, Fl
         Int64 momentumResidualEvC90 = scattering90.electronMomentumResidualEvC
         Int64 wavelengthResidualFm90 = scattering90.photonWavelengthResidualFm
 
-        maximumMomentumResidualEvC = updateMaximum(maximumMomentumResidualEvC, momentumResidualEvC90)
-        maximumWavelengthResidualFm = updateMaximum(maximumWavelengthResidualFm, wavelengthResidualFm90)
+        maximumMomentumResidualEvC = updateMaximum(
+            maximumMomentumResidualEvC,
+            momentumResidualEvC90,
+        )
+        maximumWavelengthResidualFm = updateMaximum(
+            maximumWavelengthResidualFm,
+            wavelengthResidualFm90,
+        )
 
         if observation90.coupledAccepted
             accepted += 1
@@ -1526,8 +1773,14 @@ function runCoupledCampaign(ExperimentConfig config, Calibration calibration, Fl
         Int64 momentumResidualEvC120 = scattering120.electronMomentumResidualEvC
         Int64 wavelengthResidualFm120 = scattering120.photonWavelengthResidualFm
 
-        maximumMomentumResidualEvC = updateMaximum(maximumMomentumResidualEvC, momentumResidualEvC120)
-        maximumWavelengthResidualFm = updateMaximum(maximumWavelengthResidualFm, wavelengthResidualFm120)
+        maximumMomentumResidualEvC = updateMaximum(
+            maximumMomentumResidualEvC,
+            momentumResidualEvC120,
+        )
+        maximumWavelengthResidualFm = updateMaximum(
+            maximumWavelengthResidualFm,
+            wavelengthResidualFm120,
+        )
 
         if observation120.coupledAccepted
             accepted += 1
@@ -1558,8 +1811,14 @@ function runCoupledCampaign(ExperimentConfig config, Calibration calibration, Fl
         Int64 momentumResidualEvC150 = scattering150.electronMomentumResidualEvC
         Int64 wavelengthResidualFm150 = scattering150.photonWavelengthResidualFm
 
-        maximumMomentumResidualEvC = updateMaximum(maximumMomentumResidualEvC, momentumResidualEvC150)
-        maximumWavelengthResidualFm = updateMaximum(maximumWavelengthResidualFm, wavelengthResidualFm150)
+        maximumMomentumResidualEvC = updateMaximum(
+            maximumMomentumResidualEvC,
+            momentumResidualEvC150,
+        )
+        maximumWavelengthResidualFm = updateMaximum(
+            maximumWavelengthResidualFm,
+            wavelengthResidualFm150,
+        )
 
         if observation150.coupledAccepted
             accepted += 1
@@ -1590,8 +1849,14 @@ function runCoupledCampaign(ExperimentConfig config, Calibration calibration, Fl
         Int64 momentumResidualEvC180 = scattering180.electronMomentumResidualEvC
         Int64 wavelengthResidualFm180 = scattering180.photonWavelengthResidualFm
 
-        maximumMomentumResidualEvC = updateMaximum(maximumMomentumResidualEvC, momentumResidualEvC180)
-        maximumWavelengthResidualFm = updateMaximum(maximumWavelengthResidualFm, wavelengthResidualFm180)
+        maximumMomentumResidualEvC = updateMaximum(
+            maximumMomentumResidualEvC,
+            momentumResidualEvC180,
+        )
+        maximumWavelengthResidualFm = updateMaximum(
+            maximumWavelengthResidualFm,
+            wavelengthResidualFm180,
+        )
 
         if observation180.coupledAccepted
             accepted += 1
@@ -1606,11 +1871,27 @@ function runCoupledCampaign(ExperimentConfig config, Calibration calibration, Fl
         println("coupled campaign Bool error")
     end
 
-    emitCoupledCampaignSummary(attempted, completed, accepted, rejected, stringErrors, boolErrors, totalRelativeYieldMilli, maximumMomentumResidualEvC, maximumWavelengthResidualFm)
+    emitCoupledCampaignSummary(
+        attempted,
+        completed,
+        accepted,
+        rejected,
+        stringErrors,
+        boolErrors,
+        totalRelativeYieldMilli,
+        maximumMomentumResidualEvC,
+        maximumWavelengthResidualFm,
+    )
     ()
 end
 
-function printTargetQualificationProbe(ExperimentConfig config, Calibration calibration, Int64 shot, Float64 \\psi, Float64 \\Delta) -> Unit
+function printTargetQualificationProbe(
+    ExperimentConfig config,
+    Calibration calibration,
+    Int64 shot,
+    Float64 \\psi,
+    Float64 \\Delta,
+) -> Unit
     println("target qualification probe")
     println($"shot {shot}")
 
@@ -1626,7 +1907,12 @@ function printTargetQualificationProbe(ExperimentConfig config, Calibration cali
     end
 end
 
-function runTargetQualificationSweep(ExperimentConfig config, Calibration calibration, Float64 \\psi, Float64 \\Delta) -> Unit
+function runTargetQualificationSweep(
+    ExperimentConfig config,
+    Calibration calibration,
+    Float64 \\psi,
+    Float64 \\Delta,
+) -> Unit
     println("================================================================")
     println("TARGET QUALITY COUPLING PROBES")
     println("================================================================")
@@ -1636,7 +1922,12 @@ function runTargetQualificationSweep(ExperimentConfig config, Calibration calibr
     printTargetQualificationProbe(config, calibration, 11, \\psi, \\Delta)
 end
 
-function runCoupledFaultProbes(ExperimentConfig config, Calibration calibration, Float64 \\psi, Float64 \\Delta) -> Unit
+function runCoupledFaultProbes(
+    ExperimentConfig config,
+    Calibration calibration,
+    Float64 \\psi,
+    Float64 \\Delta,
+) -> Unit
     println("================================================================")
     println("COUPLED FAULT-PROPAGATION PROBES")
     println("================================================================")

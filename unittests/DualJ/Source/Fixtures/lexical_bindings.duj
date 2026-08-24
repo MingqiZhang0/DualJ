@@ -1,47 +1,47 @@
 function first_binding() -> Int64
-  x = 1
-  x
+    x = 1
+    x
 end
 
 function reassignment() -> Int64
-  x = 1
-  x = 2
-  x
+    x = 1
+    x = 2
+    x
 end
 
 function branch_bindings(Bool flag) -> Int64
-  if flag
-    x = 1
-  else
-    x = 2
-  end
-  x
+    if flag
+        x = 1
+    else
+        x = 2
+    end
+    x
 end
 
 function explicit_shadow(Bool flag) -> Int64
-  x = 1
-  if flag
-    Float64 x = 2.0
+    x = 1
+    if flag
+        Float64 x = 2.0
+        x
+    else
+        x = 2
+    end
     x
-  else
-    x = 2
-  end
-  x
 end
 
 function loop_shadow(Int64 xs) -> Int64
-  x = xs
-  for x in x
-    y = x
-    x = y
-  end
-  x
-  y
+    x = xs
+    for x in x
+        y = x
+        x = y
+    end
+    x
+    y
 end
 
 function discard_scope() -> Int64
-  discard
-    x = 1
-  end
-  x
+    discard
+        x = 1
+    end
+    x
 end

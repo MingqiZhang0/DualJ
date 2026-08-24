@@ -1,9 +1,9 @@
 function control_flow_branch(Bool flag) -> Unit
-  Int64 x
-  if flag
-    x = 1
-  else
-    x = 2
-  end
-  touch(x)
+    Int64 x
+    if flag
+        x = 1
+    else
+        x = 2
+    end
+    touch(x)
 end

@@ -14,7 +14,12 @@ function prepare(Int64 \\psi, Bool textError, Bool flagError) -> Int64 ? String!
     end
 end
 
-function compute(consuming Pair pair, Int64 \\psi, Bool textError, Bool flagError) -> Int64 ? String! ? Bool!
+function compute(
+    consuming Pair pair,
+    Int64 \\psi,
+    Bool textError,
+    Bool flagError,
+) -> Int64 ? String! ? Bool!
     Int64 adjusted = try prepare(\\psi, textError, flagError)
     pair.left + pair.right + adjusted
 end

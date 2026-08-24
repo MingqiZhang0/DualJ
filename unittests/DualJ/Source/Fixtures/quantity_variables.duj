@@ -1,7 +1,7 @@
 function quantity_variables(Int64 psi, Int64 \\psi) -> Int64
-  Int64 \\psi_{0} = \\psi
-  \\psi_{1} = 1
-  \\pi = 3.0
-  \\hbar = 1.0
-  psi
+    Int64 \\psi_{0} = \\psi
+    \\psi_{1} = 1
+    \\pi = 3.0
+    \\hbar = 1.0
+    psi
 end

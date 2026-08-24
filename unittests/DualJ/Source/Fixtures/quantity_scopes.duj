@@ -1,25 +1,25 @@
 function quantity_scopes(Bool flag) -> Int64
-  \\psi = 1
-  if flag
-    Int64 \\psi = \\psi
+    \\psi = 1
+    if flag
+        Int64 \\psi = \\psi
+        \\psi
+    end
     \\psi
-  end
-  \\psi
 end
 
 function quantity_loop(Int64 states) -> Int64
-  \\psi = 1
-  for \\psi in states
+    \\psi = 1
+    for \\psi in states
+        \\psi
+    end
     \\psi
-  end
-  \\psi
 end
 
 function quantity_capture() -> Unit
-  psi = 1
-  \\psi = 2
-  \\psi_{0} = 3
-  function quantity_capture_inner() -> Int64
-    \\psi
-  end
+    psi = 1
+    \\psi = 2
+    \\psi_{0} = 3
+    function quantity_capture_inner() -> Int64
+        \\psi
+    end
 end

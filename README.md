@@ -152,7 +152,7 @@ The first release is intentionally small, but it already includes a usable langu
 - compound assignment and `i++` / `i--`;
 - functions and calls;
 - explicit Copy / Move / Consume behavior;
-- `if` / `else`;
+- `if` / `elseif` / `else`;
 - `while`;
 - `break` / `continue`;
 - `return` and `discard`;
@@ -167,6 +167,12 @@ The first release is intentionally small, but it already includes a usable langu
 - a Reference Engine for executable programs;
 - a command-line tool with `check` and `run`;
 - local execution logs and execution-time display.
+
+The 0.0.2 development surface also supports multiline layout and trailing
+commas in ordinary parenthesized calls, parameters, constructions, and groups;
+`>` / `>=`; true `Int64` / `Float64` prefix negation; scientific notation;
+and between-digit numeric separators. See
+[DualJ 0.0.2 Source Ergonomics](docs/DUALJ_SOURCE_ERGONOMICS_0_0_2.md).
 
 DualJ deliberately separates:
 

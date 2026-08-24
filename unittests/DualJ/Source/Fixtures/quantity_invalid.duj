@@ -1,9 +1,9 @@
 function quantity_invalid() -> Int64
-  x = 1
-  \\sum
-  \\sqrt_[0]
-  \\nabla_(0)
-  \\psi_{01}
-  y = 2
-  y
+    x = 1
+    \\sum
+    \\sqrt_[0]
+    \\nabla_(0)
+    \\psi_{01}
+    y = 2
+    y
 end

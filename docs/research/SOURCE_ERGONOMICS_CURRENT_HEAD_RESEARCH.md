@@ -7,7 +7,8 @@ Date: 2026-08-24
 This campaign starts from exactly
 `2a9c29eafd1ac1c92cc197f76b3216963cd4e547` (`Report total run-command
 time`) on `feat/source-ergonomics`, in the linked worktree
-`/tmp/DualJ-source-ergonomics`.  At the recovery audit the branch HEAD was
+`/home/mingqi-zhang/dev/worktrees/DualJ-source-ergonomics`. At the recovery
+audit the branch HEAD was
 exactly that commit.  The worktree had two unstaged S1 files
 (`lib/DualJ/Source/SourceSyntax.cpp` and
 `unittests/DualJ/Source/SourceSyntaxTest.cpp`) and this untracked report; the
@@ -170,8 +171,10 @@ comparison, 3 additive, and 4 multiplicative/left-divide.
   alternatives use `?` and role suffix `!`; `try`, `handle`, and `case` are
   live current paths.  These post-DLR-0 surfaces are not assumptions.
 - Calls and constructions evaluate arguments/initializer RHSs left-to-right.
-  Binary expressions evaluate the left operand, then the right operand, then
-  the operation.  Binding identity and ownership/lifetime facts are attached
+  The current binary implementation visits the left child and then the right;
+  this campaign does not independently broaden binary evaluation-order
+  authority beyond the already-frozen authority of the existing comparison
+  family. Binding identity and ownership/lifetime facts are attached
   downstream to syntax nodes and resolved spans; the parser must preserve
   node and child source order.
 - Decimal integer and decimal-point tokens retain their exact source spelling
@@ -220,9 +223,11 @@ handling is a current implementation risk that S2 must close for newly
 recognized exponent spellings.  `ExactSqrtIntrinsic.h` separately uses
 `std::from_chars` on the integer child spelling to recognize exact-sqrt source.
 Lexical resolution, control-flow analysis, and result production classify the
-node but do not decode its digits.  S2 must therefore preserve full spelling
-and spans in the lexer, normalize only the readability `_` characters at the
-two numeric consumers, and never make the scanner a floating-point evaluator.
+node but do not decode its digits. S2 must therefore preserve full spelling
+and spans in the lexer, and normalize only the readability `_` characters at
+every retained-spelling numeric consumer, including
+ReferenceProgramPreparation and ExactSqrtIntrinsic/from_chars. The scanner
+never becomes a floating-point evaluator.
 
 ## Current source-surface matrix
 
@@ -455,12 +460,13 @@ struct field lines, or any future container syntax.
 ### Comparisons
 
 `>` and `>=` join `<` and `<=` at precedence level 2 and remain
-left-associative under the existing parser architecture.  Their valid operand
-domain and engine availability exactly mirror current `<`/`<=`.  The AST
-retains children `[lhs, rhs]`; analysis and execution evaluate `lhs`, then
-`rhs`, then apply `Greater`/`GreaterEqual`.  Float64 uses direct IEEE `>`/`>=`
-operations, not swapping and not logical negation.  Thus NaN stays unordered
-and signed zero follows IEEE comparison.  Chaining gains no special meaning.
+left-associative under the existing parser architecture. Their valid operand
+domain, engine availability, and evaluation-order authority exactly mirror
+current `<`/`<=`; this campaign establishes no new general binary-order
+guarantee. The AST retains children `[lhs, rhs]`, and neither analysis nor
+execution may swap them. Float64 uses direct IEEE `>`/`>=` operations, not
+swapping and not logical negation. Thus NaN stays unordered and signed zero
+follows IEEE comparison. Chaining gains no special meaning.
 
 ### Unary numeric negation
 
@@ -472,24 +478,24 @@ multiplicative-expression := unary-expression
 ```
 
 The AST has a dedicated unary node whose child is the source operand and whose
-span includes the prefix.  The operand is evaluated exactly once.  Authorized
-types are current arithmetic scalars `Int64` and `Float64`, plus the current
-exact-real classification classes `Rational` and `Irrational`; `Float32`,
-`Bool`, `String`, `VectorFloat64`, nominal values, and Unit are rejected.
+span includes the prefix. The operand is evaluated exactly once. Source
+Ergonomics authorizes only the current ordinary arithmetic scalars `Int64` and
+`Float64`; `Rational`, `Irrational`, `Float32`, `Bool`, `String`,
+`VectorFloat64`, nominal values, and Unit are rejected. Rational/Irrational
+unary semantics remain deferred to Gate D unless separately established by
+prior frozen authority.
 
 - Int64 uses the existing two's-complement wrapping authority, implemented
   without host signed-overflow UB.  Negating a computed Int64 minimum produces
   that same wrapped minimum.
 - Float64 performs true IEEE sign negation, preserving the distinction between
   `+0.0` and `-0.0` and applying directly to infinities/NaNs if reached.
-- Exact-real negation preserves Rational/Irrational classification and uses
-  the exact backend when available.
-
-No minimum-integer literal exception is invented: the positive digits in
-`-9223372036854775808` remain an out-of-range Int64 literal for the current
-Reference Engine.  Recursive unary grammar deliberately accepts `- -x`.
-Longest-match tokenization keeps `--x` as the unsupported `MinusMinus` prefix,
-while `i--` remains the existing postfix statement.
+The raw positive digits in `-9223372036854775808` remain the child literal
+spelling rather than becoming a signed token. Preparation recognizes that
+exact magnitude only under the true unary node so execution can produce the
+required UB-free wrapped Int64 minimum. Recursive unary grammar deliberately
+accepts `- -x`. Longest-match tokenization keeps `--x` as the unsupported
+`MinusMinus` prefix, while `i--` remains the existing postfix statement.
 
 ### Decimal scientific literals and separators
 
@@ -501,11 +507,12 @@ float          := digit-sequence "." digit-sequence exponent?
                 | digit-sequence exponent
 ```
 
-An exponent-bearing literal is `Float64`.  The scanner retains the complete
-source spelling and exact span.  Later numeric consumers remove `_` as a
-readability character immediately before their existing decimal conversion;
-the lexer never converts to host floating point.  Lowercase `e` is canonical,
-uppercase `E` remains valid.
+An exponent-bearing literal is `Float64`. The scanner retains the complete
+source spelling and exact span. Every consumer that decodes retained numeric
+spelling uses one shared normalized decode view with `_` removed, including
+ReferenceProgramPreparation and ExactSqrtIntrinsic/from_chars; the lexer never
+converts to host floating point. Lowercase `e` is canonical, uppercase `E`
+remains valid.
 
 Separators are legal only between two digits in the same integer, fractional,
 or exponent component.  `1_000`, `0.000_001`, and `1.0e-1_000` are valid;

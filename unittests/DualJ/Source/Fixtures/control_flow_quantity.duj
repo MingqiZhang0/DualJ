@@ -1,13 +1,13 @@
 function control_flow_quantity(Bool flag, Bool cond) -> Unit
-  Int64 \\psi
-  if flag
-    \\psi = 1
-  else
-    \\psi = 2
-  end
-  while cond
-    \\psi = 3
-    break
-  end
-  touch(\\psi)
+    Int64 \\psi
+    if flag
+        \\psi = 1
+    else
+        \\psi = 2
+    end
+    while cond
+        \\psi = 3
+        break
+    end
+    touch(\\psi)
 end

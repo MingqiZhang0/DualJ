@@ -257,7 +257,11 @@ function sineMicros(Int64 angleDeg) -> Int64 ? String!
     end
 end
 
-function scaledSignedProduct(Int64 magnitude, Int64 signedScaleValue, Int64 scale) -> Int64 ? String!
+function scaledSignedProduct(
+    Int64 magnitude,
+    Int64 signedScaleValue,
+    Int64 scale,
+) -> Int64 ? String!
     if magnitude < 0
         "scaledSignedProduct requires a nonnegative magnitude"
     else
@@ -320,32 +324,89 @@ function calculateAtAngleV2(Int64 angleDeg) -> ScatteringResultV2 ? String!
     Int64 incidentPhotonWavelengthFm = try dividePositive(hcEvFm, incidentEnergyEv)
     Int64 wavelengthShiftFm = try dividePositive(comptonWavelengthFm * oneMinusCos, trigScale)
     Int64 scatteredPhotonWavelengthFm = incidentPhotonWavelengthFm + wavelengthShiftFm
-    Int64 scatteredPhotonWavelengthFromEnergyFm = try dividePositive(hcEvFm, scatteredPhotonEnergyEv)
-    Int64 photonWavelengthResidualFm = absoluteDifference(scatteredPhotonWavelengthFm, scatteredPhotonWavelengthFromEnergyFm)
+    Int64 scatteredPhotonWavelengthFromEnergyFm = try dividePositive(
+        hcEvFm,
+        scatteredPhotonEnergyEv,
+    )
+    Int64 photonWavelengthResidualFm = absoluteDifference(
+        scatteredPhotonWavelengthFm,
+        scatteredPhotonWavelengthFromEnergyFm,
+    )
 
     Int64 scatteredPhotonMomentumEvC = scatteredPhotonEnergyEv
-    Int64 scatteredPhotonPxEvC = try scaledSignedProduct(scatteredPhotonMomentumEvC, cosMicro, trigScale)
-    Int64 scatteredPhotonPyEvC = try scaledSignedProduct(scatteredPhotonMomentumEvC, sinMicro, trigScale)
+    Int64 scatteredPhotonPxEvC = try scaledSignedProduct(
+        scatteredPhotonMomentumEvC,
+        cosMicro,
+        trigScale,
+    )
+    Int64 scatteredPhotonPyEvC = try scaledSignedProduct(
+        scatteredPhotonMomentumEvC,
+        sinMicro,
+        trigScale,
+    )
 
     Int64 electronPxEvC = incidentEnergyEv - scatteredPhotonPxEvC
     Int64 electronPyEvC = 0 - scatteredPhotonPyEvC
 
-    Int64 electronVectorMomentumSquared = electronPxEvC * electronPxEvC + electronPyEvC * electronPyEvC
+    Int64 electronVectorMomentumSquared = (
+        electronPxEvC * electronPxEvC
+        + electronPyEvC * electronPyEvC
+    )
     Int64 electronMomentumVectorEvC = try integerSqrt(electronVectorMomentumSquared)
 
-    Int64 electronRelMomentumSquared = electronKineticEnergyEv * (electronKineticEnergyEv + electronRestEnergyEv + electronRestEnergyEv)
+    Int64 electronRelMomentumSquared = (
+        electronKineticEnergyEv
+        * (
+            electronKineticEnergyEv
+            + electronRestEnergyEv
+            + electronRestEnergyEv
+        )
+    )
     Int64 electronMomentumRelEvC = try integerSqrt(electronRelMomentumSquared)
 
-    Int64 electronMomentumResidualEvC = absoluteDifference(electronMomentumVectorEvC, electronMomentumRelEvC)
+    Int64 electronMomentumResidualEvC = absoluteDifference(
+        electronMomentumVectorEvC,
+        electronMomentumRelEvC,
+    )
     Int64 electronDeBroglieWavelengthFm = try dividePositive(hcEvFm, electronMomentumRelEvC)
 
-    Int64 electronGammaMicro = try dividePositive(electronTotalEnergyEv * trigScale, electronRestEnergyEv)
-    Int64 electronBetaMicro = try dividePositive(electronMomentumRelEvC * trigScale, electronTotalEnergyEv)
+    Int64 electronGammaMicro = try dividePositive(
+        electronTotalEnergyEv * trigScale,
+        electronRestEnergyEv,
+    )
+    Int64 electronBetaMicro = try dividePositive(
+        electronMomentumRelEvC * trigScale,
+        electronTotalEnergyEv,
+    )
 
     Int64 electronAngleDeg = try electronRecoilAngleDeg(angleDeg)
     Int64 energyResidualEv = incidentEnergyEv - scatteredPhotonEnergyEv - electronKineticEnergyEv
 
-    ScatteringResultV2(incidentEnergyEv=incidentEnergyEv, photonAngleDeg=angleDeg, incidentPhotonWavelengthFm=incidentPhotonWavelengthFm, wavelengthShiftFm=wavelengthShiftFm, scatteredPhotonWavelengthFm=scatteredPhotonWavelengthFm, scatteredPhotonWavelengthFromEnergyFm=scatteredPhotonWavelengthFromEnergyFm, photonWavelengthResidualFm=photonWavelengthResidualFm, scatteredPhotonEnergyEv=scatteredPhotonEnergyEv, scatteredPhotonMomentumEvC=scatteredPhotonMomentumEvC, scatteredPhotonPxEvC=scatteredPhotonPxEvC, scatteredPhotonPyEvC=scatteredPhotonPyEvC, electronKineticEnergyEv=electronKineticEnergyEv, electronTotalEnergyEv=electronTotalEnergyEv, electronMomentumRelEvC=electronMomentumRelEvC, electronMomentumVectorEvC=electronMomentumVectorEvC, electronMomentumResidualEvC=electronMomentumResidualEvC, electronPxEvC=electronPxEvC, electronPyEvC=electronPyEvC, electronRecoilAngleDeg=electronAngleDeg, electronDeBroglieWavelengthFm=electronDeBroglieWavelengthFm, electronGammaMicro=electronGammaMicro, electronBetaMicro=electronBetaMicro, energyResidualEv=energyResidualEv)
+    ScatteringResultV2(
+        incidentEnergyEv = incidentEnergyEv,
+        photonAngleDeg = angleDeg,
+        incidentPhotonWavelengthFm = incidentPhotonWavelengthFm,
+        wavelengthShiftFm = wavelengthShiftFm,
+        scatteredPhotonWavelengthFm = scatteredPhotonWavelengthFm,
+        scatteredPhotonWavelengthFromEnergyFm = scatteredPhotonWavelengthFromEnergyFm,
+        photonWavelengthResidualFm = photonWavelengthResidualFm,
+        scatteredPhotonEnergyEv = scatteredPhotonEnergyEv,
+        scatteredPhotonMomentumEvC = scatteredPhotonMomentumEvC,
+        scatteredPhotonPxEvC = scatteredPhotonPxEvC,
+        scatteredPhotonPyEvC = scatteredPhotonPyEvC,
+        electronKineticEnergyEv = electronKineticEnergyEv,
+        electronTotalEnergyEv = electronTotalEnergyEv,
+        electronMomentumRelEvC = electronMomentumRelEvC,
+        electronMomentumVectorEvC = electronMomentumVectorEvC,
+        electronMomentumResidualEvC = electronMomentumResidualEvC,
+        electronPxEvC = electronPxEvC,
+        electronPyEvC = electronPyEvC,
+        electronRecoilAngleDeg = electronAngleDeg,
+        electronDeBroglieWavelengthFm = electronDeBroglieWavelengthFm,
+        electronGammaMicro = electronGammaMicro,
+        electronBetaMicro = electronBetaMicro,
+        energyResidualEv = energyResidualEv,
+    )
 end
 
 function printScatteringResultV2(ScatteringResultV2 result) -> Unit

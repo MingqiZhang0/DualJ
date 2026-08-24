@@ -1,8 +1,8 @@
 function control_flow_loop(Bool cond) -> Unit
-  Int64 x
-  while cond
-    x = 1
-    break
-  end
-  ()
+    Int64 x
+    while cond
+        x = 1
+        break
+    end
+    ()
 end
