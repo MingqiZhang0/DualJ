@@ -16,6 +16,7 @@
 #include "DualJ/Source/SourceFieldRead.h"
 #include "DualJ/Source/SourceResultInstantiation.h"
 #include "DualJ/Source/SourceNominalConstruction.h"
+#include "DualJ/Source/StructuredControlAssignmentSummary.h"
 
 namespace dualj::source {
 using namespace semantics;
@@ -383,6 +384,7 @@ struct Frame {
   int structuredControlDepth = 0;
   const SourceControlFlowFunctionResult *flow = nullptr;
   const SourceSyntaxNode *functionSyntax = nullptr;
+  detail::StructuredControlAssignmentSummary structuredAssignments;
   bool abstractFlowMode = false;
 };
 
@@ -706,43 +708,6 @@ private:
     for (const auto &fact : point->after.environment->bindings)
       if (fact.core.binding == binding)
         return fact.core.init == InitState::Initialized;
-    return false;
-  }
-
-  [[nodiscard]] bool
-  bindingAssignedInStructuredControl(const SourceSyntaxNode &node,
-                                     BindingId binding, SourceSpan use,
-                                     bool insideControl = false) const {
-    const bool childInside = insideControl ||
-                             node.kind == SourceSyntaxKind::If ||
-                             node.kind == SourceSyntaxKind::For ||
-                             node.kind == SourceSyntaxKind::While ||
-                             node.kind == SourceSyntaxKind::ResultHandler;
-    if ((node.kind == SourceSyntaxKind::Assignment ||
-         node.kind == SourceSyntaxKind::CompoundAssignment ||
-         node.kind == SourceSyntaxKind::IncrementStatement) &&
-        insideControl && node.span.begin.offset < use.begin.offset) {
-      const auto *target =
-          lexicalResolution(node, SourceLexicalUseKind::AssignmentTarget);
-      if (target != nullptr && target->binding == binding)
-        return true;
-    }
-    for (const auto &child : node.children)
-      if (bindingAssignedInStructuredControl(*child, binding, use, childInside))
-        return true;
-    return false;
-  }
-
-  [[nodiscard]] static bool
-  containsStructuredControl(const SourceSyntaxNode &node) {
-    if (node.kind == SourceSyntaxKind::If ||
-        node.kind == SourceSyntaxKind::For ||
-        node.kind == SourceSyntaxKind::While ||
-        node.kind == SourceSyntaxKind::ResultHandler)
-      return true;
-    for (const auto &child : node.children)
-      if (containsStructuredControl(*child))
-        return true;
     return false;
   }
 
@@ -1104,9 +1069,8 @@ private:
         }
       const bool exactPreserved =
           exact != nullptr && frame.functionSyntax != nullptr &&
-          !bindingAssignedInStructuredControl(*frame.functionSyntax,
-                                              flow.core.binding,
-                                              frame.functionSyntax->span);
+          !frame.structuredAssignments.bindingAssignedBefore(
+              flow.core.binding, frame.functionSyntax->span.begin);
       snapshots.push_back(SourceBindingStateSnapshot{
           declaration->name,
           flow.core.binding,
@@ -1191,8 +1155,11 @@ private:
       frame.lexicalRoot = lexicalCallable->rootScope;
       frame.flow = controlFlow_.findFunction(lexicalCallable->id);
     }
-    frame.abstractFlowMode = containsStructuredControl(function);
     frame.functionSyntax = &function;
+    frame.structuredAssignments =
+        detail::StructuredControlAssignmentSummary::build(function, lexical_);
+    frame.abstractFlowMode =
+        frame.structuredAssignments.containsStructuredControl();
     for (const auto &declaration : lexical_.declarations) {
       if (declaration.binding.has_value())
         frame.nextBinding =
@@ -3765,8 +3732,8 @@ private:
         } else {
           const bool structuredDestinationWrite =
               frame.functionSyntax != nullptr &&
-              bindingAssignedInStructuredControl(
-                  *frame.functionSyntax, *resolution->binding, node.span);
+              frame.structuredAssignments.bindingAssignedBefore(
+                  *resolution->binding, node.span.begin);
           if (frame.structuredControlDepth == 0 &&
               !structuredDestinationWrite && rhs.normals.size() == 1 &&
               rhs.normals.front().sourceValue.has_value())
@@ -4341,9 +4308,8 @@ private:
         return effect;
       }
       if (found != nullptr && frame.functionSyntax != nullptr &&
-          !bindingAssignedInStructuredControl(*frame.functionSyntax,
-                                              *resolution->binding,
-                                              node.span)) {
+          !frame.structuredAssignments.bindingAssignedBefore(
+              *resolution->binding, node.span.begin)) {
         const auto concrete = typedValueForBinding(*found, node.span);
         if (concrete.has_value())
           return valueEffect(*concrete, demanded, reachable);

@@ -171,6 +171,26 @@ add_custom_target(check-dualj-lexical-resolution
   USES_TERMINAL
 )
 
+add_executable(DualJStructuredControlAssignmentSummaryTests EXCLUDE_FROM_ALL
+  DualJ/Source/StructuredControlAssignmentSummaryTest.cpp
+)
+
+target_link_libraries(DualJStructuredControlAssignmentSummaryTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJStructuredControlAssignmentSummaryTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-structured-control-assignment-summary
+  COMMAND $<TARGET_FILE:DualJStructuredControlAssignmentSummaryTests>
+  DEPENDS DualJStructuredControlAssignmentSummaryTests
+  USES_TERMINAL
+)
+
 add_executable(DualJQuantitySymbolTests EXCLUDE_FROM_ALL
   DualJ/Source/QuantitySymbolTest.cpp
 )
@@ -218,6 +238,7 @@ target_compile_definitions(DualJSourceResultTests
 add_custom_target(check-dualj-source-results
   COMMAND $<TARGET_FILE:DualJSourceSyntaxTests>
   COMMAND $<TARGET_FILE:DualJLexicalResolutionTests>
+  COMMAND $<TARGET_FILE:DualJStructuredControlAssignmentSummaryTests>
   COMMAND $<TARGET_FILE:DualJQuantitySymbolTests>
   COMMAND $<TARGET_FILE:DualJSourceControlFlowTests>
   COMMAND $<TARGET_FILE:DualJSourceResultTests>
@@ -225,6 +246,7 @@ add_custom_target(check-dualj-source-results
   DEPENDS
     DualJSourceSyntaxTests
     DualJLexicalResolutionTests
+    DualJStructuredControlAssignmentSummaryTests
     DualJQuantitySymbolTests
     DualJSourceResultTests
     DualJCallableInvocationTests
