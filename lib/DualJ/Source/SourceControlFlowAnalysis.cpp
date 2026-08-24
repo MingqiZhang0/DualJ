@@ -8,7 +8,6 @@
 #include <numeric>
 #include <optional>
 #include <stdexcept>
-#include <tuple>
 #include <utility>
 
 #include "DualJ/Semantics/DataflowTransfer.h"
@@ -543,17 +542,28 @@ namespace {
 constexpr std::uint8_t flowPointBeforeReachable = 1;
 constexpr std::uint8_t flowPointAfterReachable = 2;
 
-[[nodiscard]] auto flowPointSpanOrderKey(const SourceSpan &span) {
-  return std::tuple{span.begin.offset, span.begin.line, span.begin.column,
-                    span.end.offset, span.end.line, span.end.column};
+[[nodiscard]] int compareFlowPointSpanOrder(const SourceSpan &lhs,
+                                            const SourceSpan &rhs) {
+  if (lhs.begin.offset != rhs.begin.offset)
+    return lhs.begin.offset < rhs.begin.offset ? -1 : 1;
+  if (lhs.begin.line != rhs.begin.line)
+    return lhs.begin.line < rhs.begin.line ? -1 : 1;
+  if (lhs.begin.column != rhs.begin.column)
+    return lhs.begin.column < rhs.begin.column ? -1 : 1;
+  if (lhs.end.offset != rhs.end.offset)
+    return lhs.end.offset < rhs.end.offset ? -1 : 1;
+  if (lhs.end.line != rhs.end.line)
+    return lhs.end.line < rhs.end.line ? -1 : 1;
+  if (lhs.end.column != rhs.end.column)
+    return lhs.end.column < rhs.end.column ? -1 : 1;
+  return 0;
 }
 
 [[nodiscard]] bool flowPointLookupKeyLess(const SourceFlowPoint &lhs,
                                           const SourceFlowPoint &rhs) {
-  const auto lhsSpan = flowPointSpanOrderKey(lhs.span);
-  const auto rhsSpan = flowPointSpanOrderKey(rhs.span);
-  if (lhsSpan != rhsSpan)
-    return lhsSpan < rhsSpan;
+  const auto spanOrder = compareFlowPointSpanOrder(lhs.span, rhs.span);
+  if (spanOrder != 0)
+    return spanOrder < 0;
   return static_cast<std::uint8_t>(lhs.syntaxKind) <
          static_cast<std::uint8_t>(rhs.syntaxKind);
 }
@@ -561,10 +571,9 @@ constexpr std::uint8_t flowPointAfterReachable = 2;
 [[nodiscard]] bool flowPointLookupKeyLess(SourceSpan lhsSpan,
                                           SourceSyntaxKind lhsKind,
                                           const SourceFlowPoint &rhs) {
-  const auto lhs = flowPointSpanOrderKey(lhsSpan);
-  const auto rhsSpan = flowPointSpanOrderKey(rhs.span);
-  if (lhs != rhsSpan)
-    return lhs < rhsSpan;
+  const auto spanOrder = compareFlowPointSpanOrder(lhsSpan, rhs.span);
+  if (spanOrder != 0)
+    return spanOrder < 0;
   return static_cast<std::uint8_t>(lhsKind) <
          static_cast<std::uint8_t>(rhs.syntaxKind);
 }

@@ -4,7 +4,6 @@
 #include <cstdlib>
 #include <numeric>
 #include <optional>
-#include <tuple>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -13,17 +12,28 @@ namespace dualj::source {
 
 namespace {
 
-[[nodiscard]] auto spanOrderKey(const SourceSpan& span) {
-  return std::tuple{span.begin.offset, span.begin.line, span.begin.column,
-                    span.end.offset, span.end.line, span.end.column};
+[[nodiscard]] int compareSpanOrder(const SourceSpan& lhs,
+                                   const SourceSpan& rhs) {
+  if (lhs.begin.offset != rhs.begin.offset)
+    return lhs.begin.offset < rhs.begin.offset ? -1 : 1;
+  if (lhs.begin.line != rhs.begin.line)
+    return lhs.begin.line < rhs.begin.line ? -1 : 1;
+  if (lhs.begin.column != rhs.begin.column)
+    return lhs.begin.column < rhs.begin.column ? -1 : 1;
+  if (lhs.end.offset != rhs.end.offset)
+    return lhs.end.offset < rhs.end.offset ? -1 : 1;
+  if (lhs.end.line != rhs.end.line)
+    return lhs.end.line < rhs.end.line ? -1 : 1;
+  if (lhs.end.column != rhs.end.column)
+    return lhs.end.column < rhs.end.column ? -1 : 1;
+  return 0;
 }
 
 [[nodiscard]] bool resolutionLookupKeyLess(
     const SourceLexicalResolutionRecord& lhs,
     const SourceLexicalResolutionRecord& rhs) {
-  const auto lhsSpan = spanOrderKey(lhs.span);
-  const auto rhsSpan = spanOrderKey(rhs.span);
-  if (lhsSpan != rhsSpan) return lhsSpan < rhsSpan;
+  const auto spanOrder = compareSpanOrder(lhs.span, rhs.span);
+  if (spanOrder != 0) return spanOrder < 0;
   return static_cast<std::uint8_t>(lhs.useKind) <
          static_cast<std::uint8_t>(rhs.useKind);
 }
@@ -32,9 +42,8 @@ namespace {
     const SourceLexicalResolutionRecord& lhs,
     SourceSpan rhsSpan,
     SourceLexicalUseKind rhsKind) {
-  const auto lhsSpan = spanOrderKey(lhs.span);
-  const auto orderedRhsSpan = spanOrderKey(rhsSpan);
-  if (lhsSpan != orderedRhsSpan) return lhsSpan < orderedRhsSpan;
+  const auto spanOrder = compareSpanOrder(lhs.span, rhsSpan);
+  if (spanOrder != 0) return spanOrder < 0;
   return static_cast<std::uint8_t>(lhs.useKind) <
          static_cast<std::uint8_t>(rhsKind);
 }

@@ -62,6 +62,14 @@ namespace {
   return {CallableResolutionStatus::Resolved,
           ResolvedCallable{identity, contract}, {}};
 }
+
+void appendAuthoritySourceBindings(const ArgumentAuthorityWitness &witness,
+                                   std::vector<BindingId> &bindings) {
+  if (witness.sourceBinding.has_value())
+    bindings.push_back(*witness.sourceBinding);
+  if (witness.rootAuthority)
+    appendAuthoritySourceBindings(*witness.rootAuthority, bindings);
+}
 } // namespace
 
 CallableResolution SourceCanonicalCallableAuthority::resolveInternal(
@@ -4876,9 +4884,8 @@ private:
           return true;
       return false;
     };
-    std::vector<CallCallerBindingState> callerState;
-    callerState.reserve(frame.bindings.size());
-    for (const auto &binding : frame.bindings) {
+    const auto appendCallerBinding = [&](const Binding &binding,
+                                         auto &callerState) {
       const auto identity = binding.fact.identity;
       const auto cleanup = identity.exactValue().has_value() &&
                            ownsCleanup(*identity.exactValue());
@@ -4889,6 +4896,35 @@ private:
               ? CallArgumentOwnership::Borrowed
               : CallArgumentOwnership::Owned,
           cleanup, binding.capabilityValidity});
+    };
+    const bool consumesCallerOwnership = std::any_of(
+        resolved.callable->contract.parameters().begin(),
+        resolved.callable->contract.parameters().end(),
+        [](const auto &parameter) {
+          return parameter.boundaryOwnership ==
+                 BoundaryOwnership::OwnershipTransferred;
+        });
+    std::vector<CallCallerBindingState> callerState;
+    if (consumesCallerOwnership) {
+      callerState.reserve(frame.bindings.size());
+      for (const auto &binding : frame.bindings)
+        appendCallerBinding(binding, callerState);
+    } else {
+      // Without Consume the kernel cannot expire aliases or mutate unrelated
+      // bindings. Its only caller-state reads validate the exact recursively
+      // recorded authority-witness roots, matching the abstract-flow caller.
+      std::vector<BindingId> authorityBindings;
+      for (const auto &argument : arguments)
+        appendAuthoritySourceBindings(argument.authorityWitness,
+                                      authorityBindings);
+      std::sort(authorityBindings.begin(), authorityBindings.end());
+      authorityBindings.erase(
+          std::unique(authorityBindings.begin(), authorityBindings.end()),
+          authorityBindings.end());
+      callerState.reserve(authorityBindings.size());
+      for (const auto binding : authorityBindings)
+        if (const auto *named = findNamedBindingById(frame, binding))
+          appendCallerBinding(*named, callerState);
     }
     std::vector<EvaluatedCallArgument> observations;
     observations.reserve(arguments.size());
