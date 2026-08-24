@@ -1,13 +1,15 @@
 #include "DualJ/Runtime/ReferenceProgramPreparation.h"
 
-#include "DualJ/Source/ExactSqrtIntrinsic.h"
 #include "DualJ/Source/ApproximationIntrinsics.h"
+#include "DualJ/Source/ExactSqrtIntrinsic.h"
+#include "DualJ/Source/NumericLiteral.h"
 #include "DualJ/Source/OutputIntrinsics.h"
 #include "DualJ/Source/SourceFieldRead.h"
 
 #include <algorithm>
 
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <set>
 #include <utility>
@@ -1158,13 +1160,11 @@ private:
       expression->kind = ReferencePreparedExpression::Kind::Literal;
       expression->type = semantics::FunctionResultValueType::mvm(
           semantics::SemanticType::builtin(semantics::BuiltinTypeKind::Int64));
-      try {
-        expression->literalPayload = RuntimeScalarPayload::int64(
-            static_cast<std::int64_t>(std::stoll(node.text)));
-      } catch (...) {
+      if (const auto value = decodeInt64Literal(node.text))
+        expression->literalPayload = RuntimeScalarPayload::int64(*value);
+      else
         failPreparation(ReferenceUnsupportedReasonKind::UnsupportedRuntimeType,
                         "integer literal outside the Int64 range");
-      }
       return finish(std::move(expression), semantics::SemanticType::builtin(
                                     semantics::BuiltinTypeKind::Int64));
     case SourceSyntaxKind::FloatLiteral:
@@ -1172,8 +1172,11 @@ private:
       expression->type = semantics::FunctionResultValueType::mvm(
           semantics::SemanticType::builtin(
               semantics::BuiltinTypeKind::Float64));
-      expression->literalPayload =
-          RuntimeScalarPayload::float64(std::stod(node.text));
+      if (const auto value = decodeFloat64Literal(node.text))
+        expression->literalPayload = RuntimeScalarPayload::float64(*value);
+      else
+        failPreparation(ReferenceUnsupportedReasonKind::UnsupportedRuntimeType,
+                        "Float64 literal is not representable");
       return finish(std::move(expression), semantics::SemanticType::builtin(
                                     semantics::BuiltinTypeKind::Float64));
     case SourceSyntaxKind::BoolLiteral:
@@ -1224,6 +1227,8 @@ private:
     case SourceSyntaxKind::Identifier:
     case SourceSyntaxKind::MathematicalVariable:
       return prepareRead(node);
+    case SourceSyntaxKind::Unary:
+      return prepareUnary(node);
     case SourceSyntaxKind::Binary:
       return prepareBinary(node);
     case SourceSyntaxKind::Call:
@@ -1316,12 +1321,58 @@ private:
       return ReferenceBinaryOpKind::Less;
     if (spelling == "<=")
       return ReferenceBinaryOpKind::LessEqual;
+    if (spelling == ">")
+      return ReferenceBinaryOpKind::Greater;
+    if (spelling == ">=")
+      return ReferenceBinaryOpKind::GreaterEqual;
     if (spelling == "==")
       return ReferenceBinaryOpKind::Equal;
     if (spelling == "!=")
       return ReferenceBinaryOpKind::NotEqual;
     failPreparation(ReferenceUnsupportedReasonKind::UnsupportedPrimitiveOperation,
                     "unknown binary operator spelling");
+  }
+
+  [[nodiscard]] std::unique_ptr<ReferencePreparedExpression>
+  prepareUnary(const SourceSyntaxNode &node) {
+    std::unique_ptr<ReferencePreparedExpression> operand;
+    if (node.text == "-" &&
+        node.children[0]->kind == SourceSyntaxKind::IntegerLiteral) {
+      const auto magnitude = decodeUint64Literal(node.children[0]->text);
+      if (magnitude.has_value() &&
+          *magnitude == (std::uint64_t{1} << 63)) {
+        operand = std::make_unique<ReferencePreparedExpression>();
+        operand->kind = ReferencePreparedExpression::Kind::Literal;
+        operand->type = semantics::FunctionResultValueType::mvm(
+            semantics::SemanticType::builtin(
+                semantics::BuiltinTypeKind::Int64));
+        operand->literalPayload = RuntimeScalarPayload::int64(
+            std::numeric_limits<std::int64_t>::min());
+        operand = finish(
+            std::move(operand),
+            semantics::SemanticType::builtin(
+                semantics::BuiltinTypeKind::Int64));
+      }
+    }
+    if (!operand)
+      operand = prepareExpression(*node.children[0]);
+    if (!operand->type.has_value() ||
+        operand->type->kind != semantics::FunctionResultValueTypeKind::Mvm ||
+        !operand->type->mvmType.has_value() || node.text != "-")
+      failPreparation(ReferenceUnsupportedReasonKind::UnsupportedPrimitiveOperation,
+                      "unary operand lacks an authorized runtime type");
+    const auto builtin = operand->type->mvmType->asBuiltin();
+    if (!builtin.has_value() ||
+        (*builtin != semantics::BuiltinTypeKind::Int64 &&
+         *builtin != semantics::BuiltinTypeKind::Float64))
+      failPreparation(ReferenceUnsupportedReasonKind::UnsupportedPrimitiveOperation,
+                      "unary negation supports only Int64 and Float64");
+    auto expression = std::make_unique<ReferencePreparedExpression>();
+    expression->kind = ReferencePreparedExpression::Kind::Unary;
+    expression->type = operand->type;
+    expression->unaryOperand = std::move(operand);
+    const auto resultType = *expression->type->mvmType;
+    return finish(std::move(expression), resultType);
   }
 
   [[nodiscard]] std::unique_ptr<ReferencePreparedExpression>
@@ -1406,6 +1457,8 @@ private:
     const auto op = binaryOpKind(node.text);
     const bool comparison = op == ReferenceBinaryOpKind::Less ||
                             op == ReferenceBinaryOpKind::LessEqual ||
+                            op == ReferenceBinaryOpKind::Greater ||
+                            op == ReferenceBinaryOpKind::GreaterEqual ||
                             op == ReferenceBinaryOpKind::Equal ||
                             op == ReferenceBinaryOpKind::NotEqual;
     switch (*builtin) {
@@ -1415,7 +1468,9 @@ private:
             ReferenceUnsupportedReasonKind::UnsupportedPrimitiveOperation,
             "Int64 division is not supported");
       if (op == ReferenceBinaryOpKind::Less ||
-          op == ReferenceBinaryOpKind::LessEqual) {
+          op == ReferenceBinaryOpKind::LessEqual ||
+          op == ReferenceBinaryOpKind::Greater ||
+          op == ReferenceBinaryOpKind::GreaterEqual) {
         // signed Int64 comparison -- supported
       }
       break;

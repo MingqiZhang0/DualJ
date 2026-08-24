@@ -99,6 +99,8 @@ enum class ReferenceBinaryOpKind : std::uint8_t {
   Divide,     // Float64 only; Int64 / is UnsupportedPrimitiveOperation
   Less,       // Int64 / Float64 only; Bool < is UnsupportedPrimitiveOperation
   LessEqual,  // Int64 / Float64 only
+  Greater,    // Int64 / Float64 only
+  GreaterEqual,
   Equal,
   NotEqual,
 };
@@ -117,6 +119,7 @@ struct ReferencePreparedExpression {
     Literal,
     StringLiteral,
     Read,
+    Unary,
     Binary,
     Call,
     Try,
@@ -140,6 +143,9 @@ struct ReferencePreparedExpression {
 
   // Read
   std::size_t readSlot = 0;
+
+  // Unary
+  std::unique_ptr<ReferencePreparedExpression> unaryOperand;
 
   // Binary
   ReferenceBinaryOpKind binaryOp = ReferenceBinaryOpKind::Add;

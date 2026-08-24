@@ -1338,6 +1338,9 @@ private:
     case SourceSyntaxKind::Call:
       result = analyzeCall(node, std::move(incoming));
       break;
+    case SourceSyntaxKind::Unary:
+      result = analyzeUnary(node, std::move(incoming));
+      break;
     case SourceSyntaxKind::Binary:
       result = analyzeBinary(node, std::move(incoming));
       break;
@@ -1463,6 +1466,26 @@ private:
     return result;
   }
 
+  [[nodiscard]] Effect analyzeUnary(const SourceSyntaxNode &node,
+                                    SourceNormalFlow incoming) {
+    auto result = analyze(*node.children[0], std::move(incoming), true);
+    if (!result.normal.reachable() || !result.value.has_value())
+      return result;
+    if (node.text != "-" ||
+        result.value->type.kind != SourceFlowValueTypeKind::Mvm ||
+        !result.value->type.mvmType.has_value() ||
+        (*result.value->type.mvmType != MvmTypeKind::Int64 &&
+         *result.value->type.mvmType != MvmTypeKind::Float64)) {
+      diagnose(SourceControlFlowDiagnosticKind::InvalidOperandType, node.span,
+               "unary operand has no authorized scalar negation");
+      result.completeness = SourceFlowCompleteness::Invalid;
+      result.value.reset();
+      return result;
+    }
+    result.value = Value{result.value->type, std::nullopt};
+    return result;
+  }
+
   [[nodiscard]] Effect analyzeBinary(const SourceSyntaxNode &node,
                                      SourceNormalFlow incoming) {
     auto lhs = analyze(*node.children[0], std::move(incoming), true);
@@ -1476,6 +1499,7 @@ private:
         !rhs.value.has_value())
       return result;
     const bool comparison = node.text == "<" || node.text == "<=" ||
+                            node.text == ">" || node.text == ">=" ||
                             node.text == "==" || node.text == "!=";
     const bool arithmetic = node.text == "+" || node.text == "-" ||
                             node.text == "*" || node.text == "/";

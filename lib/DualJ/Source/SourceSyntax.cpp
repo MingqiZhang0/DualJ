@@ -329,16 +329,49 @@ private:
   }
 
   void scanNumber(SourcePosition begin) {
-    take();
-    while (asciiDigit(look()))
-      take();
+    bool malformed = false;
+    const auto digits = [&]() {
+      bool any = false;
+      bool previousWasDigit = false;
+      while (asciiDigit(look()) || look() == '_') {
+        if (look() == '_') {
+          if (!previousWasDigit || !asciiDigit(look(1)))
+            malformed = true;
+          previousWasDigit = false;
+        } else {
+          any = true;
+          previousWasDigit = true;
+        }
+        take();
+      }
+      return any;
+    };
+
+    static_cast<void>(digits());
     auto kind = SourceTokenKind::Integer;
-    if (look() == '.' && asciiDigit(look(1))) {
+    if (look() == '.' &&
+        (asciiDigit(look(1)) || look(1) == '_' ||
+         ((look(1) == 'e' || look(1) == 'E') &&
+          (asciiDigit(look(2)) || look(2) == '+' || look(2) == '-' ||
+           look(2) == '_')))) {
       kind = SourceTokenKind::Float;
       take();
-      while (asciiDigit(look()))
-        take();
+      if (!digits())
+        malformed = true;
     }
+    if (look() == 'e' || look() == 'E') {
+      kind = SourceTokenKind::Float;
+      take();
+      if (look() == '+' || look() == '-')
+        take();
+      if (!digits())
+        malformed = true;
+    }
+    if (malformed)
+      report(SourceSyntaxDiagnosticKind::MalformedNumericLiteral,
+             joined(begin, place_),
+             "numeric separators must appear only between digits, and an "
+             "exponent requires digits");
     emit(kind, begin);
   }
 
@@ -472,6 +505,14 @@ private:
         emit(SourceTokenKind::LessEqual, begin);
       } else {
         emit(SourceTokenKind::Less, begin);
+      }
+      return;
+    case '>':
+      if (look() == '=') {
+        take();
+        emit(SourceTokenKind::GreaterEqual, begin);
+      } else {
+        emit(SourceTokenKind::Greater, begin);
       }
       return;
     case '!':
@@ -1398,7 +1439,9 @@ private:
     case SourceTokenKind::EqualEqual:
     case SourceTokenKind::BangEqual: return 1;
     case SourceTokenKind::Less:
-    case SourceTokenKind::LessEqual: return 2;
+    case SourceTokenKind::LessEqual:
+    case SourceTokenKind::Greater:
+    case SourceTokenKind::GreaterEqual: return 2;
     case SourceTokenKind::Plus:
     case SourceTokenKind::Minus: return 3;
     case SourceTokenKind::Star:
@@ -1429,9 +1472,24 @@ private:
   }
 
   [[nodiscard]] std::unique_ptr<SourceSyntaxNode>
+  unary() {
+    if (accept(SourceTokenKind::Minus)) {
+      const auto operation = before();
+      softNewlines();
+      auto operand = unary();
+      auto result = node(SourceSyntaxKind::Unary,
+                         joined(operation.span.begin, operand->span.end),
+                         operation.text);
+      result->children.push_back(std::move(operand));
+      return result;
+    }
+    return postfix(primary());
+  }
+
+  [[nodiscard]] std::unique_ptr<SourceSyntaxNode>
   expressionValue(int minimumPrecedence = 1) {
     softNewlines();
-    auto left = postfix(primary());
+    auto left = unary();
     softNewlines();
     while (binaryPrecedence(here().kind) >= minimumPrecedence) {
       const auto operation = take();

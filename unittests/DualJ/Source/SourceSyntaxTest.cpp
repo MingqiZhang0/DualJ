@@ -771,6 +771,90 @@ end
   return tightQuantity.complete();
 }
 
+[[nodiscard]] bool numericErgonomicsSyntaxTestsHold() {
+  const auto lexed = lexDualJSource(
+      "1e5 1E5 1e+5 1e-5 1.0e5 2.5e-4 1_000 0.000_001 "
+      "1.0e-1_000 > >= _1000\n");
+  if (!lexed.diagnostics.empty() || lexed.tokens.size() != 14)
+    return false;
+  for (std::size_t index = 0; index < 6; ++index)
+    if (lexed.tokens[index].kind != SourceTokenKind::Float)
+      return false;
+  if (lexed.tokens[1].text != "1E5" ||
+      lexed.tokens[6].kind != SourceTokenKind::Integer ||
+      lexed.tokens[6].text != "1_000" ||
+      lexed.tokens[7].text != "0.000_001" ||
+      lexed.tokens[8].text != "1.0e-1_000" ||
+      lexed.tokens[9].kind != SourceTokenKind::Greater ||
+      lexed.tokens[10].kind != SourceTokenKind::GreaterEqual ||
+      lexed.tokens[11].kind != SourceTokenKind::Identifier ||
+      lexed.tokens[11].text != "_1000")
+    return false;
+
+  const auto parsed = parseDualJSource(R"duj(
+function greater(Int64 lhs, Int64 rhs) -> Bool
+    lhs > rhs
+end
+function greaterEqual(Float64 lhs, Float64 rhs) -> Bool
+    lhs >= rhs
+end
+function negate(Int64 value) -> Int64
+    value - -1
+end
+function minimum() -> Int64
+    -9_223_372_036_854_775_808
+end
+function negativeZero() -> Float64
+    -0.0
+end
+)duj");
+  if (!parsed.complete() || parsed.roots.size() != 5)
+    return false;
+  const auto &greater = *parsed.roots[0]->children[0]->children[0];
+  if (greater.kind != SourceSyntaxKind::Binary || greater.text != ">" ||
+      greater.children[0]->text != "lhs" ||
+      greater.children[1]->text != "rhs")
+    return false;
+  const auto &greaterEqual = *parsed.roots[1]->children[0]->children[0];
+  if (greaterEqual.kind != SourceSyntaxKind::Binary ||
+      greaterEqual.text != ">=" || greaterEqual.children[0]->text != "lhs" ||
+      greaterEqual.children[1]->text != "rhs")
+    return false;
+  const auto &subtract = *parsed.roots[2]->children[0]->children[0];
+  if (subtract.kind != SourceSyntaxKind::Binary || subtract.text != "-" ||
+      subtract.children[1]->kind != SourceSyntaxKind::Unary ||
+      subtract.children[1]->text != "-" ||
+      subtract.children[1]->children[0]->text != "1")
+    return false;
+  const auto &minimum = *parsed.roots[3]->children[0]->children[0];
+  if (minimum.kind != SourceSyntaxKind::Unary ||
+      minimum.children[0]->kind != SourceSyntaxKind::IntegerLiteral ||
+      minimum.children[0]->text != "9_223_372_036_854_775_808")
+    return false;
+  const auto &negativeZero = *parsed.roots[4]->children[0]->children[0];
+  if (negativeZero.kind != SourceSyntaxKind::Unary ||
+      negativeZero.children[0]->kind != SourceSyntaxKind::FloatLiteral)
+    return false;
+
+  constexpr std::string_view malformed[] = {
+      "1000_", "1__000", "1._0", "1e_5", "1e", "1e+", "1.e5"};
+  for (const auto spelling : malformed) {
+    const auto rejected = lexDualJSource(spelling);
+    bool found = false;
+    for (const auto &diagnostic : rejected.diagnostics)
+      found = found || diagnostic.kind ==
+                           SourceSyntaxDiagnosticKind::MalformedNumericLiteral;
+    if (!found)
+      return false;
+  }
+
+  const auto decrement = parseDualJSource(
+      "function f(Int64 i) -> Unit\n    i--\nend\n");
+  const auto prefixDecrement = parseDualJSource(
+      "function f(Int64 i) -> Int64\n    --i\nend\n");
+  return decrement.complete() && !prefixDecrement.complete();
+}
+
 struct ContractMatrixReport {
   std::size_t uniqueCases = 0;
   std::size_t assertions = 0;
@@ -917,7 +1001,8 @@ int main() {
       !frozenFunctionHeaderNegativesHold() ||
       !typedDeclarationTestsHold() || !structDeclarationTestsHold() ||
       !colonDeclarationRemovalTestsHold() || !mutationSugarTestsHold() ||
-      !parameterGrammarTestsHold() || !multilineDelimitedLayoutTestsHold())
+      !parameterGrammarTestsHold() || !multilineDelimitedLayoutTestsHold() ||
+      !numericErgonomicsSyntaxTestsHold())
     return 1;
   const auto contract = registeredContractMatrixHolds();
   if (contract.failures != 0) return 1;

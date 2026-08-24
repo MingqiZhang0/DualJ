@@ -735,6 +735,7 @@ private:
       if (!node.children.empty())
         visitNode(*node.children.front(), scope);
       return;
+    case SourceSyntaxKind::Unary:
     case SourceSyntaxKind::Binary:
     case SourceSyntaxKind::FieldAccess:
       // FieldAccess: only the BASE expression is a source expression;

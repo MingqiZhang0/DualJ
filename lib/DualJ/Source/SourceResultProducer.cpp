@@ -2826,6 +2826,8 @@ private:
       return analyzeQuantityReference(node, demanded, reachable, frame);
     case SourceSyntaxKind::Call:
       return analyzeCall(node, demanded, reachable, frame);
+    case SourceSyntaxKind::Unary:
+      return analyzeUnary(node, demanded, reachable, frame);
     case SourceSyntaxKind::Binary:
       return analyzeBinary(node, demanded, reachable, frame);
     // Phase 5B.2: the real construction evaluator (explicit
@@ -4430,6 +4432,39 @@ private:
     return valueEffect(*concrete, demanded, reachable);
   }
 
+  [[nodiscard]] Effect analyzeUnary(const SourceSyntaxNode &node,
+                                    bool demanded, bool reachable,
+                                    Frame &frame) {
+    auto operand = analyzeNode(*node.children[0], true, reachable, frame);
+    if (operand.unresolved.has_value()) {
+      addDiagnostic(frame, SourceDiagnosticKind::UnresolvedResultAlternatives,
+                    operand.unresolved->span,
+                    "unresolved result computation cannot be a unary operand");
+      operand.incomplete = true;
+    }
+    const bool operandNormal = operand.normalReachable;
+    std::optional<FunctionResultValueType> type;
+    if (operandNormal && operand.normals.size() == 1 && node.text == "-" &&
+        operand.normals[0].type.kind == FunctionResultValueTypeKind::Mvm) {
+      const auto mvm = *operand.normals[0].type.mvmType;
+      if (mvm == MvmTypeKind::Int64 || mvm == MvmTypeKind::Float64)
+        type = operand.normals[0].type;
+    }
+    Effect result;
+    if (operandNormal && !type.has_value()) {
+      addDiagnostic(frame, SourceDiagnosticKind::InvalidOperandType, node.span,
+                    "unary operand has no authorized scalar negation");
+      result.incomplete = true;
+    }
+    operand.normals.clear();
+    mergeAbrupt(result, std::move(operand));
+    result.normalReachable = reachable && operandNormal && type.has_value();
+    if (result.normalReachable && demanded)
+      result.normals.push_back(
+          registerOwnedValue(frame, *type, node.span, TransferKind::Copy));
+    return result;
+  }
+
   [[nodiscard]] Effect analyzeBinary(const SourceSyntaxNode &node,
                                      bool demanded, bool reachable,
                                      Frame &frame) {
@@ -4510,6 +4545,7 @@ private:
                lhs.normals[0].type.kind == FunctionResultValueTypeKind::Mvm) {
       const auto mvm = *lhs.normals[0].type.mvmType;
       const bool comparison = node.text == "<" || node.text == "<=" ||
+                              node.text == ">" || node.text == ">=" ||
                               node.text == "==" || node.text == "!=";
       const bool arithmetic = node.text == "+" || node.text == "-" ||
                               node.text == "*" || node.text == "/";

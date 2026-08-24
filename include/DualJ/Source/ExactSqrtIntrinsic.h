@@ -19,7 +19,7 @@
 //   - exactly one argument;
 //   - the argument must be a nonnegative Int64 literal (there are no
 //     negative literals in the grammar; any negative-valued expression
-//     is a non-literal Binary and is rejected here);
+//     is a Unary expression and is rejected here);
 //   - no Complex, no Unknown.
 //
 // The perfect-square decision itself lives in the FLINT-free semantics
@@ -27,9 +27,9 @@
 
 #include "DualJ/Semantics/ExactSqrtClassification.h"
 #include "DualJ/Semantics/SemanticTypes.h"
+#include "DualJ/Source/NumericLiteral.h"
 #include "DualJ/Source/SourceSyntax.h"
 
-#include <charconv>
 #include <cstdint>
 #include <string_view>
 
@@ -70,17 +70,13 @@ classifyExactSqrtCall(const SourceSyntaxNode &node) {
     return {ExactSqrtCallClassification::Kind::InvalidArgument, 0,
             semantics::SemanticType::builtin(
                 semantics::BuiltinTypeKind::Rational)};
-  std::int64_t radicand = 0;
-  const std::string_view digits = node.children.front()->text;
-  const auto parsed =
-      std::from_chars(digits.data(), digits.data() + digits.size(), radicand);
-  if (parsed.ec != std::errc() ||
-      parsed.ptr != digits.data() + digits.size())
+  const auto radicand = decodeInt64Literal(node.children.front()->text);
+  if (!radicand.has_value())
     return {ExactSqrtCallClassification::Kind::InvalidArgument, 0,
             semantics::SemanticType::builtin(
                 semantics::BuiltinTypeKind::Rational)};
-  return {ExactSqrtCallClassification::Kind::Constructible, radicand,
-          semantics::classifyExactSqrtOfNonnegativeInt64(radicand)};
+  return {ExactSqrtCallClassification::Kind::Constructible, *radicand,
+          semantics::classifyExactSqrtOfNonnegativeInt64(*radicand)};
 }
 
 } // namespace dualj::source

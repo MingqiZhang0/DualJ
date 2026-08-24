@@ -85,6 +85,8 @@ enum class SourceTokenKind : std::uint8_t {
   MinusMinus,
   Less,
   LessEqual,
+  Greater,
+  GreaterEqual,
   EqualEqual,
   BangEqual,
   Question,
@@ -113,6 +115,7 @@ struct SourceToken {
 
 enum class SourceSyntaxDiagnosticKind : std::uint8_t {
   UnknownCharacter,
+  MalformedNumericLiteral,
   MalformedBackslashRun,
   MissingQuantityCommand,
   InvalidQuantitySymbol,
@@ -268,6 +271,9 @@ enum class SourceSyntaxKind : std::uint8_t {
   // type name; each initializer clause pairs a field designator with
   // an ordinary RHS expression.
   NominalConstruction,
+  // True prefix syntax. children[0] is the operand in source order; text is
+  // the operator spelling. It is never rewritten as a binary expression.
+  Unary,
   Binary,
   // Struct v0 Closure S2: logical field projection ONLY. base.field
   // and base.a.b (nested FieldAccess nodes). The field name is carried

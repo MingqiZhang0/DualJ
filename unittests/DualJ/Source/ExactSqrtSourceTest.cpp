@@ -137,6 +137,12 @@ end
 )duj",
                       "f", rational);
   expectTrivialResult(R"duj(
+function f() -> Rational
+    sqrt(1_6)
+end
+)duj",
+                      "f", rational);
+  expectTrivialResult(R"duj(
 function f() -> Irrational
     sqrt(2)
 end

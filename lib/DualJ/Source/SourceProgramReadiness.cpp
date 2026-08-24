@@ -36,6 +36,7 @@ classifySourceProgramDiagnostic(SourceSyntaxDiagnosticKind kind) {
   // contradict the frozen grammar or the frozen quantity-spelling rules.
   switch (kind) {
   case SourceSyntaxDiagnosticKind::UnknownCharacter:
+  case SourceSyntaxDiagnosticKind::MalformedNumericLiteral:
   case SourceSyntaxDiagnosticKind::MalformedBackslashRun:
   case SourceSyntaxDiagnosticKind::MissingQuantityCommand:
   case SourceSyntaxDiagnosticKind::InvalidQuantitySymbol:

@@ -44,6 +44,11 @@ namespace {
       static_cast<std::uint64_t>(lhs) * static_cast<std::uint64_t>(rhs));
 }
 
+[[nodiscard]] constexpr std::int64_t wrapNegate(std::int64_t value) {
+  return std::bit_cast<std::int64_t>(std::uint64_t{0} -
+                                     static_cast<std::uint64_t>(value));
+}
+
 // ---------------------------------------------------------------------
 // Internal engine control flow. EngineFaultError / BudgetExhaustedError
 // are engine-internal exceptions: they never escape the public API and
@@ -825,6 +830,25 @@ public:
         fault("prepared binding read of an empty slot");
       return ExecValue::value(source.value, expression.readSlot);
     }
+    case ReferencePreparedExpression::Kind::Unary: {
+      const auto operand = executeExpression(*expression.unaryOperand, frame);
+      if (operand.isResultOutcome())
+        return operand;
+      const auto &payload = asScalar(operand.id);
+      RuntimeScalarPayload result;
+      result.kind = payload.kind;
+      if (payload.kind == RuntimeScalarKind::Int64)
+        result.int64Value = wrapNegate(payload.int64Value);
+      else if (payload.kind == RuntimeScalarKind::Float64)
+        result.float64Value = -payload.float64Value;
+      else
+        fault("unsupported scalar kind reached unary negation");
+      if (!expression.type.has_value() ||
+          !expression.type->mvmType.has_value())
+        fault("unary expression has no ordinary value type");
+      return ExecValue::value(
+          store_.mintScalar(*expression.type->mvmType, result));
+    }
     case ReferencePreparedExpression::Kind::Binary:
       return executeBinary(expression, frame);
     case ReferencePreparedExpression::Kind::ExactSqrt:
@@ -1168,6 +1192,18 @@ public:
         comparison(lhsPayload.int64Value <= rhsPayload.int64Value);
       else
         comparison(lhsPayload.float64Value <= rhsPayload.float64Value);
+      break;
+    case ReferenceBinaryOpKind::Greater:
+      if (result.kind == RuntimeScalarKind::Int64)
+        comparison(lhsPayload.int64Value > rhsPayload.int64Value);
+      else
+        comparison(lhsPayload.float64Value > rhsPayload.float64Value);
+      break;
+    case ReferenceBinaryOpKind::GreaterEqual:
+      if (result.kind == RuntimeScalarKind::Int64)
+        comparison(lhsPayload.int64Value >= rhsPayload.int64Value);
+      else
+        comparison(lhsPayload.float64Value >= rhsPayload.float64Value);
       break;
     case ReferenceBinaryOpKind::Equal:
     case ReferenceBinaryOpKind::NotEqual: {

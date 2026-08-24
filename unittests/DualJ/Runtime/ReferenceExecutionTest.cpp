@@ -271,6 +271,42 @@ function nan_eq() -> Bool
     value = 0.0 / 0.0
     value == value
 end
+function igt(Int64 a, Int64 b) -> Bool
+    a > b
+end
+function ige(Int64 a, Int64 b) -> Bool
+    a >= b
+end
+function fgt(Float64 a, Float64 b) -> Bool
+    a > b
+end
+function fge(Float64 a, Float64 b) -> Bool
+    a >= b
+end
+function ineg(Int64 value) -> Int64
+    -value
+end
+function fneg(Float64 value) -> Float64
+    -value
+end
+function scientific() -> Float64
+    1E2 + 2.5e-1
+end
+function separatedInt() -> Int64
+    1_000
+end
+function separatedFloat() -> Float64
+    0.000_001
+end
+function minimum() -> Int64
+    -9_223_372_036_854_775_808
+end
+function tiny() -> Float64
+    1.0e-1_000
+end
+function huge() -> Float64
+    1e10_000
+end
 function main() -> Unit
 end
 )duj";
@@ -282,7 +318,9 @@ end
   constexpr std::string_view names[]{
       "iadd", "isub", "imul", "ilt", "ile", "ieq", "ine",
       "fadd", "fsub", "fmul", "fdiv", "flt", "fle", "feq",
-      "fne",  "beq",  "bne",  "nan_eq", "main"};
+      "fne",  "beq",  "bne",  "nan_eq", "igt", "ige", "fgt",
+      "fge", "ineg", "fneg", "scientific", "separatedInt",
+      "separatedFloat", "minimum", "tiny", "huge", "main"};
   std::vector<CallableSymbolId> ids;
   for (const auto name : names) {
     const auto found = symbol(analysis, name);
@@ -372,6 +410,81 @@ end
   expect(result.isNormal() && result.value && result.value->boolValue);
   result = invoke(preparation, ids[17]);
   expect(result.isNormal() && result.value && !result.value->boolValue);
+
+  result = boolInt(18, 3, 2);
+  expect(result.isNormal() && result.value && result.value->boolValue);
+  result = boolInt(19, 3, 3);
+  expect(result.isNormal() && result.value && result.value->boolValue);
+  result = floatCall(20, 3.0, 2.0);
+  expect(result.isNormal() && result.value && result.value->boolValue);
+  result = floatCall(21, 3.0, 3.0);
+  expect(result.isNormal() && result.value && result.value->boolValue);
+  result = floatCall(21, std::numeric_limits<double>::quiet_NaN(), 1.0);
+  expect(result.isNormal() && result.value && !result.value->boolValue);
+
+  expect(intResult(preparation, ids[22],
+                   {std::numeric_limits<std::int64_t>::min()}) ==
+         std::numeric_limits<std::int64_t>::min());
+  expect(intResult(preparation, ids[25]) == 1000);
+  expect(intResult(preparation, ids[27]) ==
+         std::numeric_limits<std::int64_t>::min());
+
+  const auto unaryFloat = [&](double value) {
+    return invoke(preparation, ids[23],
+                  {ReferenceValidatedArgument::float64(value)});
+  };
+  result = unaryFloat(0.0);
+  expect(result.isNormal() && result.value &&
+         result.value->float64Value == 0.0 &&
+         std::signbit(result.value->float64Value));
+  result = unaryFloat(-0.0);
+  expect(result.isNormal() && result.value &&
+         result.value->float64Value == 0.0 &&
+         !std::signbit(result.value->float64Value));
+  result = unaryFloat(std::numeric_limits<double>::infinity());
+  expect(result.isNormal() && result.value &&
+         std::isinf(result.value->float64Value) &&
+         std::signbit(result.value->float64Value));
+  const auto quietNaN = std::numeric_limits<double>::quiet_NaN();
+  result = unaryFloat(quietNaN);
+  expect(result.isNormal() && result.value &&
+         std::isnan(result.value->float64Value) &&
+         std::signbit(result.value->float64Value) != std::signbit(quietNaN));
+
+  const auto noArgumentFloat = [&](std::size_t index) {
+    return invoke(preparation, ids[index]);
+  };
+  result = noArgumentFloat(24);
+  expect(result.isNormal() && result.value &&
+         result.value->float64Value == 100.25);
+  result = noArgumentFloat(26);
+  expect(result.isNormal() && result.value &&
+         result.value->float64Value == 0.000001);
+  result = noArgumentFloat(28);
+  expect(result.isNormal() && result.value &&
+         result.value->float64Value == 0.0 &&
+         !std::signbit(result.value->float64Value));
+  result = noArgumentFloat(29);
+  expect(result.isNormal() && result.value &&
+         std::isinf(result.value->float64Value) &&
+         !std::signbit(result.value->float64Value));
+
+  for (const auto type : {"Float32", "Rational", "Irrational"}) {
+    const std::string invalid = "function bad(" + std::string(type) +
+                                " value) -> " + type +
+                                "\n    -value\nend\n";
+    const auto rejected = analyze(invalid);
+    expect(rejected.unitStatus() == CompilationUnitCheckStatus::Invalid);
+    expect(rejected.parsed() && rejected.parsed()->complete());
+  }
+  for (const auto spelling : {"1e", "1e+", "1e_5", "1._0"}) {
+    const std::string invalid =
+        "function bad() -> Float64\n    " + std::string(spelling) +
+        "\nend\n";
+    const auto rejected = analyze(invalid);
+    expect(rejected.unitStatus() == CompilationUnitCheckStatus::Invalid);
+    expect(rejected.parsed() && !rejected.parsed()->complete());
+  }
   return true;
 }
 
@@ -497,8 +610,8 @@ end
   expect(stagedSame);
   expect(cleanupCount >= 1);
 
-  constexpr std::string_view operators[]{"+", "-", "*", "/", "<",
-                                          "<=", "==", "!="};
+  constexpr std::string_view operators[]{"+", "-", "*",  "/", "<",
+                                          "<=", ">", ">=", "==", "!="};
   for (const auto operation : operators) {
     const std::string invalid =
         "function bad(String a, String b) -> Bool\n    a " +
