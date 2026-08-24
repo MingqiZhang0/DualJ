@@ -630,6 +630,147 @@ end
   return !grouped.complete();
 }
 
+[[nodiscard]] bool multilineDelimitedLayoutTestsHold() {
+  const auto parsed = parseDualJSource(R"duj(
+struct Point
+    Float64 x, y
+end
+
+function add(
+    Float64 a,
+    Float64 b,
+) -> Float64
+    a + b
+end
+
+function evaluate(Float64 a, Float64 b, Float64 c) -> Float64
+    Point p = Point(
+        x = add(
+            a,
+            b,
+        ),
+
+        # The comment and blank line remain physical source lines.
+        y = c,
+    )
+    Float64 value = (
+        p.x
+        + p.y
+        * c
+    )
+    add(
+        value,
+        add(
+            a,
+            b,
+        ),
+    )
+end
+
+function empty() -> Unit
+    println(
+    )
+    (
+
+    )
+end
+)duj");
+  if (!parsed.complete() || parsed.roots.size() != 4)
+    return false;
+
+  const auto &add = *parsed.roots[1];
+  if (add.parameters.size() != 2 || add.parameters[0].name != "a" ||
+      add.parameters[1].name != "b")
+    return false;
+
+  const auto &evaluate = *parsed.roots[2];
+  const auto &body = *evaluate.children[0];
+  if (body.children.size() != 3)
+    return false;
+  const auto &construction = *body.children[0]->declarators[0].initializer;
+  if (construction.kind != SourceSyntaxKind::NominalConstruction ||
+      construction.initializers.size() != 2 ||
+      construction.children.size() != 2 ||
+      construction.initializers[0].name != "x" ||
+      construction.initializers[1].name != "y" ||
+      construction.children[0]->kind != SourceSyntaxKind::Call)
+    return false;
+  const auto &group = *body.children[1]->declarators[0].initializer;
+  if (group.kind != SourceSyntaxKind::Binary || group.text != "+" ||
+      group.children[1]->kind != SourceSyntaxKind::Binary ||
+      group.children[1]->text != "*")
+    return false;
+  const auto &outerCall = *body.children[2];
+  if (outerCall.kind != SourceSyntaxKind::Call ||
+      outerCall.children.size() != 2 ||
+      outerCall.argumentIntents.size() != 2 ||
+      outerCall.children[1]->kind != SourceSyntaxKind::Call ||
+      outerCall.children[1]->children.size() != 2)
+    return false;
+
+  const auto &emptyBody = *parsed.roots[3]->children[0];
+  if (emptyBody.children.size() != 2 ||
+      emptyBody.children[0]->kind != SourceSyntaxKind::Call ||
+      !emptyBody.children[0]->children.empty() ||
+      emptyBody.children[1]->kind != SourceSyntaxKind::UnitLiteral)
+    return false;
+
+  // The scanner contract is unchanged: physical LFs are still tokens.
+  const auto lexed = lexDualJSource("f(\n  1,\n)\n");
+  std::size_t newlines = 0;
+  for (const auto &token : lexed.tokens)
+    newlines += token.kind == SourceTokenKind::Newline;
+  if (!lexed.diagnostics.empty() || newlines != 3)
+    return false;
+
+  const auto separated = parseDualJSource(
+      "function f() -> Int64\n  f\n  (\n    1\n  )\nend\n");
+  if (!separated.complete() || separated.roots.size() != 1 ||
+      separated.roots[0]->children[0]->children.size() != 2 ||
+      separated.roots[0]->children[0]->children[0]->kind !=
+          SourceSyntaxKind::Identifier ||
+      separated.roots[0]->children[0]->children[1]->kind !=
+          SourceSyntaxKind::IntegerLiteral)
+    return false;
+
+  struct Negative {
+    std::string_view source;
+    SourceSyntaxDiagnosticKind expected;
+  };
+  constexpr Negative negatives[] = {
+      {"function f(Int64 a, Int64 b) -> Int64\n  a + b\nend\n"
+       "function g() -> Int64\n  f(\n    1\n    2\n  )\nend\n",
+       SourceSyntaxDiagnosticKind::UnexpectedToken},
+      {"function f() -> Int64\n  Int64 a = 1\n  , b = 2\n  a\nend\n",
+       SourceSyntaxDiagnosticKind::ExpectedExpression},
+      {"function f() -> Point\n  Point(\n    x = 1,\n    ,\n  )\nend\n",
+       SourceSyntaxDiagnosticKind::ExpectedFieldInitializer},
+      {R"duj(function f() -> Int64
+    Int64 \\alpha = 1
+    \\alpha_(
+        1
+    )
+end
+)duj",
+       SourceSyntaxDiagnosticKind::MalformedQuantityIterationSuffix},
+  };
+  for (const auto &test : negatives) {
+    const auto malformed = parseDualJSource(test.source);
+    bool found = false;
+    for (const auto &diagnostic : malformed.diagnostics)
+      found = found || diagnostic.kind == test.expected;
+    if (malformed.complete() || !found)
+      return false;
+  }
+
+  const auto tightQuantity = parseDualJSource(R"duj(function f() -> Int64
+    Int64 \\alpha = 1
+    \\alpha_(1)
+end
+)duj");
+  return tightQuantity.complete();
+}
+
 struct ContractMatrixReport {
   std::size_t uniqueCases = 0;
   std::size_t assertions = 0;
@@ -771,13 +912,12 @@ end
 
 int main() {
   if (!validStructureTestsHold() || !malformedTestsHold() ||
-      !handleKeywordMigrationTestsHold() ||
-      !keywordCatalogTestsHold() ||
+      !handleKeywordMigrationTestsHold() || !keywordCatalogTestsHold() ||
       !frozenFunctionHeaderPositivesHold() ||
       !frozenFunctionHeaderNegativesHold() ||
       !typedDeclarationTestsHold() || !structDeclarationTestsHold() ||
       !colonDeclarationRemovalTestsHold() || !mutationSugarTestsHold() ||
-      !parameterGrammarTestsHold())
+      !parameterGrammarTestsHold() || !multilineDelimitedLayoutTestsHold())
     return 1;
   const auto contract = registeredContractMatrixHolds();
   if (contract.failures != 0) return 1;

@@ -579,6 +579,27 @@ private:
     }
   }
 
+  // A physical LF remains a token everywhere. It is ignorable only after
+  // the grammar has selected one of the ordinary parenthesized continuation
+  // roles (parameter list, call, construction, or grouping). Quantity suffix
+  // parentheses never enter this context and retain their tight-span rules.
+  void softNewlines() {
+    if (ordinaryParenthesisDepth_ == 0)
+      return;
+    while (accept(SourceTokenKind::Newline)) {
+    }
+  }
+
+  [[nodiscard]] bool namedConstructionAhead() const {
+    std::size_t lookahead = cursor_;
+    while (lookahead < tokens_.size() &&
+           tokens_[lookahead].kind == SourceTokenKind::Newline)
+      ++lookahead;
+    return lookahead + 1 < tokens_.size() &&
+           tokens_[lookahead].kind == SourceTokenKind::Identifier &&
+           tokens_[lookahead + 1].kind == SourceTokenKind::Equal;
+  }
+
   void requireStatementBoundary() {
     if (lineBoundary())
       return;
@@ -1072,11 +1093,14 @@ private:
             "expected function name");
     }
 
-    require(SourceTokenKind::LeftParen,
-            SourceSyntaxDiagnosticKind::UnexpectedToken,
-            "expected '(' after function name");
+    const bool opened = require(SourceTokenKind::LeftParen,
+                                SourceSyntaxDiagnosticKind::UnexpectedToken,
+                                "expected '(' after function name");
+    if (opened)
+      ++ordinaryParenthesisDepth_;
+    softNewlines();
     if (!is(SourceTokenKind::RightParen)) {
-      do {
+      while (true) {
         SourceParameterSyntax parameter;
         if (consumingParameterAhead()) {
           const auto modifier = take();
@@ -1100,10 +1124,15 @@ private:
                 "expected a parameter type before the parameter name");
           parameter.span = here().span;
           result->parameters.push_back(std::move(parameter));
-          // Consume one malformed token unless it is a list boundary.
-          if (!is(SourceTokenKind::Comma) &&
-              !is(SourceTokenKind::RightParen) && !lineBoundary())
+          if (accept(SourceTokenKind::Comma)) {
+            softNewlines();
+            if (is(SourceTokenKind::RightParen))
+              break;
+          } else if (is(SourceTokenKind::RightParen) || lineBoundary()) {
+            break;
+          } else {
             take();
+          }
           continue;
         }
 
@@ -1136,12 +1165,21 @@ private:
           parameter.span = here().span;
         }
         result->parameters.push_back(std::move(parameter));
-      } while (accept(SourceTokenKind::Comma));
+        softNewlines();
+        if (!accept(SourceTokenKind::Comma))
+          break;
+        softNewlines();
+        if (is(SourceTokenKind::RightParen))
+          break;
+      }
     }
 
+    softNewlines();
     require(SourceTokenKind::RightParen,
             SourceSyntaxDiagnosticKind::UnexpectedToken,
             "expected ')' after parameters");
+    if (opened)
+      --ordinaryParenthesisDepth_;
     if (require(SourceTokenKind::Arrow,
                 SourceSyntaxDiagnosticKind::UnexpectedToken,
                 "expected '-> ResultType' after function parameters"))
@@ -1392,7 +1430,9 @@ private:
 
   [[nodiscard]] std::unique_ptr<SourceSyntaxNode>
   expressionValue(int minimumPrecedence = 1) {
+    softNewlines();
     auto left = postfix(primary());
+    softNewlines();
     while (binaryPrecedence(here().kind) >= minimumPrecedence) {
       const auto operation = take();
       auto right = expressionValue(binaryPrecedence(operation.kind) + 1);
@@ -1402,6 +1442,7 @@ private:
       combined->children.push_back(std::move(left));
       combined->children.push_back(std::move(right));
       left = std::move(combined);
+      softNewlines();
     }
     return left;
   }
@@ -1411,7 +1452,9 @@ private:
     auto result =
         node(SourceSyntaxKind::NominalConstruction, head.span, head.text);
     result->nameSpan = head.span;
-    do {
+    ++ordinaryParenthesisDepth_;
+    softNewlines();
+    while (!is(SourceTokenKind::RightParen)) {
       if (!is(SourceTokenKind::Identifier)) {
         error(SourceSyntaxDiagnosticKind::ExpectedFieldInitializer,
               here().span,
@@ -1420,6 +1463,13 @@ private:
                !is(SourceTokenKind::RightParen) &&
                !is(SourceTokenKind::EndOfFile) && !lineBoundary())
           take();
+        softNewlines();
+        if (accept(SourceTokenKind::Comma)) {
+          softNewlines();
+          continue;
+        }
+        if (is(SourceTokenKind::RightParen) || lineBoundary())
+          break;
         continue;
       }
       const auto field = take();
@@ -1430,16 +1480,31 @@ private:
                !is(SourceTokenKind::RightParen) &&
                !is(SourceTokenKind::EndOfFile) && !lineBoundary())
           take();
+        softNewlines();
+        if (accept(SourceTokenKind::Comma)) {
+          softNewlines();
+          continue;
+        }
+        if (is(SourceTokenKind::RightParen) || lineBoundary())
+          break;
         continue;
       }
       result->initializers.push_back(
           SourceFieldInitializerSyntax{field.text, field.span});
       result->children.push_back(expressionValue());
-    } while (accept(SourceTokenKind::Comma));
+      softNewlines();
+      if (!accept(SourceTokenKind::Comma))
+        break;
+      softNewlines();
+      if (is(SourceTokenKind::RightParen))
+        break;
+    }
+    softNewlines();
     if (require(SourceTokenKind::RightParen,
                 SourceSyntaxDiagnosticKind::UnexpectedToken,
                 "expected ')' after construction initializers"))
       result->span.end = before().span.end;
+    --ordinaryParenthesisDepth_;
     return result;
   }
 
@@ -1456,8 +1521,10 @@ private:
   call(const SourceToken &callee) {
     auto result = node(SourceSyntaxKind::Call, callee.span, callee.text);
     result->nameSpan = callee.span;
+    ++ordinaryParenthesisDepth_;
+    softNewlines();
     if (!is(SourceTokenKind::RightParen)) {
-      do {
+      while (true) {
         if (consumingArgumentAhead()) {
           const auto marker = take();
           if (is(SourceTokenKind::Identifier)) {
@@ -1474,12 +1541,20 @@ private:
           result->children.push_back(expressionValue());
           result->argumentIntents.push_back(SourceCallArgumentIntentSyntax{});
         }
-      } while (accept(SourceTokenKind::Comma));
+        softNewlines();
+        if (!accept(SourceTokenKind::Comma))
+          break;
+        softNewlines();
+        if (is(SourceTokenKind::RightParen))
+          break;
+      }
     }
+    softNewlines();
     if (require(SourceTokenKind::RightParen,
                 SourceSyntaxDiagnosticKind::UnexpectedToken,
                 "expected ')' after call arguments"))
       result->span.end = before().span.end;
+    --ordinaryParenthesisDepth_;
     return result;
   }
 
@@ -1570,8 +1645,7 @@ private:
       }
       if (!accept(SourceTokenKind::LeftParen))
         return node(SourceSyntaxKind::Identifier, name.span, name.text);
-      if (is(SourceTokenKind::Identifier) &&
-          nextIs(SourceTokenKind::Equal))
+      if (namedConstructionAhead())
         return namedConstruction(name);
       return call(name);
     }
@@ -1581,14 +1655,20 @@ private:
 
     if (accept(SourceTokenKind::LeftParen)) {
       const auto opening = before();
-      if (accept(SourceTokenKind::RightParen))
+      ++ordinaryParenthesisDepth_;
+      softNewlines();
+      if (accept(SourceTokenKind::RightParen)) {
+        --ordinaryParenthesisDepth_;
         return node(SourceSyntaxKind::UnitLiteral,
                     joined(opening.span.begin, before().span.end), "()");
+      }
       auto result = expressionValue();
+      softNewlines();
       if (require(SourceTokenKind::RightParen,
                   SourceSyntaxDiagnosticKind::UnexpectedToken,
                   "expected ')' after expression"))
         result->span = joined(opening.span.begin, before().span.end);
+      --ordinaryParenthesisDepth_;
       return result;
     }
 
@@ -1602,6 +1682,7 @@ private:
 
   std::vector<SourceToken> tokens_;
   std::size_t cursor_ = 0;
+  std::size_t ordinaryParenthesisDepth_ = 0;
   std::uint32_t blockDepth_ = 0;
   std::vector<std::unique_ptr<SourceSyntaxNode>> roots_;
   std::vector<SourceSyntaxDiagnostic> diagnostics_;
