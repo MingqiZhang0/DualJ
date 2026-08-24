@@ -666,10 +666,10 @@ private:
                       "control-flow analysis of this callable unavailable");
     const auto *point =
         flow->findFlowPoint(introducer.span, introducer.kind);
-    if (point == nullptr || !point->after.reachable())
+    if (point == nullptr || !point->afterReachable())
       failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
                       "introducing flow point unavailable");
-    if (const auto fact = point->after.environment->find(binding))
+    if (const auto fact = flow->findAfter(*point, binding))
       return fact->core.type;
     failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
                     "introduced binding absent from the introducing flow point");

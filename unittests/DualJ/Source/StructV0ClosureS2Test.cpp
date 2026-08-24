@@ -872,6 +872,14 @@ bool fieldReadFailures() {
 // lattice concerns (ownership, moved-from causes, cleanup actions).
 // ---------------------------------------------------------------------
 
+[[nodiscard]] const SourceControlFlowFunctionResult *
+pipelineFlowFunction(const Pipeline &p) {
+  for (const auto &fn : p.results.controlFlow.functions)
+    if (fn.span == p.parsed.roots[0]->span)
+      return &fn;
+  return nullptr;
+}
+
 [[nodiscard]] const SourceFlowPoint *
 assignmentFlowPoint(const Pipeline &p, std::size_t statementIndex) {
   const auto *body = p.parsed.roots[0]->children.front().get();
@@ -880,11 +888,10 @@ assignmentFlowPoint(const Pipeline &p, std::size_t statementIndex) {
   const auto *assignment = body->children[statementIndex].get();
   if (assignment->kind != SourceSyntaxKind::Assignment)
     return nullptr;
-  for (const auto &fn : p.results.controlFlow.functions)
-    if (fn.span == p.parsed.roots[0]->span)
-      return fn.findFlowPoint(assignment->span,
-                              SourceSyntaxKind::Assignment);
-  return nullptr;
+  const auto *fn = pipelineFlowFunction(p);
+  return fn == nullptr ? nullptr
+                       : fn->findFlowPoint(assignment->span,
+                                           SourceSyntaxKind::Assignment);
 }
 
 [[nodiscard]] std::optional<std::pair<BindingId, BindingId>>
@@ -947,7 +954,8 @@ bool nominalCopyTransferParity() {
                      f);
   ok &= expect(p.parsed.complete());
   const auto *point = assignmentFlowPoint(p, 1);
-  if (!expect(point != nullptr))
+  const auto *flow = pipelineFlowFunction(p);
+  if (!expect(point != nullptr) || !expect(flow != nullptr))
     return false;
   const auto bindings = assignmentBindings(p, 1);
   if (!expect(bindings.has_value()))
@@ -956,9 +964,13 @@ bool nominalCopyTransferParity() {
       SemanticType::nominal(f.desc("Point")->instance));
   if (!expect(semantics.has_value()))
     return false;
+  const auto pointBefore = flow->beforeEnvironment(*point);
+  const auto pointAfter = flow->afterEnvironment(*point);
+  if (!expect(pointBefore.has_value()) || !expect(pointAfter.has_value()))
+    return false;
   // The flow creates the destination fact on demand (RHS type,
   // Uninitialized, no identity); the canonical before-state mirrors it.
-  auto before = coreEnvironmentOf(*point->before.environment);
+  auto before = coreEnvironmentOf(*pointBefore);
   before.bindings.push_back(DataflowBindingFact{
       bindings->second,
       SemanticType::nominal(f.desc("Point")->instance),
@@ -967,8 +979,7 @@ bool nominalCopyTransferParity() {
       before, bindings->first, bindings->second, *semantics);
   if (!expect(canonical.has_value()))
     return false;
-  ok &= expect(sameCoreFacts(*canonical,
-                             coreEnvironmentOf(*point->after.environment)));
+  ok &= expect(sameCoreFacts(*canonical, coreEnvironmentOf(*pointAfter)));
   const auto *sourceAfter =
       findDataflowBindingFact(*canonical, bindings->first);
   const auto *destAfter =
@@ -978,7 +989,7 @@ bool nominalCopyTransferParity() {
   ok &= expect(sourceAfter->init == InitState::Initialized);
   ok &= expect(destAfter->init == InitState::Initialized);
   ok &= expect(destAfter->identity.kind() == IdentityState::Kind::Unknown);
-  for (const auto &fact : point->after.environment->bindings())
+  for (const auto &fact : pointAfter->bindings())
     if (fact.core.binding == bindings->first)
       ok &= expect(
           !fact.absentCauses.contains(SourceAbsentCause::MovedFrom));
@@ -1003,7 +1014,8 @@ bool nominalMoveTransferParity() {
                      f);
   ok &= expect(p.parsed.complete());
   const auto *point = assignmentFlowPoint(p, 1);
-  if (!expect(point != nullptr))
+  const auto *flow = pipelineFlowFunction(p);
+  if (!expect(point != nullptr) || !expect(flow != nullptr))
     return false;
   const auto bindings = assignmentBindings(p, 1);
   if (!expect(bindings.has_value()))
@@ -1012,7 +1024,11 @@ bool nominalMoveTransferParity() {
       SemanticType::nominal(f.desc("M")->instance));
   if (!expect(semantics.has_value()))
     return false;
-  auto before = coreEnvironmentOf(*point->before.environment);
+  const auto pointBefore = flow->beforeEnvironment(*point);
+  const auto pointAfter = flow->afterEnvironment(*point);
+  if (!expect(pointBefore.has_value()) || !expect(pointAfter.has_value()))
+    return false;
+  auto before = coreEnvironmentOf(*pointBefore);
   before.bindings.push_back(DataflowBindingFact{
       bindings->second, SemanticType::nominal(f.desc("M")->instance),
       InitState::Uninitialized, IdentityState::none()});
@@ -1020,8 +1036,7 @@ bool nominalMoveTransferParity() {
       before, bindings->first, bindings->second, *semantics);
   if (!expect(canonical.has_value()))
     return false;
-  ok &= expect(sameCoreFacts(*canonical,
-                             coreEnvironmentOf(*point->after.environment)));
+  ok &= expect(sameCoreFacts(*canonical, coreEnvironmentOf(*pointAfter)));
   const auto *sourceAfter =
       findDataflowBindingFact(*canonical, bindings->first);
   const auto *destAfter =
@@ -1032,7 +1047,7 @@ bool nominalMoveTransferParity() {
   ok &= expect(sourceAfter->identity.kind() == IdentityState::Kind::None);
   ok &= expect(destAfter->init == InitState::Initialized);
   bool movedCause = false;
-  for (const auto &fact : point->after.environment->bindings())
+  for (const auto &fact : pointAfter->bindings())
     if (fact.core.binding == bindings->first &&
         fact.absentCauses.contains(SourceAbsentCause::MovedFrom))
       movedCause = true;

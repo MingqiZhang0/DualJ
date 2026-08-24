@@ -1928,11 +1928,15 @@ bool copySourceFactCurrentnessByProductionCertificate() {
       assignments[1]->span, SourceSyntaxKind::Assignment);
   if (!expect(first != nullptr) || !expect(second != nullptr))
     return false;
-  if (!expect(first->before.reachable()) ||
-      !expect(second->before.reachable()))
+  if (!expect(first->beforeReachable()) ||
+      !expect(second->beforeReachable()))
     return false;
-  const auto firstFact = factOf(*first->before.environment, *xBinding);
-  const auto secondFact = factOf(*second->before.environment, *xBinding);
+  const auto firstBefore = rebindFunction->beforeEnvironment(*first);
+  const auto secondBefore = rebindFunction->beforeEnvironment(*second);
+  if (!expect(firstBefore.has_value()) || !expect(secondBefore.has_value()))
+    return false;
+  const auto firstFact = factOf(*firstBefore, *xBinding);
+  const auto secondFact = factOf(*secondBefore, *xBinding);
   if (!expect(firstFact.has_value()) || !expect(secondFact.has_value()))
     return false;
 
@@ -1951,10 +1955,8 @@ bool copySourceFactCurrentnessByProductionCertificate() {
 
   // Both recorded environments satisfy the frozen well-formedness
   // invariant (a non-initialized fact has non-empty cause bits).
-  ok &= expect(
-      isSourceFlowEnvironmentWellFormedIntrinsicOnly(*first->before.environment));
-  ok &= expect(
-      isSourceFlowEnvironmentWellFormedIntrinsicOnly(*second->before.environment));
+  ok &= expect(isSourceFlowEnvironmentWellFormedIntrinsicOnly(*firstBefore));
+  ok &= expect(isSourceFlowEnvironmentWellFormedIntrinsicOnly(*secondBefore));
 
   // 2. Real producer: Move transfer program. After `y = x`, the
   //    source's after-fact is the frozen MovedFrom encoding with a real
@@ -1987,7 +1989,10 @@ bool copySourceFactCurrentnessByProductionCertificate() {
       moveAssignments[1]->span, SourceSyntaxKind::Assignment);
   if (!expect(transfer != nullptr))
     return false;
-  const auto movedSource = factOf(*transfer->after.environment, *moveXBinding);
+  const auto afterTransfer = moveFunction->afterEnvironment(*transfer);
+  if (!expect(afterTransfer.has_value()))
+    return false;
+  const auto movedSource = factOf(*afterTransfer, *moveXBinding);
   if (!expect(movedSource.has_value()))
     return false;
   ok &= expect(movedSource->core.init == InitState::Uninitialized);
@@ -2436,10 +2441,9 @@ bool authorityCoordinateSubstitutionAudit() {
           SourceAbsentCauseSummary{}, SourceSpan{},
           SourceOwnershipFlowState::Owned, IdentityState::unknown(),
           CallCapabilityValidity::Valid}}};
-  forged.flowPoints.push_back(SourceFlowPoint{
-      SourceSyntaxKind::Assignment, nodesA[0]->span,
-      SourceNormalFlow::reachable(forgedEnv),
-      SourceNormalFlow::reachable(forgedEnv)});
+  forged.appendFlowPoint(SourceSyntaxKind::Assignment, nodesA[0]->span,
+                         SourceNormalFlow::reachable(forgedEnv),
+                         SourceNormalFlow::reachable(forgedEnv));
 
   // Honest result: the forged flow fully authorizes THIS world's
   // mutation — Copy of V7 (fresh child, mint once). No lineage check,

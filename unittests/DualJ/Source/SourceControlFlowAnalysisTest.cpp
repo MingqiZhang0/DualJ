@@ -454,14 +454,27 @@ end
   };
   auto [escaped, binding] = makeEscaped();
   if (!expect(escaped.normal.reachable()) ||
-      !expect(escaped.normal.environment->find(binding).has_value()))
+      !expect(escaped.normal.environment->find(binding).has_value()) ||
+      !expect(!escaped.flowPoints.empty()))
+    return false;
+  std::optional<std::size_t> retainedPoint;
+  for (std::size_t index = 0; index < escaped.flowPoints.size(); ++index)
+    if (escaped.findAfter(escaped.flowPoints[index], binding).has_value()) {
+      retainedPoint = index;
+      break;
+    }
+  if (!expect(retainedPoint.has_value()))
     return false;
   auto copied = escaped;
   escaped = SourceControlFlowFunctionResult{};
-  if (!expect(copied.normal.environment->find(binding).has_value()))
+  if (!expect(copied.normal.environment->find(binding).has_value()) ||
+      !expect(copied.findAfter(copied.flowPoints[*retainedPoint], binding)
+                  .has_value()))
     return false;
   auto moved = std::move(copied);
-  return expect(moved.normal.environment->find(binding).has_value());
+  return expect(moved.normal.environment->find(binding).has_value()) &&
+         expect(moved.findAfter(moved.flowPoints[*retainedPoint], binding)
+                    .has_value());
 }
 
 [[nodiscard]] bool fixtureCasesHold() {

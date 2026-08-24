@@ -156,6 +156,8 @@ public:
 private:
   friend class FlowStateArena;
   friend class SourceFlowEnvironment;
+  friend struct SourceFlowPoint;
+  friend struct SourceControlFlowFunctionResult;
   constexpr explicit FlowStateId(std::uint32_t value) : value_(value) {}
   std::uint32_t value_;
 };
@@ -201,6 +203,8 @@ public:
 
 private:
   friend class FlowStateArena;
+  friend struct SourceFlowPoint;
+  friend struct SourceControlFlowFunctionResult;
   SourceFlowEnvironment(FlowStateArena *arena, FlowStateId state,
                         std::shared_ptr<FlowStateArena> owner = {});
 
@@ -375,11 +379,26 @@ struct SourceCleanupFlowAction {
 };
 
 struct SourceFlowPoint {
-  SourceSyntaxKind syntaxKind;
   SourceSpan span;
-  SourceNormalFlow before;
-  SourceNormalFlow after;
+  SourceSyntaxKind syntaxKind;
+
+  [[nodiscard]] bool beforeReachable() const;
+  [[nodiscard]] bool afterReachable() const;
+
+private:
+  friend struct SourceControlFlowFunctionResult;
+  SourceFlowPoint(SourceSpan span, SourceSyntaxKind syntaxKind,
+                  FlowStateId before,
+                  FlowStateId after, std::uint8_t reachability)
+      : span(span), syntaxKind(syntaxKind), before_(before), after_(after),
+        reachability_(reachability) {}
+
+  FlowStateId before_{0};
+  FlowStateId after_{0};
+  std::uint8_t reachability_ = 0;
 };
+
+static_assert(sizeof(SourceFlowPoint) <= 48);
 
 struct SourceLoopFixedPointRecord {
   SourceLoopTargetId target;
@@ -404,6 +423,20 @@ struct SourceControlFlowFunctionResult {
   std::vector<SourceControlFlowDiagnostic> diagnostics;
   SourceFlowCompleteness completeness = SourceFlowCompleteness::Complete;
   std::size_t valueInstanceAllocations = 0;
+
+  void appendFlowPoint(SourceSyntaxKind kind, SourceSpan span,
+                       const SourceNormalFlow &before,
+                       const SourceNormalFlow &after);
+  [[nodiscard]] std::optional<SourceFlowEnvironment>
+  beforeEnvironment(const SourceFlowPoint &point) const;
+  [[nodiscard]] std::optional<SourceFlowEnvironment>
+  afterEnvironment(const SourceFlowPoint &point) const;
+  [[nodiscard]] std::optional<SourceBindingFlowFact>
+  findBefore(const SourceFlowPoint &point,
+             semantics::BindingId binding) const;
+  [[nodiscard]] std::optional<SourceBindingFlowFact>
+  findAfter(const SourceFlowPoint &point,
+            semantics::BindingId binding) const;
 
   [[nodiscard]] const SourceFlowPoint *
   findFlowPoint(SourceSpan span, SourceSyntaxKind kind) const;

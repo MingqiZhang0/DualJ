@@ -689,9 +689,9 @@ private:
     if (frame.flow == nullptr)
       return std::nullopt;
     const auto *point = frame.flow->findFlowPoint(node.span, node.kind);
-    if (point == nullptr || !point->before.reachable())
+    if (point == nullptr || !point->beforeReachable())
       return std::nullopt;
-    return point->before.environment->find(binding);
+    return frame.flow->findBefore(*point, binding);
   }
 
   [[nodiscard]] bool flowAssignmentAccepted(const SourceSyntaxNode &node,
@@ -700,9 +700,9 @@ private:
     if (frame.flow == nullptr)
       return false;
     const auto *point = frame.flow->findFlowPoint(node.span, node.kind);
-    if (point == nullptr || !point->after.reachable())
+    if (point == nullptr || !point->afterReachable())
       return false;
-    const auto fact = point->after.environment->find(binding);
+    const auto fact = frame.flow->findAfter(*point, binding);
     return fact.has_value() && fact->core.init == InitState::Initialized;
   }
 

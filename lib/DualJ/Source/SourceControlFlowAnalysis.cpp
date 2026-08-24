@@ -537,6 +537,94 @@ std::optional<SourceFlowEnvironment> SourceFlowEnvironment::structurallyJoin(
   return arena_->join(*this, other);
 }
 
+namespace {
+constexpr std::uint8_t flowPointBeforeReachable = 1;
+constexpr std::uint8_t flowPointAfterReachable = 2;
+} // namespace
+
+bool SourceFlowPoint::beforeReachable() const {
+  return (reachability_ & flowPointBeforeReachable) != 0;
+}
+
+bool SourceFlowPoint::afterReachable() const {
+  return (reachability_ & flowPointAfterReachable) != 0;
+}
+
+void SourceControlFlowFunctionResult::appendFlowPoint(
+    SourceSyntaxKind kind, SourceSpan pointSpan,
+    const SourceNormalFlow &before, const SourceNormalFlow &after) {
+  FlowStateArena *arena = flowStateArena.get();
+  const auto adopt = [&](const SourceNormalFlow &flow) {
+    if (!flow.reachable())
+      return;
+    const auto &environment = *flow.environment;
+    if (arena == nullptr) {
+      if (!environment.standaloneOwner_)
+        throw std::invalid_argument(
+            "flow point environment has no transferable arena owner");
+      flowStateArena = environment.standaloneOwner_;
+      arena = flowStateArena.get();
+    }
+    if (environment.arena_ != arena)
+      throw std::invalid_argument(
+          "flow point states belong to different result arenas");
+  };
+  adopt(before);
+  adopt(after);
+
+  std::uint8_t reachability = 0;
+  if (before.reachable())
+    reachability |= flowPointBeforeReachable;
+  if (after.reachable())
+    reachability |= flowPointAfterReachable;
+  const auto beforeState =
+      before.reachable() ? before.environment->stateId() : FlowStateId{0};
+  const auto afterState =
+      after.reachable() ? after.environment->stateId() : FlowStateId{0};
+  flowPoints.push_back(
+      SourceFlowPoint{pointSpan, kind, beforeState, afterState, reachability});
+}
+
+std::optional<SourceFlowEnvironment>
+SourceControlFlowFunctionResult::beforeEnvironment(
+    const SourceFlowPoint &point) const {
+  if (!point.beforeReachable())
+    return std::nullopt;
+  if (!flowStateArena)
+    throw std::logic_error("reachable flow point has no result arena");
+  return SourceFlowEnvironment{flowStateArena.get(), point.before_};
+}
+
+std::optional<SourceFlowEnvironment>
+SourceControlFlowFunctionResult::afterEnvironment(
+    const SourceFlowPoint &point) const {
+  if (!point.afterReachable())
+    return std::nullopt;
+  if (!flowStateArena)
+    throw std::logic_error("reachable flow point has no result arena");
+  return SourceFlowEnvironment{flowStateArena.get(), point.after_};
+}
+
+std::optional<SourceBindingFlowFact>
+SourceControlFlowFunctionResult::findBefore(
+    const SourceFlowPoint &point, BindingId binding) const {
+  if (!point.beforeReachable())
+    return std::nullopt;
+  if (!flowStateArena)
+    throw std::logic_error("reachable flow point has no result arena");
+  return flowStateArena->find(point.before_, binding);
+}
+
+std::optional<SourceBindingFlowFact>
+SourceControlFlowFunctionResult::findAfter(
+    const SourceFlowPoint &point, BindingId binding) const {
+  if (!point.afterReachable())
+    return std::nullopt;
+  if (!flowStateArena)
+    throw std::logic_error("reachable flow point has no result arena");
+  return flowStateArena->find(point.after_, binding);
+}
+
 bool operator==(const SourceFlowEnvironment &lhs,
                 const SourceFlowEnvironment &rhs) {
   if (lhs.arena_ == rhs.arena_ && lhs.state_ == rhs.state_)
@@ -1048,8 +1136,7 @@ private:
              const SourceNormalFlow &after) {
     if (!record_)
       return;
-    result_.flowPoints.push_back(
-        SourceFlowPoint{node.kind, node.span, before, after});
+    result_.appendFlowPoint(node.kind, node.span, before, after);
   }
 
   [[nodiscard]] Effect unavailable(SourceNormalFlow normal) {

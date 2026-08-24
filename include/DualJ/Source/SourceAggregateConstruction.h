@@ -171,9 +171,9 @@ currentPointFact(const SourceControlFlowFunctionResult& flow,
                  const SourceSyntaxNode& current,
                  semantics::BindingId binding) {
   const auto* point = flow.findFlowPoint(current.span, current.kind);
-  if (point == nullptr || !point->before.reachable())
+  if (point == nullptr || !point->beforeReachable())
     return std::nullopt;
-  return point->before.environment->find(binding);
+  return flow.findBefore(*point, binding);
 }
 
 } // namespace detail
