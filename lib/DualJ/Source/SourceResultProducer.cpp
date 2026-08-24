@@ -360,7 +360,7 @@ struct Frame {
   std::vector<FunctionResultAlternative> resultAlternatives;
   std::vector<FunctionParameterSemantic> parameters;
   std::vector<Binding> bindings;
-  std::vector<ValueRecord> values;
+  IndexedValueRegistry values;
   std::vector<CleanupObligation> cleanup;
   // Phase 5B.2-R: the Frame-owned aggregate graph state — the smallest
   // ValueInstanceId-based concrete-world registry required to consume
@@ -394,7 +394,7 @@ struct Frame {
 // flow authority; SourceControlFlowAnalysis computes the stable head/exit.
 struct ConcreteIterationState {
   std::vector<Binding> bindings;
-  std::vector<ValueRecord> values;
+  IndexedValueRegistry values;
   std::vector<CleanupObligation> cleanup;
   std::vector<AggregateValueRecord> aggregateGraph;
   std::vector<AggregateChildCleanupObligation> aggregateChildCleanup;

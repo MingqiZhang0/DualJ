@@ -1678,5 +1678,75 @@ int main() {
   if (SemanticType::nominal(*instanceB) == nominalA)
     return 22;
 
+  // F4: the owning production registry makes generic uniqueness an
+  // incremental construction invariant while retaining the exact canonical
+  // record order and copy/move behavior.
+  IndexedValueRegistry indexed;
+  if (!indexed.tryPushBack(
+          ValueRecord{ValueInstanceId{2}, MvmTypeKind::Int64, std::nullopt}) ||
+      !indexed.tryPushBack(
+          ValueRecord{ValueInstanceId{7}, MvmTypeKind::Bool, std::nullopt}))
+    return 23;
+  if (!isValueRegistryWellFormed(indexed) ||
+      !isValueRegistryWellFormed(indexed.records()))
+    return 24;
+  if (indexed.tryPushBack(
+          ValueRecord{ValueInstanceId{7}, MvmTypeKind::Bool, std::nullopt}) ||
+      !indexed.tryPushBack(
+          ValueRecord{ValueInstanceId{5}, MvmTypeKind::Bool, std::nullopt}))
+    return 25;
+  if (indexed.size() != 3 || !indexed.contains(ValueInstanceId{2}) ||
+      !indexed.contains(ValueInstanceId{5}) ||
+      indexed.records()[2].value != ValueInstanceId{5} ||
+      !isFreshValueInstanceId(indexed, ValueInstanceId{9}))
+    return 26;
+  auto indexedCopy = indexed;
+  indexed = IndexedValueRegistry{};
+  if (!isValueRegistryWellFormed(indexedCopy.records()) ||
+      indexedCopy.size() != 3)
+    return 27;
+  auto indexedMove = std::move(indexedCopy);
+  if (!isValueRegistryWellFormed(indexedMove.records()) ||
+      !indexedMove.contains(ValueInstanceId{7}))
+    return 28;
+
+  // Deterministic property sweep: publication order is intentionally
+  // unrelated to identity order (aggregate parents may publish after their
+  // children), while the side index and the generic O(N^2) authority must
+  // agree after every accepted record.
+  IndexedValueRegistry permuted;
+  for (std::uint64_t index = 0; index < 127; ++index) {
+    const ValueInstanceId value{((index * 37) % 127) + 1};
+    if (!permuted.tryPushBack(
+            ValueRecord{value, MvmTypeKind::Int64, std::nullopt}) ||
+        !isValueRegistryWellFormed(permuted) ||
+        !isValueRegistryWellFormed(permuted.records()) ||
+        !permuted.contains(value) ||
+        isFreshValueInstanceId(permuted, value))
+      return 29;
+  }
+  const auto sizeBeforeDuplicate = permuted.size();
+  if (permuted.tryPushBack(ValueRecord{ValueInstanceId{42},
+                                       MvmTypeKind::Int64, std::nullopt}) ||
+      permuted.size() != sizeBeforeDuplicate ||
+      !isFreshValueInstanceId(permuted, ValueInstanceId{1000}))
+    return 30;
+
+  const std::vector<ValueRecord> unorderedBatch{
+      {ValueInstanceId{1002}, MvmTypeKind::Bool, std::nullopt},
+      {ValueInstanceId{1001}, MvmTypeKind::Int64, std::nullopt}};
+  if (!permuted.tryAppend(unorderedBatch.begin(), unorderedBatch.end()) ||
+      permuted.records()[sizeBeforeDuplicate].value != ValueInstanceId{1002} ||
+      !permuted.contains(ValueInstanceId{1001}))
+    return 31;
+  const auto sizeBeforeRejectedBatch = permuted.size();
+  const std::vector<ValueRecord> duplicateBatch{
+      {ValueInstanceId{2000}, MvmTypeKind::Int64, std::nullopt},
+      {ValueInstanceId{2000}, MvmTypeKind::Bool, std::nullopt}};
+  if (permuted.tryAppend(duplicateBatch.begin(), duplicateBatch.end()) ||
+      permuted.size() != sizeBeforeRejectedBatch ||
+      permuted.contains(ValueInstanceId{2000}))
+    return 32;
+
   return 0;
 }

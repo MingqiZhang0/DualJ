@@ -3,11 +3,15 @@
 
 #include "DualJ/Semantics/SemanticTypes.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdlib>
+#include <iterator>
 #include <optional>
 #include <span>
 #include <variant>
+#include <vector>
 
 namespace dualj::semantics {
 
@@ -88,6 +92,84 @@ struct ValueRecord {
                                    const ValueRecord&) = default;
 };
 
+// An owning production registry whose construction API makes ValueInstanceId
+// uniqueness an incremental invariant. Records remain in their canonical
+// publication order; a separate sorted identity index proves uniqueness and
+// supports exact lookup without imposing an ordering semantic on the records.
+// The generic predicate below remains the fail-closed authority for unproven
+// external/adversarial spans.
+class IndexedValueRegistry {
+public:
+  using const_iterator = std::vector<ValueRecord>::const_iterator;
+
+  [[nodiscard]] bool tryPushBack(const ValueRecord& record) {
+    const auto position =
+        std::lower_bound(identities_.begin(), identities_.end(), record.value);
+    if (position != identities_.end() && *position == record.value)
+      return false;
+    records_.push_back(record);
+    identities_.insert(position, record.value);
+    return true;
+  }
+
+  void push_back(const ValueRecord& record) {
+    if (!tryPushBack(record))
+      std::abort(); // internal construction-invariant violation
+  }
+
+  template <typename Iterator>
+  [[nodiscard]] bool tryAppend(Iterator first, Iterator last) {
+    std::vector<ValueRecord> appended(first, last);
+    if (appended.empty())
+      return true;
+    std::vector<ValueInstanceId> additions;
+    additions.reserve(appended.size());
+    for (const auto& record : appended)
+      additions.push_back(record.value);
+    std::sort(additions.begin(), additions.end());
+    if (std::adjacent_find(additions.begin(), additions.end()) !=
+        additions.end())
+      return false;
+    for (const auto value : additions)
+      if (std::binary_search(identities_.begin(), identities_.end(), value))
+        return false;
+    std::vector<ValueInstanceId> merged;
+    merged.reserve(identities_.size() + additions.size());
+    std::merge(identities_.begin(), identities_.end(), additions.begin(),
+               additions.end(), std::back_inserter(merged));
+    records_.insert(records_.end(), appended.begin(), appended.end());
+    identities_ = std::move(merged);
+    return true;
+  }
+
+  template <typename Iterator>
+  void insert(const_iterator position, Iterator first, Iterator last) {
+    if (position != records_.end() || !tryAppend(first, last))
+      std::abort(); // internal construction-invariant violation
+  }
+
+  [[nodiscard]] bool contains(ValueInstanceId value) const {
+    return std::binary_search(identities_.begin(), identities_.end(), value);
+  }
+
+  [[nodiscard]] std::span<const ValueRecord> records() const {
+    return records_;
+  }
+
+  [[nodiscard]] operator std::span<const ValueRecord>() const {
+    return records();
+  }
+
+  [[nodiscard]] bool empty() const { return records_.empty(); }
+  [[nodiscard]] std::size_t size() const { return records_.size(); }
+  [[nodiscard]] const_iterator begin() const { return records_.begin(); }
+  [[nodiscard]] const_iterator end() const { return records_.end(); }
+
+private:
+  std::vector<ValueRecord> records_;
+  std::vector<ValueInstanceId> identities_;
+};
+
 [[nodiscard]] constexpr bool
 isValueRegistryWellFormed(
     std::span<const ValueRecord> valueRegistry) {
@@ -98,6 +180,13 @@ isValueRegistryWellFormed(
     }
   }
 
+  return true;
+}
+
+[[nodiscard]] inline bool
+isValueRegistryWellFormed(const IndexedValueRegistry&) {
+  // The owner exposes no identity mutation and admits an identity only after
+  // proving it absent from the immutable-to-callers side index.
   return true;
 }
 
@@ -112,6 +201,12 @@ isFreshValueInstanceId(std::span<const ValueRecord> valueRegistry,
   return true;
 }
 
+[[nodiscard]] inline bool
+isFreshValueInstanceId(const IndexedValueRegistry& valueRegistry,
+                       ValueInstanceId candidate) {
+  return !valueRegistry.contains(candidate);
+}
+
 struct CopyAssignmentResult {
   BindingFact source;
   BindingFact destination;
@@ -121,8 +216,9 @@ struct CopyAssignmentResult {
                                    const CopyAssignmentResult&) = default;
 };
 
+template <typename ValueRegistry>
 [[nodiscard]] constexpr std::optional<CopyAssignmentResult>
-copyAssignIntoUninitialized(std::span<const ValueRecord> valueRegistry,
+copyAssignIntoUninitialized(const ValueRegistry& valueRegistry,
                             const BindingFact& source,
                             const BindingFact& destination,
                             ValueInstanceId freshValue) {
@@ -197,9 +293,10 @@ struct MoveBindingResult {
                                    const MoveBindingResult&) = default;
 };
 
+template <typename ValueRegistry>
 [[nodiscard]] constexpr std::optional<MoveBindingResult>
 moveBindingIdentityIntoUninitialized(
-    std::span<const ValueRecord> valueRegistry,
+    const ValueRegistry& valueRegistry,
     const BindingFact& source,
     const BindingFact& destination) {
   if (!isValueRegistryWellFormed(valueRegistry))
@@ -388,9 +485,10 @@ struct OldDestinationRetirementResult {
       const OldDestinationRetirementResult&) = default;
 };
 
+template <typename ValueRegistry>
 [[nodiscard]] constexpr std::optional<OldDestinationRetirementResult>
 retireOldDestinationForOverwrite(
-    std::span<const ValueRecord> valueRegistry,
+    const ValueRegistry& valueRegistry,
     std::span<const CleanupObligation> cleanupRegistry,
     const BindingFact& destination) {
   if (!isValueRegistryWellFormed(valueRegistry) ||
@@ -470,9 +568,10 @@ struct CopyOverwriteResult {
                                    const CopyOverwriteResult&) = default;
 };
 
+template <typename ValueRegistry>
 [[nodiscard]] constexpr std::optional<CopyOverwriteResult>
 copyAssignOverwritingInitializedDestination(
-    std::span<const ValueRecord> valueRegistry,
+    const ValueRegistry& valueRegistry,
     std::span<const CleanupObligation> cleanupRegistry,
     const BindingFact& source,
     const BindingFact& destination,
@@ -527,9 +626,10 @@ struct MoveAssignmentResult {
                                    const MoveAssignmentResult&) = default;
 };
 
+template <typename ValueRegistry>
 [[nodiscard]] constexpr std::optional<MoveAssignmentResult>
 moveAssignIntoUninitialized(
-    std::span<const ValueRecord> valueRegistry,
+    const ValueRegistry& valueRegistry,
     std::span<const CleanupObligation> cleanupRegistry,
     const BindingFact& source,
     const BindingFact& destination) {
@@ -574,9 +674,10 @@ struct MoveOverwriteResult {
                                    const MoveOverwriteResult&) = default;
 };
 
+template <typename ValueRegistry>
 [[nodiscard]] constexpr std::optional<MoveOverwriteResult>
 moveAssignOverwritingInitializedDestination(
-    std::span<const ValueRecord> valueRegistry,
+    const ValueRegistry& valueRegistry,
     std::span<const CleanupObligation> cleanupRegistry,
     const BindingFact& source,
     const BindingFact& destination) {
@@ -631,9 +732,10 @@ struct SelfAssignmentStageResult {
                                    const SelfAssignmentStageResult&) = default;
 };
 
+template <typename ValueRegistry>
 [[nodiscard]] constexpr std::optional<SelfAssignmentStageResult>
 stageVectorSelfAssignment(
-    std::span<const ValueRecord> valueRegistry,
+    const ValueRegistry& valueRegistry,
     std::span<const CleanupObligation> cleanupRegistry,
     const BindingFact& binding,
     StagingId staging) {
@@ -713,9 +815,10 @@ struct SelfAssignmentReinstallResult {
                                    const SelfAssignmentReinstallResult&) = default;
 };
 
+template <typename ValueRegistry>
 [[nodiscard]] constexpr std::optional<SelfAssignmentReinstallResult>
 reinstallVectorSelfAssignmentFromStaging(
-    std::span<const ValueRecord> valueRegistry,
+    const ValueRegistry& valueRegistry,
     std::span<const CleanupObligation> cleanupRegistry,
     const BindingFact& binding,
     ValueInstanceId stagedValue,
@@ -793,9 +896,10 @@ struct VectorSelfAssignmentResult {
                                    const VectorSelfAssignmentResult&) = default;
 };
 
+template <typename ValueRegistry>
 [[nodiscard]] constexpr std::optional<VectorSelfAssignmentResult>
 selfAssignVectorWithStaging(
-    std::span<const ValueRecord> valueRegistry,
+    const ValueRegistry& valueRegistry,
     std::span<const CleanupObligation> cleanupRegistry,
     const BindingFact& binding,
     StagingId staging) {
@@ -841,9 +945,10 @@ struct FreshInitializationResult {
                                    const FreshInitializationResult&) = default;
 };
 
+template <typename ValueRegistry>
 [[nodiscard]] constexpr std::optional<FreshInitializationResult>
 initializeFreshValueIntoUninitializedBinding(
-    std::span<const ValueRecord> valueRegistry,
+    const ValueRegistry& valueRegistry,
     std::span<const CleanupObligation> cleanupRegistry,
     const BindingFact& binding,
     ValueInstanceId freshValue,
@@ -951,9 +1056,10 @@ struct CopySelfAssignmentResult {
                                    const CopySelfAssignmentResult&) = default;
 };
 
+template <typename ValueRegistry>
 [[nodiscard]] constexpr std::optional<CopySelfAssignmentResult>
 selfAssignCopyWithFreshValue(
-    std::span<const ValueRecord> valueRegistry,
+    const ValueRegistry& valueRegistry,
     std::span<const CleanupObligation> cleanupRegistry,
     const BindingFact& binding,
     ValueInstanceId freshValue) {
