@@ -69,6 +69,9 @@ end
       {"function f() -> Int64\n  discard +\nend\n",
        SourceSyntaxDiagnosticKind::ExpectedExpression},
       {"else\n", SourceSyntaxDiagnosticKind::UnmatchedElse},
+      {"elseif true\n", SourceSyntaxDiagnosticKind::UnmatchedElse},
+      {"function f() -> Int64\n  if true\n    1\n  elseif\n    2\n  end\nend\n",
+       SourceSyntaxDiagnosticKind::ExpectedExpression},
       {"function outer() -> Int64\n function inner(\n end\nend\n",
        SourceSyntaxDiagnosticKind::ExpectedTypeReference},
       {"function f() ->\nend\n",
@@ -161,7 +164,8 @@ end
   constexpr SourceTokenKind expected[] = {
       SourceTokenKind::KwFunction, SourceTokenKind::KwEnd,
       SourceTokenKind::KwIf,       SourceTokenKind::KwElse,
-      SourceTokenKind::KwReturn,   SourceTokenKind::KwDiscard,
+      SourceTokenKind::KwElseIf,   SourceTokenKind::KwReturn,
+      SourceTokenKind::KwDiscard,
       SourceTokenKind::KwHandle,   SourceTokenKind::KwCase,
       SourceTokenKind::KwTry,      SourceTokenKind::KwFor,
       SourceTokenKind::KwIn,       SourceTokenKind::KwWhile,
@@ -170,7 +174,7 @@ end
       SourceTokenKind::KwStruct,
   };
   const auto tokens = lexDualJSource(
-      "function end if else return discard handle case try for in while "
+      "function end if else elseif return discard handle case try for in while "
       "break continue true false struct result consuming Unit");
   if (!tokens.diagnostics.empty() ||
       tokens.tokens.size() != std::size(expected) + 4)
@@ -186,6 +190,45 @@ end
          tokens.tokens[std::size(expected) + 1].text == "consuming" &&
          tokens.tokens[std::size(expected) + 2].text == "Unit" &&
          tokens.tokens.back().kind == SourceTokenKind::EndOfFile;
+}
+
+[[nodiscard]] bool elseifSyntaxTestsHold() {
+  const auto parsed = parseDualJSource(R"duj(
+function choose(Int64 value) -> Int64
+    if value < 0
+        -1
+    elseif value == 0
+        0
+    elseif value > 10
+        10
+    else
+        1
+    end
+end
+)duj");
+  if (!parsed.complete() || parsed.roots.size() != 1)
+    return false;
+  const auto &outer = *parsed.roots[0]->children[0]->children[0];
+  if (outer.kind != SourceSyntaxKind::If || outer.children.size() != 3 ||
+      outer.children[2]->kind != SourceSyntaxKind::Sequence ||
+      outer.children[2]->children.size() != 1)
+    return false;
+  const auto &middle = *outer.children[2]->children[0];
+  if (middle.kind != SourceSyntaxKind::If || middle.children.size() != 3 ||
+      middle.children[0]->kind != SourceSyntaxKind::Binary ||
+      middle.children[0]->text != "==" ||
+      middle.children[2]->children.size() != 1)
+    return false;
+  const auto &inner = *middle.children[2]->children[0];
+  if (inner.kind != SourceSyntaxKind::If || inner.children.size() != 3 ||
+      inner.children[0]->kind != SourceSyntaxKind::Binary ||
+      inner.children[0]->text != ">" ||
+      inner.children[2]->children.size() != 1 ||
+      inner.children[2]->children[0]->kind !=
+          SourceSyntaxKind::IntegerLiteral)
+    return false;
+  return outer.span.end == middle.span.end &&
+         middle.span.end == inner.span.end;
 }
 
 // PRE-FUNCTION-HEADER RECOVERY BASELINE: the `function` keyword and an
@@ -1002,7 +1045,7 @@ int main() {
       !typedDeclarationTestsHold() || !structDeclarationTestsHold() ||
       !colonDeclarationRemovalTestsHold() || !mutationSugarTestsHold() ||
       !parameterGrammarTestsHold() || !multilineDelimitedLayoutTestsHold() ||
-      !numericErgonomicsSyntaxTestsHold())
+      !numericErgonomicsSyntaxTestsHold() || !elseifSyntaxTestsHold())
     return 1;
   const auto contract = registeredContractMatrixHolds();
   if (contract.failures != 0) return 1;

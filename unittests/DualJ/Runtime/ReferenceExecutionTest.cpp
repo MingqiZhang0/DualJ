@@ -307,6 +307,17 @@ end
 function huge() -> Float64
     1e10_000
 end
+function choose(Int64 value) -> Int64
+    if value < 0
+        -1
+    elseif value == 0
+        0
+    elseif value > 10
+        10
+    else
+        1
+    end
+end
 function main() -> Unit
 end
 )duj";
@@ -320,7 +331,7 @@ end
       "fadd", "fsub", "fmul", "fdiv", "flt", "fle", "feq",
       "fne",  "beq",  "bne",  "nan_eq", "igt", "ige", "fgt",
       "fge", "ineg", "fneg", "scientific", "separatedInt",
-      "separatedFloat", "minimum", "tiny", "huge", "main"};
+      "separatedFloat", "minimum", "tiny", "huge", "choose", "main"};
   std::vector<CallableSymbolId> ids;
   for (const auto name : names) {
     const auto found = symbol(analysis, name);
@@ -468,6 +479,10 @@ end
   expect(result.isNormal() && result.value &&
          std::isinf(result.value->float64Value) &&
          !std::signbit(result.value->float64Value));
+  expect(intResult(preparation, ids[30], {-1}) == -1);
+  expect(intResult(preparation, ids[30], {0}) == 0);
+  expect(intResult(preparation, ids[30], {5}) == 1);
+  expect(intResult(preparation, ids[30], {11}) == 10);
 
   for (const auto type : {"Float32", "Rational", "Irrational"}) {
     const std::string invalid = "function bad(" + std::string(type) +

@@ -312,6 +312,7 @@ private:
     else if (spelling == "end") kind = SourceTokenKind::KwEnd;
     else if (spelling == "if") kind = SourceTokenKind::KwIf;
     else if (spelling == "else") kind = SourceTokenKind::KwElse;
+    else if (spelling == "elseif") kind = SourceTokenKind::KwElseIf;
     else if (spelling == "return") kind = SourceTokenKind::KwReturn;
     else if (spelling == "discard") kind = SourceTokenKind::KwDiscard;
     else if (spelling == "handle") kind = SourceTokenKind::KwHandle;
@@ -566,9 +567,9 @@ public:
   [[nodiscard]] SourceParseResult parse() {
     separators();
     while (!is(SourceTokenKind::EndOfFile)) {
-      if (is(SourceTokenKind::KwElse)) {
+      if (is(SourceTokenKind::KwElse) || is(SourceTokenKind::KwElseIf)) {
         error(SourceSyntaxDiagnosticKind::UnmatchedElse, here().span,
-              "else has no matching if");
+              "else/elseif has no matching if");
         take();
       } else if (is(SourceTokenKind::KwEnd)) {
         error(SourceSyntaxDiagnosticKind::UnexpectedToken, here().span,
@@ -592,7 +593,7 @@ private:
   [[nodiscard]] bool lineBoundary() const {
     return is(SourceTokenKind::Newline) || is(SourceTokenKind::Semicolon) ||
            is(SourceTokenKind::EndOfFile) || is(SourceTokenKind::KwEnd) ||
-           is(SourceTokenKind::KwElse);
+           is(SourceTokenKind::KwElse) || is(SourceTokenKind::KwElseIf);
   }
 
   const SourceToken &take() {
@@ -1003,9 +1004,9 @@ private:
       // A boundary token that does not belong to this construct must be
       // consumed explicitly.  This both diagnoses the mismatch and makes
       // malformed nested input provably forward-progressing.
-      if (is(SourceTokenKind::KwElse)) {
+      if (is(SourceTokenKind::KwElse) || is(SourceTokenKind::KwElseIf)) {
         error(SourceSyntaxDiagnosticKind::UnmatchedElse, here().span,
-              "else has no matching if");
+              "else/elseif has no matching if");
         take();
       } else if (is(SourceTokenKind::KwEnd)) {
         error(SourceSyntaxDiagnosticKind::UnexpectedToken, here().span,
@@ -1242,17 +1243,30 @@ private:
   }
 
   [[nodiscard]] std::unique_ptr<SourceSyntaxNode>
-  ifStatement(const SourceToken &start) {
+  ifStatement(const SourceToken &start, bool ownsTerminator = true) {
     auto result = node(SourceSyntaxKind::If, start.span);
     result->children.push_back(expressionValue());
     separators();
     result->children.push_back(
-        sequence({SourceTokenKind::KwElse, SourceTokenKind::KwEnd},
+        sequence({SourceTokenKind::KwElseIf, SourceTokenKind::KwElse,
+                  SourceTokenKind::KwEnd},
                  here().span.begin));
-    if (accept(SourceTokenKind::KwElse)) {
+    if (accept(SourceTokenKind::KwElseIf)) {
+      const auto alternativeStart = before();
+      auto alternative = node(SourceSyntaxKind::Sequence,
+                              alternativeStart.span);
+      alternative->children.push_back(
+          ifStatement(alternativeStart, false));
+      alternative->span.end = alternative->children.front()->span.end;
+      result->children.push_back(std::move(alternative));
+    } else if (accept(SourceTokenKind::KwElse)) {
       separators();
       result->children.push_back(
           sequence({SourceTokenKind::KwEnd}, here().span.begin));
+    }
+    if (!ownsTerminator) {
+      result->span.end = here().span.end;
+      return result;
     }
     if (accept(SourceTokenKind::KwEnd))
       result->span.end = before().span.end;

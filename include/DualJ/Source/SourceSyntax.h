@@ -41,6 +41,7 @@ enum class SourceTokenKind : std::uint8_t {
   KwEnd,
   KwIf,
   KwElse,
+  KwElseIf,
   KwReturn,
   KwDiscard,
   KwHandle,
