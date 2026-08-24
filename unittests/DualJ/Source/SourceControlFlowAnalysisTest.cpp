@@ -477,6 +477,64 @@ end
                     .has_value());
 }
 
+[[nodiscard]] bool flowPointLookupLawsHold() {
+  const SourceSpan span{{10, 2, 3}, {14, 2, 7}};
+  const SourceSpan other{{20, 3, 1}, {21, 3, 2}};
+  SourceBindingFlowFact first{
+      DataflowBindingFact{BindingId{1}, MvmTypeKind::Int64,
+                          InitState::Initialized,
+                          IdentityState::exact(ValueInstanceId{1})},
+      {}, span, SourceOwnershipFlowState::NotApplicable};
+  auto firstEnvironment = SourceFlowEnvironment{{first}};
+  auto secondEnvironment = firstEnvironment;
+  auto second = first;
+  second.core.identity = IdentityState::exact(ValueInstanceId{2});
+  secondEnvironment.set(second);
+
+  SourceControlFlowFunctionResult result;
+  result.appendFlowPoint(SourceSyntaxKind::Assignment, span,
+                         SourceNormalFlow::reachable(firstEnvironment),
+                         SourceNormalFlow::reachable(firstEnvironment));
+  result.appendFlowPoint(SourceSyntaxKind::Assignment, other,
+                         SourceNormalFlow::reachable(firstEnvironment),
+                         SourceNormalFlow::reachable(firstEnvironment));
+  result.appendFlowPoint(SourceSyntaxKind::Assignment, span,
+                         SourceNormalFlow::reachable(secondEnvironment),
+                         SourceNormalFlow::reachable(secondEnvironment));
+  result.finalizeFlowPointLookup();
+
+  const auto *latest =
+      result.findFlowPoint(span, SourceSyntaxKind::Assignment);
+  if (!expect(latest == &result.flowPoints.back()) ||
+      !expect(result.findAfter(*latest, BindingId{1}) == second) ||
+      !expect(result.findFlowPoint(span, SourceSyntaxKind::Identifier) ==
+              nullptr))
+    return false;
+
+  auto copied = result;
+  const auto *copiedLatest =
+      copied.findFlowPoint(span, SourceSyntaxKind::Assignment);
+  if (!expect(copiedLatest == &copied.flowPoints.back()) ||
+      !expect(copied.findAfter(*copiedLatest, BindingId{1}) == second))
+    return false;
+  auto moved = std::move(copied);
+  const auto *movedLatest =
+      moved.findFlowPoint(span, SourceSyntaxKind::Assignment);
+  if (!expect(movedLatest == &moved.flowPoints.back()) ||
+      !expect(moved.findAfter(*movedLatest, BindingId{1}) == second))
+    return false;
+
+  // Appending invalidates only the side index. The documented reverse-search
+  // fallback remains exact until a producer finalizes again.
+  moved.appendFlowPoint(SourceSyntaxKind::Assignment, span,
+                        SourceNormalFlow::reachable(firstEnvironment),
+                        SourceNormalFlow::reachable(firstEnvironment));
+  const auto *appended =
+      moved.findFlowPoint(span, SourceSyntaxKind::Assignment);
+  return expect(appended == &moved.flowPoints.back()) &&
+         expect(moved.findAfter(*appended, BindingId{1}) == first);
+}
+
 [[nodiscard]] bool fixtureCasesHold() {
   constexpr std::string_view names[] = {
       "control_flow_branch.duj", "control_flow_loop.duj",
@@ -1379,6 +1437,7 @@ int main() {
   std::size_t largeSourceBytes = 0;
   std::size_t largeMaximumLoopIterations = 0;
   if (!sourceEnvironmentLawsHold() || !resultArenaLifetimeLawsHold() ||
+      !flowPointLookupLawsHold() ||
       !cleanupGuardLawsHold() ||
       !fixtureCasesHold() || !branchCasesHold() ||
       !postJoinAndCleanupCasesHold() || !loopCasesHold() ||

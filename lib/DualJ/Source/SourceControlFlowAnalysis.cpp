@@ -5,8 +5,10 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 
 #include "DualJ/Semantics/DataflowTransfer.h"
@@ -540,6 +542,33 @@ std::optional<SourceFlowEnvironment> SourceFlowEnvironment::structurallyJoin(
 namespace {
 constexpr std::uint8_t flowPointBeforeReachable = 1;
 constexpr std::uint8_t flowPointAfterReachable = 2;
+
+[[nodiscard]] auto flowPointSpanOrderKey(const SourceSpan &span) {
+  return std::tuple{span.begin.offset, span.begin.line, span.begin.column,
+                    span.end.offset, span.end.line, span.end.column};
+}
+
+[[nodiscard]] bool flowPointLookupKeyLess(const SourceFlowPoint &lhs,
+                                          const SourceFlowPoint &rhs) {
+  const auto lhsSpan = flowPointSpanOrderKey(lhs.span);
+  const auto rhsSpan = flowPointSpanOrderKey(rhs.span);
+  if (lhsSpan != rhsSpan)
+    return lhsSpan < rhsSpan;
+  return static_cast<std::uint8_t>(lhs.syntaxKind) <
+         static_cast<std::uint8_t>(rhs.syntaxKind);
+}
+
+[[nodiscard]] bool flowPointLookupKeyLess(SourceSpan lhsSpan,
+                                          SourceSyntaxKind lhsKind,
+                                          const SourceFlowPoint &rhs) {
+  const auto lhs = flowPointSpanOrderKey(lhsSpan);
+  const auto rhsSpan = flowPointSpanOrderKey(rhs.span);
+  if (lhs != rhsSpan)
+    return lhs < rhsSpan;
+  return static_cast<std::uint8_t>(lhsKind) <
+         static_cast<std::uint8_t>(rhs.syntaxKind);
+}
+
 } // namespace
 
 bool SourceFlowPoint::beforeReachable() const {
@@ -583,6 +612,20 @@ void SourceControlFlowFunctionResult::appendFlowPoint(
       after.reachable() ? after.environment->stateId() : FlowStateId{0};
   flowPoints.push_back(
       SourceFlowPoint{pointSpan, kind, beforeState, afterState, reachability});
+  flowPointLookupOrder_.clear();
+}
+
+void SourceControlFlowFunctionResult::finalizeFlowPointLookup() {
+  flowPointLookupOrder_.resize(flowPoints.size());
+  std::iota(flowPointLookupOrder_.begin(), flowPointLookupOrder_.end(), 0);
+  std::sort(flowPointLookupOrder_.begin(), flowPointLookupOrder_.end(),
+            [this](std::size_t lhs, std::size_t rhs) {
+              if (flowPointLookupKeyLess(flowPoints[lhs], flowPoints[rhs]))
+                return true;
+              if (flowPointLookupKeyLess(flowPoints[rhs], flowPoints[lhs]))
+                return false;
+              return lhs < rhs;
+            });
 }
 
 std::optional<SourceFlowEnvironment>
@@ -1065,6 +1108,7 @@ public:
     // This producer is purely abstract and is forbidden to allocate semantic
     // values. Keep the certificate explicit in the public result.
     result_.valueInstanceAllocations = 0;
+    result_.finalizeFlowPointLookup();
     return std::move(result_);
   }
 
@@ -2973,11 +3017,29 @@ private:
 const SourceFlowPoint *
 SourceControlFlowFunctionResult::findFlowPoint(SourceSpan span,
                                                SourceSyntaxKind kind) const {
-  for (auto position = flowPoints.rbegin(); position != flowPoints.rend();
-       ++position)
-    if (position->span == span && position->syntaxKind == kind)
-      return &*position;
-  return nullptr;
+  // A deliberately fabricated/partially built result remains correct even
+  // before finalization; production analysis finalizes before publication.
+  if (flowPointLookupOrder_.size() != flowPoints.size()) {
+    for (auto position = flowPoints.rbegin(); position != flowPoints.rend();
+         ++position) {
+      if (position->span == span && position->syntaxKind == kind)
+        return &*position;
+    }
+    return nullptr;
+  }
+
+  const auto found = std::upper_bound(
+      flowPointLookupOrder_.begin(), flowPointLookupOrder_.end(),
+      std::pair{span, kind}, [this](const auto &requested, std::size_t index) {
+        return flowPointLookupKeyLess(requested.first, requested.second,
+                                      flowPoints[index]);
+      });
+  if (found == flowPointLookupOrder_.begin())
+    return nullptr;
+  const auto &point = flowPoints[*std::prev(found)];
+  if (point.span != span || point.syntaxKind != kind)
+    return nullptr;
+  return &point;
 }
 
 const SourceControlFlowFunctionResult *

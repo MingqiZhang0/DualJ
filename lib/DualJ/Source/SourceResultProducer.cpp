@@ -1,8 +1,10 @@
 #include "DualJ/Source/SourceResultProducer.h"
 
 #include <algorithm>
+#include <limits>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <utility>
 
 #include "DualJ/Semantics/FunctionResultLifetimeProvenance.h"
@@ -360,6 +362,7 @@ struct Frame {
   std::vector<FunctionResultAlternative> resultAlternatives;
   std::vector<FunctionParameterSemantic> parameters;
   std::vector<Binding> bindings;
+  std::vector<std::size_t> bindingIndexByOrdinal;
   IndexedValueRegistry values;
   std::vector<CleanupObligation> cleanup;
   // Phase 5B.2-R: the Frame-owned aggregate graph state — the smallest
@@ -394,6 +397,7 @@ struct Frame {
 // flow authority; SourceControlFlowAnalysis computes the stable head/exit.
 struct ConcreteIterationState {
   std::vector<Binding> bindings;
+  std::vector<std::size_t> bindingIndexByOrdinal;
   IndexedValueRegistry values;
   std::vector<CleanupObligation> cleanup;
   std::vector<AggregateValueRecord> aggregateGraph;
@@ -404,6 +408,7 @@ struct ConcreteIterationState {
 [[nodiscard]] ConcreteIterationState
 saveConcreteIterationState(const Frame &frame) {
   return ConcreteIterationState{frame.bindings,
+                                frame.bindingIndexByOrdinal,
                                 frame.values,
                                 frame.cleanup,
                                 frame.aggregateGraph,
@@ -413,6 +418,7 @@ saveConcreteIterationState(const Frame &frame) {
 
 void restoreConcreteIterationState(Frame &frame, ConcreteIterationState state) {
   frame.bindings = std::move(state.bindings);
+  frame.bindingIndexByOrdinal = std::move(state.bindingIndexByOrdinal);
   frame.values = std::move(state.values);
   frame.cleanup = std::move(state.cleanup);
   frame.aggregateGraph = std::move(state.aggregateGraph);
@@ -941,11 +947,33 @@ private:
   }
 
   [[nodiscard]] Binding *findNamedBindingById(Frame &frame, BindingId binding) {
-    for (auto &state : frame.bindings) {
-      if (state.fact.binding == binding)
-        return &state;
-    }
-    return nullptr;
+    const auto ordinal = binding.value();
+    if (ordinal >= frame.bindingIndexByOrdinal.size())
+      return nullptr;
+    const auto index =
+        frame.bindingIndexByOrdinal[static_cast<std::size_t>(ordinal)];
+    if (index == std::numeric_limits<std::size_t>::max())
+      return nullptr;
+    if (index >= frame.bindings.size() ||
+        frame.bindings[index].fact.binding != binding)
+      throw std::logic_error("named-binding side index is inconsistent");
+    return &frame.bindings[index];
+  }
+
+  void appendNamedBinding(Frame &frame, Binding binding) {
+    const auto ordinal = binding.fact.binding.value();
+    if (ordinal >= frame.bindingIndexByOrdinal.max_size())
+      throw std::length_error("BindingId exceeds named-binding index capacity");
+    if (ordinal >= frame.bindingIndexByOrdinal.size())
+      frame.bindingIndexByOrdinal.resize(
+          static_cast<std::size_t>(ordinal) + 1,
+          std::numeric_limits<std::size_t>::max());
+    const auto index = frame.bindings.size();
+    frame.bindings.push_back(std::move(binding));
+    auto &indexed =
+        frame.bindingIndexByOrdinal[static_cast<std::size_t>(ordinal)];
+    if (indexed == std::numeric_limits<std::size_t>::max())
+      indexed = index;
   }
 
   [[nodiscard]] std::optional<TypedValue>
@@ -1273,7 +1301,8 @@ private:
           frame.lexicalCallable);
       if (declaration != nullptr && declaration->valid &&
           declaration->binding.has_value()) {
-        frame.bindings.push_back(
+        appendNamedBinding(
+            frame,
             registerParameter(frame, parameter, index, *type->mvmType,
                               *declaration->binding, declaration->scope,
                               disposition));
@@ -3206,7 +3235,7 @@ private:
                 if (obligation.value == *payload->sourceValue &&
                     obligation.active)
                   obligation.carrier = *declaration->binding;
-            frame.bindings.push_back(Binding{
+            appendNamedBinding(frame, Binding{
                 branch.text, declaration->scope,
                 BindingFact{*declaration->binding, *selectorType->mvmType,
                             InitState::Initialized,
@@ -3516,7 +3545,7 @@ private:
       destination.lastMovedValue.reset();
       establishInstalledCurrentCapability();
       if (firstBinding)
-        frame.bindings.push_back(std::move(destination));
+        appendNamedBinding(frame, std::move(destination));
       else
         *destinationPosition = destination;
       return true;
@@ -3624,7 +3653,7 @@ private:
 
     establishInstalledCurrentCapability();
     if (firstBinding)
-      frame.bindings.push_back(std::move(destination));
+      appendNamedBinding(frame, std::move(destination));
     else
       *destinationPosition = destination;
     return true;
@@ -3831,10 +3860,10 @@ private:
       if (findNamedBindingById(frame, *declaration->binding) == nullptr) {
         const auto declared =
             declareUninitializedBinding(*declaration->binding, *type->mvmType);
-        frame.bindings.push_back(Binding{declarator.name, declaration->scope,
-                                         declared.binding,
-                                         declared.diagnostic, std::nullopt,
-                                         std::nullopt});
+        appendNamedBinding(
+            frame, Binding{declarator.name, declaration->scope,
+                           declared.binding, declared.diagnostic, std::nullopt,
+                           std::nullopt});
       }
       bool initialized = declarator.initializer == nullptr;
       if (declarator.initializer) {
@@ -4112,9 +4141,10 @@ private:
                     span, "iteration binding installation failed");
       return false;
     }
-    frame.bindings.push_back(Binding{std::string{name}, lexicalScope,
-                                     initialized->binding, std::nullopt,
-                                     std::nullopt, std::nullopt});
+    appendNamedBinding(frame,
+                       Binding{std::string{name}, lexicalScope,
+                               initialized->binding, std::nullopt,
+                               std::nullopt, std::nullopt});
     return true;
   }
 

@@ -427,6 +427,7 @@ struct SourceControlFlowFunctionResult {
   void appendFlowPoint(SourceSyntaxKind kind, SourceSpan span,
                        const SourceNormalFlow &before,
                        const SourceNormalFlow &after);
+  void finalizeFlowPointLookup();
   [[nodiscard]] std::optional<SourceFlowEnvironment>
   beforeEnvironment(const SourceFlowPoint &point) const;
   [[nodiscard]] std::optional<SourceFlowEnvironment>
@@ -440,6 +441,12 @@ struct SourceControlFlowFunctionResult {
 
   [[nodiscard]] const SourceFlowPoint *
   findFlowPoint(SourceSpan span, SourceSyntaxKind kind) const;
+
+private:
+  // Canonical semantic storage remains in flowPoints. This non-semantic
+  // sidecar stores canonical indices only, so result copies, moves, and
+  // flowPoints vector growth cannot leave cached element pointers dangling.
+  std::vector<std::size_t> flowPointLookupOrder_;
 };
 
 struct SourceControlFlowAnalysisResult {
