@@ -215,7 +215,7 @@ end
 )duj";
   const auto recovered = analyzeDualJSourceLexically(recovery);
   bool yResolved = false;
-  for (const auto &resolution : recovered.lexical.resolutions)
+  for (const auto &resolution : recovered.lexical.resolutionRecords())
     if (resolution.name == "y" &&
         resolution.useKind == SourceLexicalUseKind::Identifier &&
         resolution.kind == SourceLexicalResolutionKind::LocalBinding)
@@ -478,7 +478,7 @@ end
     if (declaration.callableOwner == plain->id &&
         declaration.nameKey.kind == LexicalNameKey::Kind::Quantity)
       plainDeclarations.push_back(&declaration);
-  for (const auto &resolution : analysis.lexical.resolutions)
+  for (const auto &resolution : analysis.lexical.resolutionRecords())
     if (resolution.callableOwner == plain->id &&
         resolution.useKind == SourceLexicalUseKind::AssignmentTarget)
       plainTargets.push_back(&resolution);
@@ -512,7 +512,7 @@ end
       ++constantBindings;
   }
   bool siblingUseUnresolved = false;
-  for (const auto &resolution : analysis.lexical.resolutions)
+  for (const auto &resolution : analysis.lexical.resolutionRecords())
     if (resolution.callableOwner == siblings->id &&
         resolution.useKind == SourceLexicalUseKind::Identifier &&
         resolution.kind == SourceLexicalResolutionKind::Unresolved)
@@ -639,7 +639,7 @@ end
     return false;
 
   const SourceLexicalResolutionRecord *capture = nullptr;
-  for (const auto &resolution : scopes.lexical.resolutions)
+  for (const auto &resolution : scopes.lexical.resolutionRecords())
     if (resolution.callableOwner == captureInner->id &&
         resolution.nameKey.kind == LexicalNameKey::Kind::Quantity)
       capture = &resolution;

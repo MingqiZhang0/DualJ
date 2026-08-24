@@ -1258,7 +1258,7 @@ end
   if (!expect(branchCallable != nullptr))
     return false;
   std::vector<const SourceLexicalResolutionRecord *> branchTargets;
-  for (const auto &resolution : analysis.lexical.resolutions) {
+  for (const auto &resolution : analysis.lexical.resolutionRecords()) {
     if (resolution.callableOwner == branchCallable->id &&
         resolution.name == "x" &&
         resolution.useKind == SourceLexicalUseKind::AssignmentTarget)

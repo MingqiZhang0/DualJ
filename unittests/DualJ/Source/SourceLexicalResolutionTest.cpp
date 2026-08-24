@@ -1,3 +1,4 @@
+#include <cstdint>
 #include <fstream>
 #include <iostream>
 #include <optional>
@@ -5,6 +6,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "DualJ/Source/SourceLexicalResolution.h"
@@ -67,7 +69,7 @@ resolutions(const SourceLexicalResolutionResult& result,
             std::string_view name,
             SourceLexicalUseKind kind) {
   std::vector<const SourceLexicalResolutionRecord*> found;
-  for (const auto& resolution : result.resolutions) {
+  for (const auto& resolution : result.resolutionRecords()) {
     if (resolution.callableOwner == owner && resolution.name == name &&
         resolution.useKind == kind)
       found.push_back(&resolution);
@@ -82,6 +84,245 @@ resolutions(const SourceLexicalResolutionResult& result,
     if (diagnostic.callableOwner == owner && diagnostic.kind == kind)
       return true;
   return false;
+}
+
+[[nodiscard]] const SourceLexicalResolutionRecord*
+linearFindResolutionOracle(const SourceLexicalResolutionResult& result,
+                           SourceSpan span,
+                           SourceLexicalUseKind kind) {
+  for (const auto& resolution : result.resolutionRecords())
+    if (resolution.span == span && resolution.useKind == kind)
+      return &resolution;
+  return nullptr;
+}
+
+[[nodiscard]] bool sameObservableResolutionFields(
+    const SourceLexicalResolutionRecord& lhs,
+    const SourceLexicalResolutionRecord& rhs) {
+  return lhs.useKind == rhs.useKind && lhs.kind == rhs.kind &&
+         lhs.nameKey == rhs.nameKey && lhs.name == rhs.name &&
+         lhs.span == rhs.span && lhs.useScope == rhs.useScope &&
+         lhs.callableOwner == rhs.callableOwner &&
+         lhs.declaration == rhs.declaration && lhs.binding == rhs.binding &&
+         lhs.symbol == rhs.symbol &&
+         lhs.callableBoundaryCrossed == rhs.callableBoundaryCrossed &&
+         lhs.introducedImplicitBinding == rhs.introducedImplicitBinding;
+}
+
+[[nodiscard]] bool indexedLookupMatchesOracle(
+    const SourceLexicalResolutionResult& result,
+    SourceSpan span,
+    SourceLexicalUseKind kind) {
+  const auto* indexed = result.findResolution(span, kind);
+  const auto* linear = linearFindResolutionOracle(result, span, kind);
+  if (!expect((indexed == nullptr) == (linear == nullptr))) return false;
+  if (indexed == nullptr) return true;
+
+  const auto* canonical = result.resolutionRecords().data();
+  return expect(indexed == linear) &&
+         expect(indexed - canonical == linear - canonical) &&
+         expect(sameObservableResolutionFields(*indexed, *linear));
+}
+
+[[nodiscard]] SourceSpan syntheticSpan(std::size_t offset,
+                                       std::uint32_t line,
+                                       std::uint32_t column) {
+  return SourceSpan{SourcePosition{offset, line, column},
+                    SourcePosition{offset + 1, line, column + 1}};
+}
+
+[[nodiscard]] SourceLexicalResolutionRecord
+syntheticResolution(SourceSpan span,
+                    SourceLexicalUseKind useKind,
+                    std::uint64_t payload) {
+  const auto name = "record_" + std::to_string(payload);
+  return SourceLexicalResolutionRecord{
+      useKind,
+      static_cast<SourceLexicalResolutionKind>(payload % 5),
+      LexicalNameKey::ordinary(name),
+      name,
+      span,
+      LexicalScopeId{payload + 1},
+      LexicalCallableId{payload + 101},
+      LexicalDeclarationId{payload + 201},
+      dualj::semantics::BindingId{payload + 301},
+      CallableSymbolId{payload + 401},
+      (payload & 1U) != 0,
+      (payload & 2U) != 0};
+}
+
+[[nodiscard]] std::uint64_t nextDeterministicRandom(std::uint64_t& state) {
+  state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+  return state;
+}
+
+[[nodiscard]] bool indexedLookupOracleTestsHold() {
+  const auto identifier = SourceLexicalUseKind::Identifier;
+  const auto assignment = SourceLexicalUseKind::AssignmentTarget;
+  const auto call = SourceLexicalUseKind::CallCallee;
+  const auto firstSpan = syntheticSpan(10, 2, 3);
+  const auto middleSpan = syntheticSpan(20, 3, 4);
+  const auto duplicateSpan = syntheticSpan(30, 4, 5);
+  const auto alternateSpan = syntheticSpan(30, 9, 11);
+  auto alternateEndSpan = duplicateSpan;
+  alternateEndSpan.end.column += 7;
+  const auto lastSpan = syntheticSpan(40, 5, 6);
+
+  const SourceLexicalResolutionResult empty{
+      std::vector<SourceLexicalResolutionRecord>{}};
+  if (!indexedLookupMatchesOracle(empty, firstSpan, identifier)) return false;
+
+  const SourceLexicalResolutionResult single{
+      std::vector<SourceLexicalResolutionRecord>{
+          syntheticResolution(firstSpan, identifier, 1)}};
+  if (!indexedLookupMatchesOracle(single, firstSpan, identifier) ||
+      !indexedLookupMatchesOracle(single, middleSpan, identifier) ||
+      !indexedLookupMatchesOracle(single, firstSpan, assignment))
+    return false;
+
+  std::vector<SourceLexicalResolutionRecord> records;
+  records.push_back(syntheticResolution(firstSpan, identifier, 10));
+  records.push_back(syntheticResolution(middleSpan, assignment, 11));
+  records.push_back(syntheticResolution(duplicateSpan, identifier, 12));
+  records.push_back(syntheticResolution(alternateSpan, identifier, 13));
+  records.push_back(syntheticResolution(duplicateSpan, identifier, 14));
+  records.push_back(syntheticResolution(duplicateSpan, assignment, 15));
+  records.push_back(syntheticResolution(middleSpan, identifier, 16));
+  records.push_back(syntheticResolution(duplicateSpan, identifier, 17));
+  records.push_back(syntheticResolution(alternateEndSpan, identifier, 18));
+  records.push_back(syntheticResolution(lastSpan, call, 19));
+  SourceLexicalResolutionResult result{std::move(records)};
+
+  for (const auto& query :
+       std::vector<std::pair<SourceSpan, SourceLexicalUseKind>>{
+           {firstSpan, identifier},
+           {middleSpan, assignment},
+           {middleSpan, identifier},
+           {duplicateSpan, identifier},
+           {duplicateSpan, assignment},
+           {alternateSpan, identifier},
+           {alternateEndSpan, identifier},
+           {lastSpan, call},
+           {lastSpan, identifier}})
+    if (!indexedLookupMatchesOracle(result, query.first, query.second))
+      return false;
+
+  const auto* duplicate = result.findResolution(duplicateSpan, identifier);
+  if (!expect(duplicate == &result.resolutionRecords()[2]) ||
+      !expect(duplicate->name == "record_12"))
+    return false;
+
+  const auto* originalDuplicate = duplicate;
+  const SourceLexicalResolutionResult copied{result};
+  const auto* copiedDuplicate = copied.findResolution(duplicateSpan, identifier);
+  if (!indexedLookupMatchesOracle(copied, duplicateSpan, identifier) ||
+      !expect(copiedDuplicate == &copied.resolutionRecords()[2]) ||
+      !expect(copiedDuplicate != originalDuplicate))
+    return false;
+
+  SourceLexicalResolutionResult movable{copied};
+  SourceLexicalResolutionResult moveConstructed{std::move(movable)};
+  if (!indexedLookupMatchesOracle(moveConstructed, duplicateSpan, identifier) ||
+      !expect(moveConstructed.findResolution(duplicateSpan, identifier) ==
+              &moveConstructed.resolutionRecords()[2]))
+    return false;
+
+  SourceLexicalResolutionResult copyAssigned;
+  copyAssigned = result;
+  if (!indexedLookupMatchesOracle(copyAssigned, duplicateSpan, identifier) ||
+      !expect(copyAssigned.findResolution(duplicateSpan, identifier) ==
+              &copyAssigned.resolutionRecords()[2]))
+    return false;
+
+  SourceLexicalResolutionResult moveAssigned;
+  moveAssigned = std::move(copyAssigned);
+  if (!indexedLookupMatchesOracle(moveAssigned, duplicateSpan, identifier) ||
+      !expect(moveAssigned.findResolution(duplicateSpan, identifier) ==
+              &moveAssigned.resolutionRecords()[2]))
+    return false;
+
+  std::vector<SourceLexicalResolutionRecord> largeRecords;
+  for (std::size_t index = 0; index < 513; ++index)
+    largeRecords.push_back(syntheticResolution(
+        syntheticSpan(1000 + index * 3, static_cast<std::uint32_t>(index + 1),
+                      static_cast<std::uint32_t>(index % 31 + 1)),
+        static_cast<SourceLexicalUseKind>(index % 7), index + 1000));
+  const SourceLexicalResolutionResult large{std::move(largeRecords)};
+  if (!indexedLookupMatchesOracle(
+          large, large.resolutionRecords().front().span,
+          large.resolutionRecords().front().useKind) ||
+      !indexedLookupMatchesOracle(
+          large, large.resolutionRecords()[256].span,
+          large.resolutionRecords()[256].useKind) ||
+      !indexedLookupMatchesOracle(
+          large, large.resolutionRecords().back().span,
+          large.resolutionRecords().back().useKind) ||
+      !indexedLookupMatchesOracle(large, syntheticSpan(999999, 77, 88), call))
+    return false;
+
+  const auto parsed = analyzeDualJSourceLexically(
+      "function indexed_real_source(Int64 x) -> Int64\n"
+      "  y = x + 1\n"
+      "  if y < 3\n"
+      "    y = y + x\n"
+      "  end\n"
+      "  y\n"
+      "end\n");
+  if (!expect(parsed.syntaxDiagnostics.empty())) return false;
+  for (const auto& resolution : parsed.lexical.resolutionRecords())
+    if (!indexedLookupMatchesOracle(parsed.lexical, resolution.span,
+                                    resolution.useKind))
+      return false;
+
+  std::uint64_t randomState = 0x9e3779b97f4a7c15ULL;
+  for (std::size_t caseIndex = 0; caseIndex < 128; ++caseIndex) {
+    std::vector<SourceLexicalResolutionRecord> generated;
+    const auto recordCount =
+        static_cast<std::size_t>(nextDeterministicRandom(randomState) % 48 + 1);
+    generated.reserve(recordCount);
+    for (std::size_t index = 0; index < recordCount; ++index) {
+      SourceSpan span;
+      SourceLexicalUseKind kind;
+      if (index != 0 && (nextDeterministicRandom(randomState) & 3U) == 0) {
+        const auto duplicateIndex = static_cast<std::size_t>(
+            nextDeterministicRandom(randomState) % generated.size());
+        span = generated[duplicateIndex].span;
+        kind = generated[duplicateIndex].useKind;
+      } else {
+        const auto random = nextDeterministicRandom(randomState);
+        span = syntheticSpan(
+            static_cast<std::size_t>(random % 32),
+            static_cast<std::uint32_t>((random >> 8) % 9 + 1),
+            static_cast<std::uint32_t>((random >> 16) % 13 + 1));
+        kind = static_cast<SourceLexicalUseKind>((random >> 24) % 7);
+      }
+      generated.push_back(
+          syntheticResolution(span, kind, caseIndex * 100 + index));
+    }
+    const SourceLexicalResolutionResult generatedResult{std::move(generated)};
+    for (std::size_t query = 0; query < 64; ++query) {
+      const auto random = nextDeterministicRandom(randomState);
+      SourceSpan span;
+      SourceLexicalUseKind kind;
+      if ((random & 1U) != 0) {
+        const auto& existing = generatedResult.resolutionRecords()[
+            static_cast<std::size_t>((random >> 1) % recordCount)];
+        span = existing.span;
+        kind = (random & 2U) != 0
+                   ? existing.useKind
+                   : static_cast<SourceLexicalUseKind>(
+                         (static_cast<std::uint8_t>(existing.useKind) + 1) % 7);
+      } else {
+        span = syntheticSpan(
+            static_cast<std::size_t>((random >> 1) % 64),
+            static_cast<std::uint32_t>((random >> 9) % 11 + 1),
+            static_cast<std::uint32_t>((random >> 17) % 17 + 1));
+        kind = static_cast<SourceLexicalUseKind>((random >> 25) % 7);
+      }
+      if (!indexedLookupMatchesOracle(generatedResult, span, kind)) return false;
+    }
+  }
+  return true;
 }
 
 [[nodiscard]] bool bindingFixtureTestsHold() {
@@ -421,7 +662,7 @@ graphSignature(const SourceLexicalResolutionResult& result) {
               << declaration.scope.value() << ':'
               << (declaration.binding ? declaration.binding->value() : 0) << ':'
               << declaration.valid << ';';
-  for (const auto& resolution : result.resolutions)
+  for (const auto& resolution : result.resolutionRecords())
     signature << 'R' << resolution.name << ':'
               << static_cast<int>(resolution.useKind) << ':'
               << static_cast<int>(resolution.kind) << ':'
@@ -491,7 +732,8 @@ graphSignature(const SourceLexicalResolutionResult& result) {
 } // namespace
 
 int main() {
-  if (!bindingFixtureTestsHold() || !functionFixtureTestsHold() ||
+  if (!indexedLookupOracleTestsHold() || !bindingFixtureTestsHold() ||
+      !functionFixtureTestsHold() ||
       !declarationFixtureTestsHold() || !focusedLawTestsHold() ||
       !formalLawCertificatesHold())
     return 1;

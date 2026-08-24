@@ -474,7 +474,8 @@ SourceEntryEligibility evaluateSourceEntryEligibility(
   // Capture evidence: any capture-candidate use owned by this callable. A
   // root-level callable cannot capture under the current Step 233 structure,
   // but the check reads real evidence instead of assuming.
-  for (const auto &resolution : program.analysis().program.lexical.resolutions) {
+  for (const auto &resolution :
+       program.analysis().program.lexical.resolutionRecords()) {
     if (resolution.callableOwner == record->callable &&
         resolution.kind == SourceLexicalResolutionKind::CaptureCandidate) {
       eligibility.failures.push_back(

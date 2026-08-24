@@ -2,12 +2,73 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <numeric>
 #include <optional>
+#include <tuple>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
 
 namespace dualj::source {
+
+namespace {
+
+[[nodiscard]] auto spanOrderKey(const SourceSpan& span) {
+  return std::tuple{span.begin.offset, span.begin.line, span.begin.column,
+                    span.end.offset, span.end.line, span.end.column};
+}
+
+[[nodiscard]] bool resolutionLookupKeyLess(
+    const SourceLexicalResolutionRecord& lhs,
+    const SourceLexicalResolutionRecord& rhs) {
+  const auto lhsSpan = spanOrderKey(lhs.span);
+  const auto rhsSpan = spanOrderKey(rhs.span);
+  if (lhsSpan != rhsSpan) return lhsSpan < rhsSpan;
+  return static_cast<std::uint8_t>(lhs.useKind) <
+         static_cast<std::uint8_t>(rhs.useKind);
+}
+
+[[nodiscard]] bool resolutionLookupKeyLess(
+    const SourceLexicalResolutionRecord& lhs,
+    SourceSpan rhsSpan,
+    SourceLexicalUseKind rhsKind) {
+  const auto lhsSpan = spanOrderKey(lhs.span);
+  const auto orderedRhsSpan = spanOrderKey(rhsSpan);
+  if (lhsSpan != orderedRhsSpan) return lhsSpan < orderedRhsSpan;
+  return static_cast<std::uint8_t>(lhs.useKind) <
+         static_cast<std::uint8_t>(rhsKind);
+}
+
+} // namespace
+
+SourceLexicalResolutionResult::SourceLexicalResolutionResult(
+    std::vector<SourceLexicalResolutionRecord> resolutions)
+    : resolutions_(std::move(resolutions)) {
+  finalizeResolutionLookup();
+}
+
+void SourceLexicalResolutionResult::appendResolution(
+    SourceLexicalResolutionRecord resolution) {
+  resolutions_.push_back(std::move(resolution));
+}
+
+SourceLexicalResolutionRecord&
+SourceLexicalResolutionResult::lastResolution() {
+  return resolutions_.back();
+}
+
+void SourceLexicalResolutionResult::finalizeResolutionLookup() {
+  resolutionLookupOrder_.resize(resolutions_.size());
+  std::iota(resolutionLookupOrder_.begin(), resolutionLookupOrder_.end(), 0);
+  std::sort(resolutionLookupOrder_.begin(), resolutionLookupOrder_.end(),
+            [this](std::size_t lhs, std::size_t rhs) {
+              const auto& lhsRecord = resolutions_[lhs];
+              const auto& rhsRecord = resolutions_[rhs];
+              if (resolutionLookupKeyLess(lhsRecord, rhsRecord)) return true;
+              if (resolutionLookupKeyLess(rhsRecord, lhsRecord)) return false;
+              return lhs < rhs;
+            });
+}
 
 const SourceLexicalScopeRecord*
 SourceLexicalResolutionResult::findScope(LexicalScopeId id) const {
@@ -34,10 +95,16 @@ SourceLexicalResolutionResult::findDeclarationForBinding(
 const SourceLexicalResolutionRecord*
 SourceLexicalResolutionResult::findResolution(SourceSpan span,
                                               SourceLexicalUseKind kind) const {
-  for (const auto& resolution : resolutions)
-    if (resolution.span == span && resolution.useKind == kind)
-      return &resolution;
-  return nullptr;
+  const auto found = std::lower_bound(
+      resolutionLookupOrder_.begin(), resolutionLookupOrder_.end(), span,
+      [this, kind](std::size_t resolutionIndex, SourceSpan requestedSpan) {
+        return resolutionLookupKeyLess(resolutions_[resolutionIndex],
+                                       requestedSpan, kind);
+      });
+  if (found == resolutionLookupOrder_.end()) return nullptr;
+  const auto& resolution = resolutions_[*found];
+  if (resolution.span != span || resolution.useKind != kind) return nullptr;
+  return &resolution;
 }
 
 const SourceLexicalCallableRecord*
@@ -62,7 +129,7 @@ static_assert(!std::is_same_v<semantics::BindingId,
 static_assert(!std::is_same_v<MathematicalOccurrenceId,
                               semantics::BindingId>);
 
-namespace {
+namespace detail {
 
 struct ScopeState {
   SourceLexicalScopeRecord record;
@@ -75,7 +142,7 @@ struct LookupResult {
   bool callableBoundaryCrossed = false;
 };
 
-class Resolver {
+class SourceLexicalResolutionBuilder {
 public:
   [[nodiscard]] SourceLexicalResolutionResult
   run(const SourceParseResult& parsed) {
@@ -95,6 +162,7 @@ public:
     std::uint64_t occurrence = 1;
     for (auto& descriptor : result_.mathematicalOccurrences)
       descriptor.occurrence = MathematicalOccurrenceId{occurrence++};
+    result_.finalizeResolutionLookup();
     return std::move(result_);
   }
 
@@ -289,7 +357,7 @@ private:
     }
     recordPresentation(occurrence, record.span, node.text, std::nullopt,
                        record.binding);
-    result_.resolutions.push_back(std::move(record));
+    result_.appendResolution(std::move(record));
   }
 
   void recordUse(SourceLexicalUseKind useKind,
@@ -328,7 +396,7 @@ private:
         record.kind = SourceLexicalResolutionKind::LexicalSymbol;
       }
     }
-    result_.resolutions.push_back(std::move(record));
+    result_.appendResolution(std::move(record));
   }
 
   // TYPE-FIRST 0.0.1 mutation sugar target: the SAME assignment-target
@@ -379,7 +447,7 @@ private:
             record.callableOwner, found.declaration->id});
       }
     }
-    result_.resolutions.push_back(std::move(record));
+    result_.appendResolution(std::move(record));
   }
 
   void recordAssignment(std::string_view name,
@@ -430,7 +498,7 @@ private:
             record.callableOwner, found.declaration->id});
       }
     }
-    result_.resolutions.push_back(std::move(record));
+    result_.appendResolution(std::move(record));
   }
 
   void visitFunction(const SourceSyntaxNode& node, LexicalScopeId scope) {
@@ -531,7 +599,7 @@ private:
           recordAssignment(
               node.text, quantityVariableKey(*node.quantityOccurrence),
               node.nameSpan.value_or(node.span), scope);
-          const auto& resolution = result_.resolutions.back();
+          const auto& resolution = result_.lastResolution();
           recordPresentation(*node.quantityOccurrence,
                              node.nameSpan.value_or(node.span), node.text,
                              resolution.binding, std::nullopt);
@@ -641,7 +709,7 @@ private:
                 quantityVariableKey(*node.quantityOccurrence), node.text,
                 node.span, scope);
       recordPresentation(*node.quantityOccurrence, node.span, node.text,
-                         result_.resolutions.back().binding, std::nullopt);
+                         result_.lastResolution().binding, std::nullopt);
       return;
     case SourceSyntaxKind::MathematicalElementReference:
     case SourceSyntaxKind::MathematicalIterationReference:
@@ -707,11 +775,11 @@ private:
   std::uint64_t nextOrdinal_ = 1;
 };
 
-} // namespace
+} // namespace detail
 
 SourceLexicalResolutionResult
 resolveSourceSyntaxLexically(const SourceParseResult& parsed) {
-  return Resolver{}.run(parsed);
+  return detail::SourceLexicalResolutionBuilder{}.run(parsed);
 }
 
 SourceLexicalAnalysis analyzeDualJSourceLexically(std::string_view source) {

@@ -1,6 +1,7 @@
 #ifndef DUALJ_SOURCE_SOURCELEXICALRESOLUTION_H
 #define DUALJ_SOURCE_SOURCELEXICALRESOLUTION_H
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -11,6 +12,10 @@
 #include "DualJ/Source/SourceSyntax.h"
 
 namespace dualj::source {
+
+namespace detail {
+class SourceLexicalResolutionBuilder;
+}
 
 struct LexicalScopeIdTag;
 struct LexicalDeclarationIdTag;
@@ -147,12 +152,27 @@ struct SourceLexicalCallableRecord {
 };
 
 struct SourceLexicalResolutionResult {
+  SourceLexicalResolutionResult() = default;
+  explicit SourceLexicalResolutionResult(
+      std::vector<SourceLexicalResolutionRecord> resolutions);
+  SourceLexicalResolutionResult(const SourceLexicalResolutionResult&) =
+      default;
+  SourceLexicalResolutionResult(SourceLexicalResolutionResult&&) = default;
+  SourceLexicalResolutionResult&
+  operator=(const SourceLexicalResolutionResult&) = default;
+  SourceLexicalResolutionResult&
+  operator=(SourceLexicalResolutionResult&&) = default;
+
   std::vector<SourceLexicalScopeRecord> scopes;
   std::vector<SourceLexicalDeclarationRecord> declarations;
-  std::vector<SourceLexicalResolutionRecord> resolutions;
   std::vector<SourceLexicalDiagnostic> diagnostics;
   std::vector<SourceLexicalCallableRecord> callables;
   std::vector<MathematicalPresentationDescriptor> mathematicalOccurrences;
+
+  [[nodiscard]] const std::vector<SourceLexicalResolutionRecord>&
+  resolutionRecords() const {
+    return resolutions_;
+  }
 
   [[nodiscard]] const SourceLexicalScopeRecord*
   findScope(LexicalScopeId id) const;
@@ -166,6 +186,18 @@ struct SourceLexicalResolutionResult {
   findCallable(SourceSpan functionSpan) const;
   [[nodiscard]] const MathematicalPresentationDescriptor*
   findMathematicalOccurrence(SourceSpan span) const;
+
+private:
+  friend class detail::SourceLexicalResolutionBuilder;
+
+  void appendResolution(SourceLexicalResolutionRecord resolution);
+  [[nodiscard]] SourceLexicalResolutionRecord& lastResolution();
+  void finalizeResolutionLookup();
+
+  // Canonical semantic storage remains in lexical visitation order. The
+  // sidecar stores canonical positions only and is non-semantic.
+  std::vector<SourceLexicalResolutionRecord> resolutions_;
+  std::vector<std::size_t> resolutionLookupOrder_;
 };
 
 struct SourceLexicalAnalysis {
