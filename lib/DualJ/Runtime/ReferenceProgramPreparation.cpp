@@ -669,9 +669,8 @@ private:
     if (point == nullptr || !point->after.reachable())
       failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
                       "introducing flow point unavailable");
-    for (const auto &fact : point->after.environment->bindings)
-      if (fact.core.binding == binding)
-        return fact.core.type;
+    if (const auto *fact = point->after.environment->find(binding))
+      return fact->core.type;
     failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
                     "introduced binding absent from the introducing flow point");
   }

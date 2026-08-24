@@ -909,7 +909,7 @@ assignmentBindings(const Pipeline &p, std::size_t statementIndex) {
 [[nodiscard]] DataflowEnvironment
 coreEnvironmentOf(const SourceFlowEnvironment &environment) {
   DataflowEnvironment core;
-  for (const auto &fact : environment.bindings)
+  for (const auto &fact : environment.bindings())
     core.bindings.push_back(fact.core);
   return core;
 }
@@ -978,7 +978,7 @@ bool nominalCopyTransferParity() {
   ok &= expect(sourceAfter->init == InitState::Initialized);
   ok &= expect(destAfter->init == InitState::Initialized);
   ok &= expect(destAfter->identity.kind() == IdentityState::Kind::Unknown);
-  for (const auto &fact : point->after.environment->bindings)
+  for (const auto &fact : point->after.environment->bindings())
     if (fact.core.binding == bindings->first)
       ok &= expect(
           !fact.absentCauses.contains(SourceAbsentCause::MovedFrom));
@@ -1032,7 +1032,7 @@ bool nominalMoveTransferParity() {
   ok &= expect(sourceAfter->identity.kind() == IdentityState::Kind::None);
   ok &= expect(destAfter->init == InitState::Initialized);
   bool movedCause = false;
-  for (const auto &fact : point->after.environment->bindings)
+  for (const auto &fact : point->after.environment->bindings())
     if (fact.core.binding == bindings->first &&
         fact.absentCauses.contains(SourceAbsentCause::MovedFrom))
       movedCause = true;

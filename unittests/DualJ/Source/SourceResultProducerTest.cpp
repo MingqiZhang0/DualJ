@@ -1400,7 +1400,7 @@ end
          action.guard == SourceCleanupGuardKind::CurrentValuePresent);
   bool parameterMaybeOwned = false;
   if (parameterFlow->normal.reachable())
-    for (const auto &fact : parameterFlow->normal.environment->bindings)
+    for (const auto &fact : parameterFlow->normal.environment->bindings())
       if (analysis.lexical.findDeclarationForBinding(fact.core.binding) !=
               nullptr &&
           analysis.lexical.findDeclarationForBinding(fact.core.binding)->name ==

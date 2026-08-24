@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -102,13 +103,109 @@ struct SourceBindingFlowFact {
                                    const SourceBindingFlowFact &) = default;
 };
 
-struct SourceFlowEnvironment {
-  // Canonical lexical declaration order. The core join remains
-  // semantics::joinDataflowEnvironments; this wrapper owns bounded witnesses.
-  std::vector<SourceBindingFlowFact> bindings;
+class FlowSlot {
+public:
+  [[nodiscard]] constexpr std::uint32_t value() const { return value_; }
+  friend constexpr bool operator==(FlowSlot, FlowSlot) = default;
 
-  friend constexpr bool operator==(const SourceFlowEnvironment &,
-                                   const SourceFlowEnvironment &) = default;
+private:
+  friend class SourceFlowSchema;
+  friend class FlowStateArena;
+  constexpr explicit FlowSlot(std::uint32_t value) : value_(value) {}
+  std::uint32_t value_;
+};
+
+class DomainId {
+public:
+  [[nodiscard]] constexpr std::uint32_t value() const { return value_; }
+  friend constexpr bool operator==(DomainId, DomainId) = default;
+
+private:
+  friend class FlowStateArena;
+  constexpr explicit DomainId(std::uint32_t value) : value_(value) {}
+  std::uint32_t value_;
+};
+
+class PageId {
+public:
+  [[nodiscard]] constexpr std::uint32_t value() const { return value_; }
+  friend constexpr bool operator==(PageId, PageId) = default;
+
+private:
+  friend class FlowStateArena;
+  constexpr explicit PageId(std::uint32_t value) : value_(value) {}
+  std::uint32_t value_;
+};
+
+class StateRootId {
+public:
+  [[nodiscard]] constexpr std::uint32_t value() const { return value_; }
+  friend constexpr bool operator==(StateRootId, StateRootId) = default;
+
+private:
+  friend class FlowStateArena;
+  constexpr explicit StateRootId(std::uint32_t value) : value_(value) {}
+  std::uint32_t value_;
+};
+
+class FlowStateId {
+public:
+  [[nodiscard]] constexpr std::uint32_t value() const { return value_; }
+  friend constexpr bool operator==(FlowStateId, FlowStateId) = default;
+
+private:
+  friend class FlowStateArena;
+  friend class SourceFlowEnvironment;
+  constexpr explicit FlowStateId(std::uint32_t value) : value_(value) {}
+  std::uint32_t value_;
+};
+
+class SourceFlowSchema;
+class FlowStateArena;
+
+class SourceFlowEnvironment {
+public:
+  SourceFlowEnvironment();
+  explicit SourceFlowEnvironment(std::vector<SourceBindingFlowFact> bindings);
+
+  SourceFlowEnvironment(const SourceFlowEnvironment &) = default;
+  SourceFlowEnvironment(SourceFlowEnvironment &&) noexcept = default;
+  SourceFlowEnvironment &operator=(const SourceFlowEnvironment &) = default;
+  SourceFlowEnvironment &operator=(SourceFlowEnvironment &&) noexcept = default;
+  ~SourceFlowEnvironment() = default;
+
+  // Canonical lexical declaration order. Materialization is a cold
+  // compatibility/debug operation; production point snapshots retain only the
+  // compact state identity below.
+  [[nodiscard]] std::vector<SourceBindingFlowFact> bindings() const;
+  [[nodiscard]] std::size_t size() const;
+  [[nodiscard]] bool empty() const { return size() == 0; }
+  [[nodiscard]] const SourceBindingFlowFact *
+  find(semantics::BindingId binding) const;
+  [[nodiscard]] bool contains(semantics::BindingId binding) const;
+
+  // Persistent updates replace this handle with a newly allocated immutable
+  // state. Full semantic equality is tested first; a no-op preserves the exact
+  // FlowStateId.
+  void set(SourceBindingFlowFact fact);
+  void project(std::span<const semantics::BindingId> retained);
+
+  [[nodiscard]] FlowStateId stateId() const { return state_; }
+  [[nodiscard]] DomainId domainId() const;
+
+  friend bool operator==(const SourceFlowEnvironment &,
+                         const SourceFlowEnvironment &);
+
+private:
+  friend class FlowStateArena;
+  SourceFlowEnvironment(FlowStateArena *arena, FlowStateId state,
+                        std::shared_ptr<FlowStateArena> owner = {});
+
+  FlowStateArena *arena_;
+  FlowStateId state_;
+  // Non-empty only for a standalone/publicly constructed environment. The
+  // production FunctionResult owns its one arena at result level.
+  std::shared_ptr<FlowStateArena> standaloneOwner_;
 };
 
 struct SourceNormalFlow {
@@ -290,6 +387,10 @@ struct SourceLoopFixedPointRecord {
 };
 
 struct SourceControlFlowFunctionResult {
+  // Declared first so it is destroyed last: every non-owning environment
+  // handle below remains backed for its complete lifetime. Individual
+  // pages/roots never carry shared ownership.
+  std::shared_ptr<FlowStateArena> flowStateArena;
   LexicalCallableId callable{0};
   SourceSpan span;
   SourceNormalFlow normal;

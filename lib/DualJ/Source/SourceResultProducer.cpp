@@ -691,10 +691,7 @@ private:
     const auto *point = frame.flow->findFlowPoint(node.span, node.kind);
     if (point == nullptr || !point->before.reachable())
       return nullptr;
-    for (const auto &fact : point->before.environment->bindings)
-      if (fact.core.binding == binding)
-        return &fact;
-    return nullptr;
+    return point->before.environment->find(binding);
   }
 
   [[nodiscard]] bool flowAssignmentAccepted(const SourceSyntaxNode &node,
@@ -705,10 +702,8 @@ private:
     const auto *point = frame.flow->findFlowPoint(node.span, node.kind);
     if (point == nullptr || !point->after.reachable())
       return false;
-    for (const auto &fact : point->after.environment->bindings)
-      if (fact.core.binding == binding)
-        return fact.core.init == InitState::Initialized;
-    return false;
+    const auto *fact = point->after.environment->find(binding);
+    return fact != nullptr && fact->core.init == InitState::Initialized;
   }
 
   [[nodiscard]] BindingId newBinding(Frame &frame) {
@@ -1056,7 +1051,7 @@ private:
     if (frame.flow == nullptr || !frame.flow->normal.reachable())
       return {};
     std::vector<SourceBindingStateSnapshot> snapshots;
-    for (const auto &flow : frame.flow->normal.environment->bindings) {
+    for (const auto &flow : frame.flow->normal.environment->bindings()) {
       const auto *declaration =
           lexical_.findDeclarationForBinding(flow.core.binding);
       if (declaration == nullptr || declaration->scope != frame.lexicalRoot)

@@ -158,9 +158,8 @@ binding(const SourceFlowEnvironment &environment,
   for (const auto &declaration : lexical.declarations) {
     if (declaration.name != name || !declaration.binding.has_value())
       continue;
-    for (const auto &fact : environment.bindings)
-      if (fact.core.binding == *declaration.binding)
-        return &fact;
+    if (const auto *fact = environment.find(*declaration.binding))
+      return fact;
   }
   return nullptr;
 }
@@ -368,14 +367,58 @@ end
       !expect(joinSourceNormalFlowsIntrinsicOnly(reachable, bottom).environment ==
               reachable.environment))
     return false;
+  auto noOp = states[2];
+  const auto beforeNoOp = noOp.stateId();
+  noOp.set(*noOp.find(BindingId{1}));
+  if (!expect(noOp.stateId() == beforeNoOp))
+    return false;
+  auto changed = noOp;
+  auto changedFact = *changed.find(BindingId{1});
+  changedFact.core.identity = IdentityState::exact(ValueInstanceId{99});
+  changed.set(changedFact);
+  if (!expect(changed.stateId() != noOp.stateId()) ||
+      !expect(noOp.find(BindingId{1})->core.identity ==
+              IdentityState::exact(ValueInstanceId{1})))
+    return false;
+  auto inactive = noOp;
+  inactive.project(std::span<const BindingId>{});
+  if (!expect(inactive.domainId() != noOp.domainId()) ||
+      !expect(inactive.find(BindingId{1}) == nullptr) ||
+      !expect(inactive != noOp))
+    return false;
   auto missing = states.front();
-  missing.bindings.clear();
+  missing = SourceFlowEnvironment{std::vector<SourceBindingFlowFact>{}};
   auto wrongType = states.front();
-  wrongType.bindings.front().core.type = MvmTypeKind::Int64;
+  auto wrongBindings = wrongType.bindings();
+  wrongBindings.front().core.type = MvmTypeKind::Int64;
+  wrongType = SourceFlowEnvironment{std::move(wrongBindings)};
   return expect(!joinSourceFlowEnvironmentsIntrinsicOnly(states.front(), missing)
                      .has_value()) &&
          expect(!joinSourceFlowEnvironmentsIntrinsicOnly(states.front(), wrongType)
                      .has_value());
+}
+
+[[nodiscard]] bool resultArenaLifetimeLawsHold() {
+  auto makeEscaped = [] {
+    auto analysis = analyze(
+        "function retained(Float64 p) -> Float64\n  x = p\n  x\nend\n");
+    const auto *result = function(analysis, "retained");
+    std::optional<BindingId> binding;
+    for (const auto &declaration : analysis.lexical.declarations)
+      if (declaration.name == "x" && declaration.binding.has_value())
+        binding = declaration.binding;
+    return std::pair{*result, *binding};
+  };
+  auto [escaped, binding] = makeEscaped();
+  if (!expect(escaped.normal.reachable()) ||
+      !expect(escaped.normal.environment->find(binding) != nullptr))
+    return false;
+  auto copied = escaped;
+  escaped = SourceControlFlowFunctionResult{};
+  if (!expect(copied.normal.environment->find(binding) != nullptr))
+    return false;
+  auto moved = std::move(copied);
+  return expect(moved.normal.environment->find(binding) != nullptr);
 }
 
 [[nodiscard]] bool fixtureCasesHold() {
@@ -1278,7 +1321,8 @@ int main() {
   double largeMs = 0.0;
   std::size_t largeSourceBytes = 0;
   std::size_t largeMaximumLoopIterations = 0;
-  if (!sourceEnvironmentLawsHold() || !cleanupGuardLawsHold() ||
+  if (!sourceEnvironmentLawsHold() || !resultArenaLifetimeLawsHold() ||
+      !cleanupGuardLawsHold() ||
       !fixtureCasesHold() || !branchCasesHold() ||
       !postJoinAndCleanupCasesHold() || !loopCasesHold() ||
       !nominalLoopContextCasesHold() ||

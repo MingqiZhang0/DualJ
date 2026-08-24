@@ -1879,10 +1879,7 @@ void collectAssignments(const SourceSyntaxNode& node,
 
 [[nodiscard]] const SourceBindingFlowFact*
 factOf(const SourceFlowEnvironment& environment, BindingId binding) {
-  for (const auto& fact : environment.bindings)
-    if (fact.core.binding == binding)
-      return &fact;
-  return nullptr;
+  return environment.find(binding);
 }
 
 [[nodiscard]] std::optional<BindingId>
@@ -2424,21 +2421,21 @@ bool authorityCoordinateSubstitutionAudit() {
   SourceControlFlowFunctionResult forged;
   forged.callable = LexicalCallableId{1};
   forged.span = SourceSpan{};
-  SourceFlowEnvironment forgedEnv;
-  forgedEnv.bindings.push_back(SourceBindingFlowFact{
-      DataflowBindingFact{BindingId{1}, floatType,
-                          InitState::Initialized,
-                          IdentityState::exact(ValueInstanceId{7})},
-      SourceAbsentCauseSummary{}, SourceSpan{},
-      SourceOwnershipFlowState::Owned, IdentityState::unknown(),
-      CallCapabilityValidity::Valid});
-  forgedEnv.bindings.push_back(SourceBindingFlowFact{
-      DataflowBindingFact{BindingId{2}, floatType,
-                          InitState::Initialized,
-                          IdentityState::exact(ValueInstanceId{10})},
-      SourceAbsentCauseSummary{}, SourceSpan{},
-      SourceOwnershipFlowState::Owned, IdentityState::unknown(),
-      CallCapabilityValidity::Valid});
+  SourceFlowEnvironment forgedEnv{std::vector<SourceBindingFlowFact>{
+      SourceBindingFlowFact{
+          DataflowBindingFact{BindingId{1}, floatType,
+                              InitState::Initialized,
+                              IdentityState::exact(ValueInstanceId{7})},
+          SourceAbsentCauseSummary{}, SourceSpan{},
+          SourceOwnershipFlowState::Owned, IdentityState::unknown(),
+          CallCapabilityValidity::Valid},
+      SourceBindingFlowFact{
+          DataflowBindingFact{BindingId{2}, floatType,
+                              InitState::Initialized,
+                              IdentityState::exact(ValueInstanceId{10})},
+          SourceAbsentCauseSummary{}, SourceSpan{},
+          SourceOwnershipFlowState::Owned, IdentityState::unknown(),
+          CallCapabilityValidity::Valid}}};
   forged.flowPoints.push_back(SourceFlowPoint{
       SourceSyntaxKind::Assignment, nodesA[0]->span,
       SourceNormalFlow::reachable(forgedEnv),

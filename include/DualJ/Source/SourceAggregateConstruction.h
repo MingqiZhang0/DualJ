@@ -173,10 +173,7 @@ currentPointFact(const SourceControlFlowFunctionResult& flow,
   const auto* point = flow.findFlowPoint(current.span, current.kind);
   if (point == nullptr || !point->before.reachable())
     return nullptr;
-  for (const auto& fact : point->before.environment->bindings)
-    if (fact.core.binding == binding)
-      return &fact;
-  return nullptr;
+  return point->before.environment->find(binding);
 }
 
 } // namespace detail
