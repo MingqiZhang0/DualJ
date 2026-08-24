@@ -53,9 +53,11 @@ comparison := additive (("<" | "<=" | ">" | ">=") additive)*
 
 `>` and `>=` have exactly the same operand legality, engine capability, and
 evaluation-order authority as `<` and `<=`. Their AST children remain
-`[lhs, rhs]`; swapping operands is prohibited. Float64 execution uses direct
-IEEE `>` and `>=`, never logical negation of another comparison, so NaN remains
-unordered.
+`[lhs, rhs]`; the compiler never swaps operands. Source authors may choose the
+obviously equivalent orientation for a literal threshold and a simple value,
+but that readability choice creates no authority to reorder arbitrary
+expressions. Float64 execution uses direct IEEE `>` and `>=`, never logical
+negation of another comparison, so NaN remains unordered.
 
 Prefix negation is a true unary expression:
 
@@ -118,6 +120,12 @@ end
 Canonical 0.0.2 source uses:
 
 - four spaces per indentation level and no tabs;
+- the inspected value on the left of a simple literal threshold comparison,
+  such as `temperature > 0.5` rather than `0.5 < temperature`;
+- `elseif` when an `else` branch consists solely of the next `if` in the
+  same logical chain;
+- true unary spelling for negative Int64 and Float64 literals, such as `-50`
+  and `-2.5`;
 - an approximate 100-column target;
 - one item per line in a multiline parenthesized list;
 - a trailing comma in multiline parameter, argument, and construction lists;
@@ -135,6 +143,22 @@ Int64 momentumSquared = (
 )
 ```
 
+```duj
+if temperature > 0.5
+    print("#")
+elseif temperature > 0.15
+    print("O")
+else
+    print(" ")
+end
+```
+
+Comparison orientation is a source-readability rule only. It does not permit
+swapping calls, mutations, ownership-sensitive operands, or other expressions
+whose evaluation order may be observable. Similarly, `0.0 - expression` is
+not mechanically interchangeable with `-expression`: Float64 signed-zero
+behavior must remain exact.
+
 The column count is a target, not a semantic limit. A String or interpolated
 String literal that cannot be split without changing program bytes may exceed
 it. No `dualj fmt` command is introduced by this campaign; these rules are the
@@ -150,3 +174,5 @@ imports, generics, lambdas, or continuation outside approved parentheses.
 
 The complete tracked-source classification is recorded in
 `docs/research/SOURCE_ERGONOMICS_TRACKED_SOURCE_AUDIT.md`.
+The follow-up adoption disposition is recorded in
+`docs/research/MODERN_SOURCE_ADOPTION_AUDIT.md`.

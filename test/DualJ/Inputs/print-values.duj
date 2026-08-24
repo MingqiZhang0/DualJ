@@ -1,6 +1,6 @@
 function main() -> Unit
     print(42)
-    println(0 - 7)
+    println(-7)
     print(true)
     println(false)
     print("hello")

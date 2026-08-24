@@ -12,7 +12,7 @@ function triangleArea(
     Float64 twiceArea = term1 + term2 + term3
 
     if twiceArea < 0.0
-        (0.0 - twiceArea) / 2.0
+        -twiceArea / 2.0
     else
         twiceArea / 2.0
     end

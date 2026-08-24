@@ -168,10 +168,10 @@ int main() {
   // 15.8 an empty print between output contributes nothing.
   expectOutput("    print(\"A\")\n    print(\"\")\n    print(\"B\")", "AB");
 
-  // 16 value presentation through print: Int64 and Bool. (The grammar
-  // has no negative literals; 0 - 7 is the Int64 subtraction.)
+  // 16 value presentation through print: Int64 and Bool, including
+  // canonical unary-minus spelling.
   expectOutput("    print(42)", "42");
-  expectOutput("    println(0 - 7)", "-7\n");
+  expectOutput("    println(-7)", "-7\n");
   expectOutput("    print(true)", "true");
   expectOutput("    println(false)", "false\n");
 

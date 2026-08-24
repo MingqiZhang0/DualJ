@@ -1,5 +1,5 @@
 function main() -> Unit
-    while Int64 i = 5; 0 < i
+    while Int64 i = 5; i > 0
         println(i)
         i--
     end

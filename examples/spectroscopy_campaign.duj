@@ -46,7 +46,7 @@ end
 
 function absFloat(Float64 value) -> Float64
     if value < 0.0
-        0.0 - value
+        -value
     else
         value
     end
@@ -63,12 +63,10 @@ end
 function clampUnit(Float64 value) -> Float64
     if value < 0.0
         0.0
+    elseif value > 1.0
+        1.0
     else
-        if 1.0 < value
-            1.0
-        else
-            value
-        end
+        value
     end
 end
 
@@ -86,11 +84,11 @@ function temperatureAcceptable(Float64 value, Float64 target) -> Bool
 end
 
 function coherenceAcceptable(Float64 value) -> Bool
-    0.35 <= value
+    value >= 0.35
 end
 
 function enoughAtoms(Int64 atoms) -> Bool
-    120 <= atoms
+    atoms >= 120
 end
 
 function buildConfig() -> ExperimentConfig
@@ -110,15 +108,13 @@ function calibrationFromReference(
 ) -> Calibration ? String! ? Bool!
     if reference < 0.0
         "negative calibration reference"
+    elseif \\omega < 0.0
+        true
     else
-        if \\omega < 0.0
-            true
-        else
-            Float64 offset = reference * 0.05
-            Float64 gain = 1.0 + \\omega * 0.02
-            Float64 confidence = 0.90
-            Calibration(offset=offset,gain=gain,confidence=confidence,usable=true)
-        end
+        Float64 offset = reference * 0.05
+        Float64 gain = 1.0 + \\omega * 0.02
+        Float64 confidence = 0.90
+        Calibration(offset=offset,gain=gain,confidence=confidence,usable=true)
     end
 end
 
@@ -176,16 +172,12 @@ end
 function validatePulse(PulsePlan pulse, ExperimentConfig config) -> PulsePlan ? String! ? Bool!
     if pulse.duration < 0.0
         "pulse duration is negative"
+    elseif pulse.amplitude < 0.0
+        "pulse amplitude is negative"
+    elseif withinLimit(pulse.detuning, config.maximumDetuning)
+        pulse
     else
-        if pulse.amplitude < 0.0
-            "pulse amplitude is negative"
-        else
-            if withinLimit(pulse.detuning, config.maximumDetuning)
-                pulse
-            else
-                true
-            end
-        end
+        true
     end
 end
 
@@ -266,22 +258,20 @@ end
 function loadSample(Int64 shot, Float64 \\psi) -> AtomSample ? String! ? Bool!
     if shot == 4
         "vacuum interlock interrupted loading"
+    elseif shot == 9
+        true
     else
-        if shot == 9
-            true
-        else
-            Int64 atoms = atomCountForShot(shot)
-            Float64 temperature = initialTemperatureForShot(shot) + \\psi * 0.10
-            Float64 coherence = initialCoherenceForShot(shot)
-            Float64 population = 0.82
-            AtomSample(
-                atomCount = atoms,
-                temperature = temperature,
-                coherence = coherence,
-                population = population,
-                prepared = false,
-            )
-        end
+        Int64 atoms = atomCountForShot(shot)
+        Float64 temperature = initialTemperatureForShot(shot) + \\psi * 0.10
+        Float64 coherence = initialCoherenceForShot(shot)
+        Float64 population = 0.82
+        AtomSample(
+            atomCount = atoms,
+            temperature = temperature,
+            coherence = coherence,
+            population = population,
+            prepared = false,
+        )
     end
 end
 
@@ -438,7 +428,7 @@ end
 function integerQualityScore(Measurement measurement) -> Int64
     Int64 score = 50
 
-    if 0.60 <= measurement.coherenceEstimate
+    if measurement.coherenceEstimate >= 0.60
         score += 20
     end
 
@@ -446,7 +436,7 @@ function integerQualityScore(Measurement measurement) -> Int64
         score += 20
     end
 
-    if 180 <= measurement.detectedAtoms
+    if measurement.detectedAtoms >= 180
         score += 10
     end
 
@@ -470,12 +460,10 @@ function classifyMeasurement(
         else
             floatingDiagnosticScore(measurement, \\Delta)
         end
+    elseif measurement.coherenceEstimate < 0.30
+        true
     else
-        if measurement.coherenceEstimate < 0.30
-            true
-        else
-            "measurement rejected by quality gate"
-        end
+        "measurement rejected by quality gate"
     end
 end
 
@@ -521,7 +509,7 @@ end
 function deterministicSelfCheck() -> Unit
     println("self check")
 
-    if absFloat(0.0 - 3.5) == 3.5
+    if absFloat(-3.5) == 3.5
         println("abs OK")
     else
         println("abs failed")

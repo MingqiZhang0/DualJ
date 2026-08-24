@@ -17,12 +17,10 @@ end
 function triple(Int64 mode) -> Measurement ? String! ? Bool!
     if mode == 0
         Measurement(value=7)
+    elseif mode == 1
+        "failed"
     else
-        if mode == 1
-            "failed"
-        else
-            false
-        end
+        false
     end
 end
 

@@ -5,12 +5,10 @@ end
 function prepare(Int64 \\psi, Bool textError, Bool flagError) -> Int64 ? String! ? Bool!
     if textError
         "psi preparation failed"
+    elseif flagError
+        true
     else
-        if flagError
-            true
-        else
-            \\psi + 1
-        end
+        \\psi + 1
     end
 end
 
@@ -27,16 +25,12 @@ end
 function wide(consuming Pair pair, Int64 \\psi, Int64 mode) -> Int64 ? String! ? Bool! ? Float64
     if mode == 0
         pair.left + pair.right + \\psi
+    elseif mode == 1
+        "wide String error"
+    elseif mode == 2
+        true
     else
-        if mode == 1
-            "wide String error"
-        else
-            if mode == 2
-                true
-            else
-                3.5
-            end
-        end
+        3.5
     end
 end
 

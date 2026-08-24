@@ -37,7 +37,7 @@ function printSourceEnergyLevelProcess() -> Unit
     println("The nominal 662 keV gamma is produced by a nuclear de-excitation in the source system.")
     println("The discrete energy-level change belongs to the source nucleus.")
     println("In this model the released transition energy becomes the incident gamma-photon energy.")
-    println($"Nominal transition energy [eV]: {662000}")
+    println($"Nominal transition energy [eV]: {662_000}")
     println("The later Compton collision is different: the recoil electron receives continuous kinetic energy.")
     println("Therefore the Compton event is not modeled as a discrete electron energy-level jump.")
 end
@@ -107,38 +107,34 @@ end
 function dividePositive(Int64 numerator, Int64 denominator) -> Int64 ? String!
     if numerator < 0
         "dividePositive requires a nonnegative numerator"
+    elseif denominator == 0
+        "division by zero"
+    elseif denominator < 0
+        "dividePositive requires a positive denominator"
     else
-        if denominator == 0
-            "division by zero"
-        else
-            if denominator < 0
-                "dividePositive requires a positive denominator"
-            else
-                Int64 quotient = 0
-                Int64 remainder = numerator
+        Int64 quotient = 0
+        Int64 remainder = numerator
 
-                while denominator <= remainder
-                    Int64 chunk = denominator
-                    Int64 multiple = 1
+        while denominator <= remainder
+            Int64 chunk = denominator
+            Int64 multiple = 1
 
-                    while chunk + chunk <= remainder
-                        chunk += chunk
-                        multiple += multiple
-                    end
-
-                    remainder -= chunk
-                    quotient += multiple
-                end
-
-                quotient
+            while chunk + chunk <= remainder
+                chunk += chunk
+                multiple += multiple
             end
+
+            remainder -= chunk
+            quotient += multiple
         end
+
+        quotient
     end
 end
 
 function absoluteInt(Int64 value) -> Int64
     if value < 0
-        0 - value
+        -value
     else
         value
     end
@@ -155,105 +151,73 @@ end
 function integerSqrt(Int64 value) -> Int64 ? String!
     if value < 0
         "integer square root requires a nonnegative input"
+    elseif value == 0
+        0
     else
-        if value == 0
-            0
-        else
-            Int64 x = value
-            Int64 y = try dividePositive(x + 1, 2)
+        Int64 x = value
+        Int64 y = try dividePositive(x + 1, 2)
 
-            while y < x
-                x = y
-                Int64 quotient = try dividePositive(value, x)
-                y = try dividePositive(x + quotient, 2)
-            end
-
-            x
+        while y < x
+            x = y
+            Int64 quotient = try dividePositive(value, x)
+            y = try dividePositive(x + quotient, 2)
         end
+
+        x
     end
 end
 
 function oneMinusCosMicros(Int64 angleDeg) -> Int64 ? String!
     if angleDeg == 30
-        133975
+        133_975
+    elseif angleDeg == 60
+        500_000
+    elseif angleDeg == 90
+        1_000_000
+    elseif angleDeg == 120
+        1_500_000
+    elseif angleDeg == 150
+        1_866_025
+    elseif angleDeg == 180
+        2_000_000
     else
-        if angleDeg == 60
-            500000
-        else
-            if angleDeg == 90
-                1000000
-            else
-                if angleDeg == 120
-                    1500000
-                else
-                    if angleDeg == 150
-                        1866025
-                    else
-                        if angleDeg == 180
-                            2000000
-                        else
-                            "supported photon angles are 30, 60, 90, 120, 150, and 180 degrees"
-                        end
-                    end
-                end
-            end
-        end
+        "supported photon angles are 30, 60, 90, 120, 150, and 180 degrees"
     end
 end
 
 function cosineMicros(Int64 angleDeg) -> Int64 ? String!
     if angleDeg == 30
-        866025
+        866_025
+    elseif angleDeg == 60
+        500_000
+    elseif angleDeg == 90
+        0
+    elseif angleDeg == 120
+        -500_000
+    elseif angleDeg == 150
+        -866_025
+    elseif angleDeg == 180
+        -1_000_000
     else
-        if angleDeg == 60
-            500000
-        else
-            if angleDeg == 90
-                0
-            else
-                if angleDeg == 120
-                    0 - 500000
-                else
-                    if angleDeg == 150
-                        0 - 866025
-                    else
-                        if angleDeg == 180
-                            0 - 1000000
-                        else
-                            "cosine table does not contain this photon angle"
-                        end
-                    end
-                end
-            end
-        end
+        "cosine table does not contain this photon angle"
     end
 end
 
 function sineMicros(Int64 angleDeg) -> Int64 ? String!
     if angleDeg == 30
-        500000
+        500_000
+    elseif angleDeg == 60
+        866_025
+    elseif angleDeg == 90
+        1_000_000
+    elseif angleDeg == 120
+        866_025
+    elseif angleDeg == 150
+        500_000
+    elseif angleDeg == 180
+        0
     else
-        if angleDeg == 60
-            866025
-        else
-            if angleDeg == 90
-                1000000
-            else
-                if angleDeg == 120
-                    866025
-                else
-                    if angleDeg == 150
-                        500000
-                    else
-                        if angleDeg == 180
-                            0
-                        else
-                            "sine table does not contain this photon angle"
-                        end
-                    end
-                end
-            end
-        end
+        "sine table does not contain this photon angle"
     end
 end
 
@@ -264,51 +228,39 @@ function scaledSignedProduct(
 ) -> Int64 ? String!
     if magnitude < 0
         "scaledSignedProduct requires a nonnegative magnitude"
+    elseif signedScaleValue < 0
+        Int64 positiveScaleValue = -signedScaleValue
+        Int64 positiveResult = try dividePositive(magnitude * positiveScaleValue, scale)
+        -positiveResult
     else
-        if signedScaleValue < 0
-            Int64 positiveScaleValue = 0 - signedScaleValue
-            Int64 positiveResult = try dividePositive(magnitude * positiveScaleValue, scale)
-            0 - positiveResult
-        else
-            try dividePositive(magnitude * signedScaleValue, scale)
-        end
+        try dividePositive(magnitude * signedScaleValue, scale)
     end
 end
 
 function electronRecoilAngleDeg(Int64 photonAngleDeg) -> Int64 ? String!
     if photonAngleDeg == 30
         58
+    elseif photonAngleDeg == 60
+        37
+    elseif photonAngleDeg == 90
+        24
+    elseif photonAngleDeg == 120
+        14
+    elseif photonAngleDeg == 150
+        7
+    elseif photonAngleDeg == 180
+        0
     else
-        if photonAngleDeg == 60
-            37
-        else
-            if photonAngleDeg == 90
-                24
-            else
-                if photonAngleDeg == 120
-                    14
-                else
-                    if photonAngleDeg == 150
-                        7
-                    else
-                        if photonAngleDeg == 180
-                            0
-                        else
-                            "electron-angle table does not contain this photon angle"
-                        end
-                    end
-                end
-            end
-        end
+        "electron-angle table does not contain this photon angle"
     end
 end
 
 function calculateAtAngleV2(Int64 angleDeg) -> ScatteringResultV2 ? String!
-    Int64 incidentEnergyEv = 662000
-    Int64 electronRestEnergyEv = 511000
-    Int64 trigScale = 1000000
-    Int64 hcEvFm = 1239841984
-    Int64 comptonWavelengthFm = 2426
+    Int64 incidentEnergyEv = 662_000
+    Int64 electronRestEnergyEv = 511_000
+    Int64 trigScale = 1_000_000
+    Int64 hcEvFm = 1_239_841_984
+    Int64 comptonWavelengthFm = 2_426
 
     Int64 oneMinusCos = try oneMinusCosMicros(angleDeg)
     Int64 cosMicro = try cosineMicros(angleDeg)
@@ -346,7 +298,7 @@ function calculateAtAngleV2(Int64 angleDeg) -> ScatteringResultV2 ? String!
     )
 
     Int64 electronPxEvC = incidentEnergyEv - scatteredPhotonPxEvC
-    Int64 electronPyEvC = 0 - scatteredPhotonPyEvC
+    Int64 electronPyEvC = -scatteredPhotonPyEvC
 
     Int64 electronVectorMomentumSquared = (
         electronPxEvC * electronPxEvC

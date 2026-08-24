@@ -2,5 +2,5 @@ function main() -> Unit
     Int64 n = 42
     Float64 d = approx.float64(n)
     println(d)
-    print(approx.float32(16777217))
+    print(approx.float32(16_777_217))
 end

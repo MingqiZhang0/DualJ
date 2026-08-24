@@ -100,7 +100,7 @@ end
 
 function absFloat(Float64 value) -> Float64
     if value < 0.0
-        0.0 - value
+        -value
     else
         value
     end
@@ -117,12 +117,10 @@ end
 function clampUnit(Float64 value) -> Float64
     if value < 0.0
         0.0
+    elseif value > 1.0
+        1.0
     else
-        if 1.0 < value
-            1.0
-        else
-            value
-        end
+        value
     end
 end
 
@@ -140,11 +138,11 @@ function temperatureAcceptable(Float64 value, Float64 target) -> Bool
 end
 
 function coherenceAcceptable(Float64 value) -> Bool
-    0.35 <= value
+    value >= 0.35
 end
 
 function enoughAtoms(Int64 atoms) -> Bool
-    120 <= atoms
+    atoms >= 120
 end
 
 function buildConfig() -> ExperimentConfig
@@ -164,15 +162,13 @@ function calibrationFromReference(
 ) -> Calibration ? String! ? Bool!
     if reference < 0.0
         "negative calibration reference"
+    elseif \\omega < 0.0
+        true
     else
-        if \\omega < 0.0
-            true
-        else
-            Float64 offset = reference * 0.05
-            Float64 gain = 1.0 + \\omega * 0.02
-            Float64 confidence = 0.90
-            Calibration(offset=offset,gain=gain,confidence=confidence,usable=true)
-        end
+        Float64 offset = reference * 0.05
+        Float64 gain = 1.0 + \\omega * 0.02
+        Float64 confidence = 0.90
+        Calibration(offset=offset,gain=gain,confidence=confidence,usable=true)
     end
 end
 
@@ -230,16 +226,12 @@ end
 function validatePulse(PulsePlan pulse, ExperimentConfig config) -> PulsePlan ? String! ? Bool!
     if pulse.duration < 0.0
         "pulse duration is negative"
+    elseif pulse.amplitude < 0.0
+        "pulse amplitude is negative"
+    elseif withinLimit(pulse.detuning, config.maximumDetuning)
+        pulse
     else
-        if pulse.amplitude < 0.0
-            "pulse amplitude is negative"
-        else
-            if withinLimit(pulse.detuning, config.maximumDetuning)
-                pulse
-            else
-                true
-            end
-        end
+        true
     end
 end
 
@@ -320,22 +312,20 @@ end
 function loadSample(Int64 shot, Float64 \\psi) -> AtomSample ? String! ? Bool!
     if shot == 4
         "vacuum interlock interrupted loading"
+    elseif shot == 9
+        true
     else
-        if shot == 9
-            true
-        else
-            Int64 atoms = atomCountForShot(shot)
-            Float64 temperature = initialTemperatureForShot(shot) + \\psi * 0.10
-            Float64 coherence = initialCoherenceForShot(shot)
-            Float64 population = 0.82
-            AtomSample(
-                atomCount = atoms,
-                temperature = temperature,
-                coherence = coherence,
-                population = population,
-                prepared = false,
-            )
-        end
+        Int64 atoms = atomCountForShot(shot)
+        Float64 temperature = initialTemperatureForShot(shot) + \\psi * 0.10
+        Float64 coherence = initialCoherenceForShot(shot)
+        Float64 population = 0.82
+        AtomSample(
+            atomCount = atoms,
+            temperature = temperature,
+            coherence = coherence,
+            population = population,
+            prepared = false,
+        )
     end
 end
 
@@ -492,7 +482,7 @@ end
 function integerQualityScore(Measurement measurement) -> Int64
     Int64 score = 50
 
-    if 0.60 <= measurement.coherenceEstimate
+    if measurement.coherenceEstimate >= 0.60
         score += 20
     end
 
@@ -500,7 +490,7 @@ function integerQualityScore(Measurement measurement) -> Int64
         score += 20
     end
 
-    if 180 <= measurement.detectedAtoms
+    if measurement.detectedAtoms >= 180
         score += 10
     end
 
@@ -524,12 +514,10 @@ function classifyMeasurement(
         else
             floatingDiagnosticScore(measurement, \\Delta)
         end
+    elseif measurement.coherenceEstimate < 0.30
+        true
     else
-        if measurement.coherenceEstimate < 0.30
-            true
-        else
-            "measurement rejected by quality gate"
-        end
+        "measurement rejected by quality gate"
     end
 end
 
@@ -575,7 +563,7 @@ end
 function deterministicSelfCheck() -> Unit
     println("self check")
 
-    if absFloat(0.0 - 3.5) == 3.5
+    if absFloat(-3.5) == 3.5
         println("abs OK")
     else
         println("abs failed")
@@ -775,7 +763,7 @@ function printSourceEnergyLevelProcess() -> Unit
     println("The nominal 662 keV gamma is produced by a nuclear de-excitation in the source system.")
     println("The discrete energy-level change belongs to the source nucleus.")
     println("In this model the released transition energy becomes the incident gamma-photon energy.")
-    println($"Nominal transition energy [eV]: {662000}")
+    println($"Nominal transition energy [eV]: {662_000}")
     println("The later Compton collision is different: the recoil electron receives continuous kinetic energy.")
     println("Therefore the Compton event is not modeled as a discrete electron energy-level jump.")
 end
@@ -845,38 +833,34 @@ end
 function dividePositive(Int64 numerator, Int64 denominator) -> Int64 ? String!
     if numerator < 0
         "dividePositive requires a nonnegative numerator"
+    elseif denominator == 0
+        "division by zero"
+    elseif denominator < 0
+        "dividePositive requires a positive denominator"
     else
-        if denominator == 0
-            "division by zero"
-        else
-            if denominator < 0
-                "dividePositive requires a positive denominator"
-            else
-                Int64 quotient = 0
-                Int64 remainder = numerator
+        Int64 quotient = 0
+        Int64 remainder = numerator
 
-                while denominator <= remainder
-                    Int64 chunk = denominator
-                    Int64 multiple = 1
+        while denominator <= remainder
+            Int64 chunk = denominator
+            Int64 multiple = 1
 
-                    while chunk + chunk <= remainder
-                        chunk += chunk
-                        multiple += multiple
-                    end
-
-                    remainder -= chunk
-                    quotient += multiple
-                end
-
-                quotient
+            while chunk + chunk <= remainder
+                chunk += chunk
+                multiple += multiple
             end
+
+            remainder -= chunk
+            quotient += multiple
         end
+
+        quotient
     end
 end
 
 function absoluteInt(Int64 value) -> Int64
     if value < 0
-        0 - value
+        -value
     else
         value
     end
@@ -893,105 +877,73 @@ end
 function integerSqrt(Int64 value) -> Int64 ? String!
     if value < 0
         "integer square root requires a nonnegative input"
+    elseif value == 0
+        0
     else
-        if value == 0
-            0
-        else
-            Int64 x = value
-            Int64 y = try dividePositive(x + 1, 2)
+        Int64 x = value
+        Int64 y = try dividePositive(x + 1, 2)
 
-            while y < x
-                x = y
-                Int64 quotient = try dividePositive(value, x)
-                y = try dividePositive(x + quotient, 2)
-            end
-
-            x
+        while y < x
+            x = y
+            Int64 quotient = try dividePositive(value, x)
+            y = try dividePositive(x + quotient, 2)
         end
+
+        x
     end
 end
 
 function oneMinusCosMicros(Int64 angleDeg) -> Int64 ? String!
     if angleDeg == 30
-        133975
+        133_975
+    elseif angleDeg == 60
+        500_000
+    elseif angleDeg == 90
+        1_000_000
+    elseif angleDeg == 120
+        1_500_000
+    elseif angleDeg == 150
+        1_866_025
+    elseif angleDeg == 180
+        2_000_000
     else
-        if angleDeg == 60
-            500000
-        else
-            if angleDeg == 90
-                1000000
-            else
-                if angleDeg == 120
-                    1500000
-                else
-                    if angleDeg == 150
-                        1866025
-                    else
-                        if angleDeg == 180
-                            2000000
-                        else
-                            "supported photon angles are 30, 60, 90, 120, 150, and 180 degrees"
-                        end
-                    end
-                end
-            end
-        end
+        "supported photon angles are 30, 60, 90, 120, 150, and 180 degrees"
     end
 end
 
 function cosineMicros(Int64 angleDeg) -> Int64 ? String!
     if angleDeg == 30
-        866025
+        866_025
+    elseif angleDeg == 60
+        500_000
+    elseif angleDeg == 90
+        0
+    elseif angleDeg == 120
+        -500_000
+    elseif angleDeg == 150
+        -866_025
+    elseif angleDeg == 180
+        -1_000_000
     else
-        if angleDeg == 60
-            500000
-        else
-            if angleDeg == 90
-                0
-            else
-                if angleDeg == 120
-                    0 - 500000
-                else
-                    if angleDeg == 150
-                        0 - 866025
-                    else
-                        if angleDeg == 180
-                            0 - 1000000
-                        else
-                            "cosine table does not contain this photon angle"
-                        end
-                    end
-                end
-            end
-        end
+        "cosine table does not contain this photon angle"
     end
 end
 
 function sineMicros(Int64 angleDeg) -> Int64 ? String!
     if angleDeg == 30
-        500000
+        500_000
+    elseif angleDeg == 60
+        866_025
+    elseif angleDeg == 90
+        1_000_000
+    elseif angleDeg == 120
+        866_025
+    elseif angleDeg == 150
+        500_000
+    elseif angleDeg == 180
+        0
     else
-        if angleDeg == 60
-            866025
-        else
-            if angleDeg == 90
-                1000000
-            else
-                if angleDeg == 120
-                    866025
-                else
-                    if angleDeg == 150
-                        500000
-                    else
-                        if angleDeg == 180
-                            0
-                        else
-                            "sine table does not contain this photon angle"
-                        end
-                    end
-                end
-            end
-        end
+        "sine table does not contain this photon angle"
     end
 end
 
@@ -1002,51 +954,39 @@ function scaledSignedProduct(
 ) -> Int64 ? String!
     if magnitude < 0
         "scaledSignedProduct requires a nonnegative magnitude"
+    elseif signedScaleValue < 0
+        Int64 positiveScaleValue = -signedScaleValue
+        Int64 positiveResult = try dividePositive(magnitude * positiveScaleValue, scale)
+        -positiveResult
     else
-        if signedScaleValue < 0
-            Int64 positiveScaleValue = 0 - signedScaleValue
-            Int64 positiveResult = try dividePositive(magnitude * positiveScaleValue, scale)
-            0 - positiveResult
-        else
-            try dividePositive(magnitude * signedScaleValue, scale)
-        end
+        try dividePositive(magnitude * signedScaleValue, scale)
     end
 end
 
 function electronRecoilAngleDeg(Int64 photonAngleDeg) -> Int64 ? String!
     if photonAngleDeg == 30
         58
+    elseif photonAngleDeg == 60
+        37
+    elseif photonAngleDeg == 90
+        24
+    elseif photonAngleDeg == 120
+        14
+    elseif photonAngleDeg == 150
+        7
+    elseif photonAngleDeg == 180
+        0
     else
-        if photonAngleDeg == 60
-            37
-        else
-            if photonAngleDeg == 90
-                24
-            else
-                if photonAngleDeg == 120
-                    14
-                else
-                    if photonAngleDeg == 150
-                        7
-                    else
-                        if photonAngleDeg == 180
-                            0
-                        else
-                            "electron-angle table does not contain this photon angle"
-                        end
-                    end
-                end
-            end
-        end
+        "electron-angle table does not contain this photon angle"
     end
 end
 
 function calculateAtAngleV2(Int64 angleDeg) -> ScatteringResultV2 ? String!
-    Int64 incidentEnergyEv = 662000
-    Int64 electronRestEnergyEv = 511000
-    Int64 trigScale = 1000000
-    Int64 hcEvFm = 1239841984
-    Int64 comptonWavelengthFm = 2426
+    Int64 incidentEnergyEv = 662_000
+    Int64 electronRestEnergyEv = 511_000
+    Int64 trigScale = 1_000_000
+    Int64 hcEvFm = 1_239_841_984
+    Int64 comptonWavelengthFm = 2_426
 
     Int64 oneMinusCos = try oneMinusCosMicros(angleDeg)
     Int64 cosMicro = try cosineMicros(angleDeg)
@@ -1084,7 +1024,7 @@ function calculateAtAngleV2(Int64 angleDeg) -> ScatteringResultV2 ? String!
     )
 
     Int64 electronPxEvC = incidentEnergyEv - scatteredPhotonPxEvC
-    Int64 electronPyEvC = 0 - scatteredPhotonPyEvC
+    Int64 electronPyEvC = -scatteredPhotonPyEvC
 
     Int64 electronVectorMomentumSquared = (
         electronPxEvC * electronPxEvC
@@ -1283,35 +1223,29 @@ end
 function fixedPointMultiplyPositive(Int64 a, Int64 b, Int64 scale) -> Int64 ? String!
     if a < 0
         "fixedPointMultiplyPositive requires nonnegative a"
+    elseif b < 0
+        "fixedPointMultiplyPositive requires nonnegative b"
+    elseif scale == 0
+        "fixedPointMultiplyPositive scale is zero"
+    elseif scale < 0
+        "fixedPointMultiplyPositive requires a positive scale"
     else
-        if b < 0
-            "fixedPointMultiplyPositive requires nonnegative b"
-        else
-            if scale == 0
-                "fixedPointMultiplyPositive scale is zero"
-            else
-                if scale < 0
-                    "fixedPointMultiplyPositive requires a positive scale"
-                else
-                    try dividePositive(a * b, scale)
-                end
-            end
-        end
+        try dividePositive(a * b, scale)
     end
 end
 
 function targetQualityWeightMicro(Measurement measurement) -> Int64
-    Int64 weight = 400000
+    Int64 weight = 400_000
 
     if measurement.accepted
-        weight = 800000
+        weight = 800_000
 
         if measurement.temperatureEstimate <= 3.0
-            weight += 100000
+            weight += 100_000
         end
 
-        if 0.60 <= measurement.coherenceEstimate
-            weight += 100000
+        if measurement.coherenceEstimate >= 0.60
+            weight += 100_000
         end
     end
 
@@ -1322,14 +1256,14 @@ function calibrationWeightMicro(Calibration calibration) -> Int64
     Int64 weight = 0
 
     if calibration.usable
-        weight = 650000
+        weight = 650_000
 
-        if 0.65 <= calibration.confidence
-            weight = 850000
+        if calibration.confidence >= 0.65
+            weight = 850_000
         end
 
-        if 0.85 <= calibration.confidence
-            weight = 1000000
+        if calibration.confidence >= 0.85
+            weight = 1_000_000
         end
     end
 
@@ -1345,7 +1279,7 @@ function targetBroadeningClass(Measurement measurement) -> Int64
         if measurement.temperatureEstimate <= 3.5
             broadeningClass = 2
 
-            if 0.60 <= measurement.coherenceEstimate
+            if measurement.coherenceEstimate >= 0.60
                 broadeningClass = 1
             end
         end
@@ -1360,21 +1294,15 @@ end
 
 function detectorWindowHalfWidthEv(Int64 broadeningClass) -> Int64
     if broadeningClass == 1
-        1500
+        1_500
+    elseif broadeningClass == 2
+        3_000
+    elseif broadeningClass == 3
+        5_000
+    elseif broadeningClass == 4
+        7_000
     else
-        if broadeningClass == 2
-            3000
-        else
-            if broadeningClass == 3
-                5000
-            else
-                if broadeningClass == 4
-                    7000
-                else
-                    9000
-                end
-            end
-        end
+        9_000
     end
 end
 
@@ -1382,7 +1310,7 @@ function kleinNishinaShapeMicro(
     ScatteringResultV2 scattering,
     Int64 photonAngleDeg,
 ) -> Int64 ? String!
-    Int64 scale = 1000000
+    Int64 scale = 1_000_000
     Int64 sinMicro = try sineMicros(photonAngleDeg)
 
     Int64 energyRatioMicro = try dividePositive(
@@ -1417,10 +1345,10 @@ function expectedRelativeYieldMilli(
     Int64 targetWeightMicro,
     Int64 calibrationWeight,
 ) -> Int64 ? String!
-    Int64 scale = 1000000
+    Int64 scale = 1_000_000
 
     Int64 geometricYieldMilli = try dividePositive(
-        measurement.detectedAtoms * kleinNishinaMicro * 1000,
+        measurement.detectedAtoms * kleinNishinaMicro * 1_000,
         scale,
     )
     Int64 targetWeightedYieldMilli = try fixedPointMultiplyPositive(
@@ -1456,24 +1384,16 @@ end
 function sourceShotForAngle(Int64 photonAngleDeg) -> Int64
     if photonAngleDeg == 30
         1
+    elseif photonAngleDeg == 60
+        2
+    elseif photonAngleDeg == 90
+        3
+    elseif photonAngleDeg == 120
+        5
+    elseif photonAngleDeg == 150
+        6
     else
-        if photonAngleDeg == 60
-            2
-        else
-            if photonAngleDeg == 90
-                3
-            else
-                if photonAngleDeg == 120
-                    5
-                else
-                    if photonAngleDeg == 150
-                        6
-                    else
-                        7
-                    end
-                end
-            end
-        end
+        7
     end
 end
 
