@@ -1877,7 +1877,7 @@ void collectAssignments(const SourceSyntaxNode& node,
     collectAssignments(*child, out);
 }
 
-[[nodiscard]] const SourceBindingFlowFact*
+[[nodiscard]] std::optional<SourceBindingFlowFact>
 factOf(const SourceFlowEnvironment& environment, BindingId binding) {
   return environment.find(binding);
 }
@@ -1931,9 +1931,9 @@ bool copySourceFactCurrentnessByProductionCertificate() {
   if (!expect(first->before.reachable()) ||
       !expect(second->before.reachable()))
     return false;
-  const auto* firstFact = factOf(*first->before.environment, *xBinding);
-  const auto* secondFact = factOf(*second->before.environment, *xBinding);
-  if (!expect(firstFact != nullptr) || !expect(secondFact != nullptr))
+  const auto firstFact = factOf(*first->before.environment, *xBinding);
+  const auto secondFact = factOf(*second->before.environment, *xBinding);
+  if (!expect(firstFact.has_value()) || !expect(secondFact.has_value()))
     return false;
 
   // The earlier point's before-fact is the frozen ordinary
@@ -1987,8 +1987,8 @@ bool copySourceFactCurrentnessByProductionCertificate() {
       moveAssignments[1]->span, SourceSyntaxKind::Assignment);
   if (!expect(transfer != nullptr))
     return false;
-  const auto* movedSource = factOf(*transfer->after.environment, *moveXBinding);
-  if (!expect(movedSource != nullptr))
+  const auto movedSource = factOf(*transfer->after.environment, *moveXBinding);
+  if (!expect(movedSource.has_value()))
     return false;
   ok &= expect(movedSource->core.init == InitState::Uninitialized);
   ok &= expect(movedSource->absentCauses.contains(SourceAbsentCause::MovedFrom));
@@ -2096,11 +2096,11 @@ bool copySourcePointCoupling() {
   // The derivation itself is exact: currentPointFact returns P1's fact
   // at P1 and P2's fact at P2 — the stale fact is bound to P1's point
   // and the current-point lookup at P2 cannot return it.
-  const auto* p1Fact = dualj::source::detail::currentPointFact(
+  const auto p1Fact = dualj::source::detail::currentPointFact(
       *rebindFunction, *assignments[0], *xBinding);
-  const auto* p2Fact = dualj::source::detail::currentPointFact(
+  const auto p2Fact = dualj::source::detail::currentPointFact(
       *rebindFunction, *assignments[1], *xBinding);
-  if (!expect(p1Fact != nullptr) || !expect(p2Fact != nullptr))
+  if (!expect(p1Fact.has_value()) || !expect(p2Fact.has_value()))
     return false;
   ok &= expect(p1Fact->core.init == InitState::Uninitialized);
   ok &= expect(p2Fact->core.init == InitState::Initialized);
@@ -2142,9 +2142,9 @@ bool copySourcePointCoupling() {
                     SourceLocalRootProvenance{}, mintAbsent)
                     .has_value());
   ok &= expect(mintAbsent.calls == 0);
-  ok &= expect(dualj::source::detail::currentPointFact(
-                   *rebindFunction, *assignments[1], absentBinding) ==
-               nullptr);
+  ok &= expect(!dualj::source::detail::currentPointFact(
+                    *rebindFunction, *assignments[1], absentBinding)
+                    .has_value());
 
   // P5A3-C-COPY-05: source type mismatch through the production
   // wrapper (Int64 fact vs authoritative Float64 field) -> type gate
@@ -2185,9 +2185,9 @@ bool copySourcePointCoupling() {
     collectCalls(*root, consumeCalls);
   if (!expect(consumeCalls.size() == 3))
     return false;
-  const auto* movedFact = dualj::source::detail::currentPointFact(
+  const auto movedFact = dualj::source::detail::currentPointFact(
       *consumeFunction, *consumeCalls[2], *consumeXBinding);
-  if (!expect(movedFact != nullptr))
+  if (!expect(movedFact.has_value()))
     return false;
   ok &= expect(movedFact->core.init == InitState::Uninitialized);
   ok &= expect(movedFact->absentCauses.contains(SourceAbsentCause::MovedFrom));
@@ -2291,11 +2291,11 @@ bool moveSourcePointCoupling() {
 
   // The derivation is exact: P1's fact and P2's fact are distinct and
   // point-bound; the P2 lookup can never return the P1 fact.
-  const auto* p1Fact = dualj::source::detail::currentPointFact(
+  const auto p1Fact = dualj::source::detail::currentPointFact(
       *moveFunction, *assignments[0], *xBinding);
-  const auto* p2Fact = dualj::source::detail::currentPointFact(
+  const auto p2Fact = dualj::source::detail::currentPointFact(
       *moveFunction, *assignments[1], *xBinding);
-  if (!expect(p1Fact != nullptr) || !expect(p2Fact != nullptr))
+  if (!expect(p1Fact.has_value()) || !expect(p2Fact.has_value()))
     return false;
   ok &= expect(p1Fact->core.init == InitState::Uninitialized);
   ok &= expect(p2Fact->core.init == InitState::Initialized);
@@ -2370,9 +2370,9 @@ bool authorityCoordinateSubstitutionAudit() {
   if (!expect(assignments.size() == 2))
     return false;
 
-  const auto* wrongNodeFact = dualj::source::detail::currentPointFact(
+  const auto wrongNodeFact = dualj::source::detail::currentPointFact(
       *rebindFunction, *assignments[0], *xBinding);
-  if (!expect(wrongNodeFact != nullptr))
+  if (!expect(wrongNodeFact.has_value()))
     return false;
   ok &= expect(wrongNodeFact->core.init == InitState::Uninitialized);
   CountingMint mintWrongNode{};

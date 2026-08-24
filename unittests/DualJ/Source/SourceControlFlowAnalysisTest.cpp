@@ -152,16 +152,16 @@ function(const Analysis &analysis, std::string_view name) {
   return nullptr;
 }
 
-[[nodiscard]] const SourceBindingFlowFact *
+[[nodiscard]] std::optional<SourceBindingFlowFact>
 binding(const SourceFlowEnvironment &environment,
         const SourceLexicalResolutionResult &lexical, std::string_view name) {
   for (const auto &declaration : lexical.declarations) {
     if (declaration.name != name || !declaration.binding.has_value())
       continue;
-    if (const auto *fact = environment.find(*declaration.binding))
+    if (const auto fact = environment.find(*declaration.binding))
       return fact;
   }
-  return nullptr;
+  return std::nullopt;
 }
 
 [[nodiscard]] bool hasDiagnostic(const SourceControlFlowFunctionResult &result,
@@ -299,8 +299,8 @@ end
       !expect(local->normal.reachable()))
     return false;
   // Sibling locals are absent from the enclosing post-if domain.
-  return expect(binding(*local->normal.environment, analysis.lexical, "x") ==
-                nullptr);
+  return expect(!binding(*local->normal.environment, analysis.lexical, "x")
+                     .has_value());
 }
 
 [[nodiscard]] bool sourceEnvironmentLawsHold() {
@@ -380,10 +380,53 @@ end
       !expect(noOp.find(BindingId{1})->core.identity ==
               IdentityState::exact(ValueInstanceId{1})))
     return false;
+
+  // A same-arena identity join returns the input state, while a join whose
+  // exact result already exists reuses that existing state rather than
+  // manufacturing a semantically duplicate root.
+  const auto identityJoin =
+      joinSourceFlowEnvironmentsIntrinsicOnly(noOp, noOp);
+  auto unknown = noOp;
+  auto unknownFact = *unknown.find(BindingId{1});
+  unknownFact.core.identity = IdentityState::unknown();
+  unknown.set(unknownFact);
+  const auto existingResultJoin =
+      joinSourceFlowEnvironmentsIntrinsicOnly(noOp, unknown);
+  if (!expect(identityJoin.has_value() &&
+              identityJoin->stateId() == noOp.stateId()) ||
+      !expect(existingResultJoin.has_value() &&
+              existingResultJoin->stateId() == unknown.stateId()))
+    return false;
+
+  // Round-trip every compacted dynamic and cold field explicitly, including
+  // exact lifetime identity, both provenance witnesses and a static-field
+  // override for the same slot.
+  const SourceBindingFlowFact richFact{
+      DataflowBindingFact{BindingId{2}, MvmTypeKind::VectorFloat64,
+                          InitState::MaybeInitialized,
+                          IdentityState::choice()},
+      causes(never | moved), second, SourceOwnershipFlowState::MaybeOwned,
+      IdentityState::exact(ValueInstanceId{404}),
+      CallCapabilityValidity::ExpiredConsumedRoot};
+  SourceFlowEnvironment rich{{richFact}};
+  if (!expect(rich.find(BindingId{2}) == richFact) ||
+      !expect(rich.bindings() == std::vector<SourceBindingFlowFact>{richFact}))
+    return false;
+  auto overridden = richFact;
+  overridden.core.type = MvmTypeKind::Int64;
+  overridden.declarationSpan = first;
+  overridden.ownership = SourceOwnershipFlowState::NotApplicable;
+  rich.set(overridden);
+  if (!expect(rich.find(BindingId{2}) == overridden))
+    return false;
+  rich.set(richFact);
+  if (!expect(rich.find(BindingId{2}) == richFact))
+    return false;
+
   auto inactive = noOp;
   inactive.project(std::span<const BindingId>{});
   if (!expect(inactive.domainId() != noOp.domainId()) ||
-      !expect(inactive.find(BindingId{1}) == nullptr) ||
+      !expect(!inactive.find(BindingId{1}).has_value()) ||
       !expect(inactive != noOp))
     return false;
   auto missing = states.front();
@@ -411,14 +454,14 @@ end
   };
   auto [escaped, binding] = makeEscaped();
   if (!expect(escaped.normal.reachable()) ||
-      !expect(escaped.normal.environment->find(binding) != nullptr))
+      !expect(escaped.normal.environment->find(binding).has_value()))
     return false;
   auto copied = escaped;
   escaped = SourceControlFlowFunctionResult{};
-  if (!expect(copied.normal.environment->find(binding) != nullptr))
+  if (!expect(copied.normal.environment->find(binding).has_value()))
     return false;
   auto moved = std::move(copied);
-  return expect(moved.normal.environment->find(binding) != nullptr);
+  return expect(moved.normal.environment->find(binding).has_value());
 }
 
 [[nodiscard]] bool fixtureCasesHold() {
@@ -619,9 +662,9 @@ end
               overwrite->valueInstanceAllocations == 0 &&
               returned->valueInstanceAllocations == 0))
     return false;
-  const auto *x = binding(*moved->normal.environment, analysis.lexical, "x");
-  const auto *y = binding(*moved->normal.environment, analysis.lexical, "y");
-  if (!expect(x != nullptr && y != nullptr) ||
+  const auto x = binding(*moved->normal.environment, analysis.lexical, "x");
+  const auto y = binding(*moved->normal.environment, analysis.lexical, "y");
+  if (!expect(x.has_value() && y.has_value()) ||
       !expect(x->core.init == InitState::Uninitialized &&
               x->absentCauses.contains(SourceAbsentCause::MovedFrom)) ||
       !expect(y->core.init == InitState::Initialized))
@@ -854,8 +897,8 @@ end
     return false;
 
   const auto &head = unused->loops.front().head;
-  const auto *config = binding(head, lexical, "config");
-  if (!expect(config != nullptr) ||
+  const auto config = binding(head, lexical, "config");
+  if (!expect(config.has_value()) ||
       !expect(config->core.init == InitState::Initialized) ||
       !expect(config->core.identity == IdentityState::unknown()) ||
       !expect(config->lifetimeRoot == IdentityState::unknown()) ||
@@ -938,8 +981,8 @@ end
   // applied), initialized, capability-valid.
   for (const auto *fn : {unused, condition}) {
     const auto &head = fn->loops.front().head;
-    const auto *holder = binding(head, lexical, "holder");
-    if (!expect(holder != nullptr) ||
+    const auto holder = binding(head, lexical, "holder");
+    if (!expect(holder.has_value()) ||
         !expect(holder->core.init == InitState::Initialized) ||
         !expect(holder->ownership == SourceOwnershipFlowState::Borrowed) ||
         !expect(holder->capabilityValidity == CallCapabilityValidity::Valid))
@@ -1051,12 +1094,12 @@ end
     }
 
     if (test.name == "root_copy") {
-      const auto *seed =
+      const auto seed =
           binding(*result->normal.environment, analysis.lexical, "seed");
-      const auto *box =
+      const auto box =
           binding(*result->normal.environment, analysis.lexical, "box");
 
-      if (!expect(seed != nullptr && box != nullptr) ||
+      if (!expect(seed.has_value() && box.has_value()) ||
           !expect(seed->core.init == InitState::Initialized) ||
           !expect(box->core.init == InitState::Initialized))
         return false;
@@ -1096,17 +1139,17 @@ end
   const auto *borrowed = function(borrowedMove, "borrowed_move");
   const auto *afterMove = function(useAfterMove, "use_after_move");
 
-  const auto *borrowedSeed =
+  const auto borrowedSeed =
       borrowed != nullptr && borrowed->normal.reachable()
           ? binding(*borrowed->normal.environment, borrowedMove.lexical, "seed")
-          : nullptr;
-  const auto *borrowedDestination =
+          : std::optional<SourceBindingFlowFact>{};
+  const auto borrowedDestination =
       borrowed != nullptr && borrowed->normal.reachable()
           ? binding(*borrowed->normal.environment, borrowedMove.lexical, "moved")
-          : nullptr;
+          : std::optional<SourceBindingFlowFact>{};
 
   bool borrowedFailureScheduledCleanup = false;
-  if (borrowed != nullptr && borrowedDestination != nullptr)
+  if (borrowed != nullptr && borrowedDestination.has_value())
     for (const auto &action : borrowed->cleanup)
       borrowedFailureScheduledCleanup =
           borrowedFailureScheduledCleanup ||
@@ -1120,7 +1163,8 @@ end
                         AssignmentTransferUnavailable &&
                 borrowed->diagnostics.front().message ==
                     "Move initializer requires uniform owned authority") &&
-         expect(borrowedSeed != nullptr && borrowedDestination != nullptr) &&
+         expect(borrowedSeed.has_value() &&
+                borrowedDestination.has_value()) &&
          expect(borrowedSeed->core.init == InitState::Initialized &&
                 borrowedSeed->ownership == SourceOwnershipFlowState::Borrowed &&
                 !borrowedSeed->absentCauses.contains(
@@ -1180,14 +1224,14 @@ end
   const auto *unavailableIterable = function(analysis, "unavailable_iterable");
   const auto *conditionTransfer = function(analysis, "condition_transfer");
   const auto *iterableTransfer = function(analysis, "iterable_transfer");
-  const auto *conditionV =
+  const auto conditionV =
       conditionTransfer == nullptr || !conditionTransfer->normal.reachable()
-          ? nullptr
+          ? std::optional<SourceBindingFlowFact>{}
           : binding(*conditionTransfer->normal.environment, analysis.lexical,
                     "v");
-  const auto *iterableV =
+  const auto iterableV =
       iterableTransfer == nullptr || !iterableTransfer->normal.reachable()
-          ? nullptr
+          ? std::optional<SourceBindingFlowFact>{}
           : binding(*iterableTransfer->normal.environment, analysis.lexical,
                     "v");
   return expect(divergence != nullptr && unavailable != nullptr &&
@@ -1205,10 +1249,10 @@ end
              *unavailableIterable,
              SourceControlFlowDiagnosticKind::IterableEffectUnavailable)) &&
          expect(
-             conditionV != nullptr &&
+             conditionV.has_value() &&
              conditionV->core.init == InitState::Uninitialized &&
              conditionV->absentCauses.contains(SourceAbsentCause::MovedFrom)) &&
-         expect(iterableV != nullptr &&
+         expect(iterableV.has_value() &&
                 iterableV->core.init == InitState::Uninitialized &&
                 iterableV->absentCauses.contains(SourceAbsentCause::MovedFrom));
 }

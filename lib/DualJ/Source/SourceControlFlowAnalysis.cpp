@@ -1,7 +1,9 @@
 #include "DualJ/Source/SourceControlFlowAnalysis.h"
 
 #include <algorithm>
+#include <array>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -52,7 +54,7 @@ classifySourceOwnedCurrentCleanupGuard(
 }
 
 #ifndef DUALJ_FLOW_FACTS_PER_PAGE
-#define DUALJ_FLOW_FACTS_PER_PAGE 4
+#define DUALJ_FLOW_FACTS_PER_PAGE 8
 #endif
 
 static_assert(DUALJ_FLOW_FACTS_PER_PAGE == 4 ||
@@ -111,35 +113,15 @@ private:
 class FlowStateArena {
 public:
   explicit FlowStateArena(std::vector<BindingId> bindings)
-      : schema_(std::move(bindings)) {
+      : schema_(std::move(bindings)), primaryStatic_(schema_.size()) {
     StateRoot root;
     for (std::size_t begin = 0; begin < schema_.size();
-         begin += factsPerPage) {
-      FactPage page;
-      const auto end = std::min(schema_.size(), begin + factsPerPage);
-      page.facts.reserve(end - begin);
-      for (std::size_t index = begin; index < end; ++index) {
-        const auto binding =
-            schema_.binding(FlowSlot{static_cast<std::uint32_t>(index)});
-        // Inactive page slots are never semantic environment members. A full
-        // fact is still stored so page updates never depend on optional/padding
-        // state; activation installs the authoritative fact and domain bit in
-        // one immutable-state transition.
-        page.facts.push_back(SourceBindingFlowFact{
-            DataflowBindingFact{binding,
-                                SemanticType::builtin(BuiltinTypeKind::Bool),
-                                InitState::Uninitialized,
-                                IdentityState::none()},
-            {}, {}, SourceOwnershipFlowState::NotApplicable,
-            IdentityState::unknown(), CallCapabilityValidity::Valid});
-      }
-      root.pages.push_back(addPage(std::move(page)));
-    }
+         begin += factsPerPage)
+      root.pages.push_back(addPage(FactPage{}));
     const auto rootId = addRoot(std::move(root));
     Domain domain;
     domain.active.assign((schema_.size() + 63) / 64, 0);
-    const auto domainId = addDomain(std::move(domain));
-    empty_ = addState(domainId, rootId);
+    empty_ = addState(addDomain(std::move(domain)), rootId);
   }
 
   [[nodiscard]] SourceFlowEnvironment emptyEnvironment() {
@@ -162,29 +144,27 @@ public:
   [[nodiscard]] std::vector<SourceBindingFlowFact>
   materialize(FlowStateId state) const {
     const auto &record = checked(states_, state.value(), "FlowStateId");
-    const auto &domain =
-        checked(domains_, record.domain.value(), "DomainId");
+    const auto &domain = checked(domains_, record.domain.value(), "DomainId");
     std::vector<SourceBindingFlowFact> result;
     result.reserve(domain.count);
     for (std::size_t index = 0; index < schema_.size(); ++index) {
       const FlowSlot slot{static_cast<std::uint32_t>(index)};
       if (isActive(domain, slot))
-        result.push_back(fact(record, slot));
+        result.push_back(materializeFact(record, slot));
     }
     return result;
   }
 
-  [[nodiscard]] const SourceBindingFlowFact *find(FlowStateId state,
-                                                   BindingId binding) const {
+  [[nodiscard]] std::optional<SourceBindingFlowFact>
+  find(FlowStateId state, BindingId binding) const {
     const auto slot = schema_.slot(binding);
     if (!slot.has_value())
-      return nullptr;
+      return std::nullopt;
     const auto &record = checked(states_, state.value(), "FlowStateId");
-    const auto &domain =
-        checked(domains_, record.domain.value(), "DomainId");
+    const auto &domain = checked(domains_, record.domain.value(), "DomainId");
     if (!isActive(domain, *slot))
-      return nullptr;
-    return &fact(record, *slot);
+      return std::nullopt;
+    return materializeFact(record, *slot);
   }
 
   [[nodiscard]] std::size_t size(FlowStateId state) const {
@@ -200,14 +180,15 @@ public:
     const auto slot = schema_.slot(fact.core.binding);
     if (!slot.has_value())
       throw std::invalid_argument("binding is outside immutable flow schema");
-    const auto &oldState =
-        checked(states_, environment.state_.value(), "FlowStateId");
+    const auto candidate = compactFact(*slot, fact);
+    const auto &oldState = checked(states_, environment.state_.value(),
+                                   "FlowStateId");
     const auto &oldDomain =
         checked(domains_, oldState.domain.value(), "DomainId");
     const bool active = isActive(oldDomain, *slot);
-    const bool factChanged = !active || this->fact(oldState, *slot) != fact;
-    if (active && !factChanged)
+    if (active && dynamicFact(oldState, *slot) == candidate) {
       return;
+    }
 
     auto domainId = oldState.domain;
     if (!active) {
@@ -217,23 +198,19 @@ public:
       domainId = addDomain(std::move(domainCopy));
     }
 
-    auto rootId = oldState.root;
-    if (factChanged) {
-      auto root = checked(roots_, oldState.root.value(), "StateRootId");
-      const auto pageIndex = slot->value() / factsPerPage;
-      const auto pageOffset = slot->value() % factsPerPage;
-      auto page = checked(pages_, root.pages[pageIndex].value(), "PageId");
-      page.facts[pageOffset] = std::move(fact);
-      root.pages[pageIndex] = addPage(std::move(page));
-      rootId = addRoot(std::move(root));
-    }
-    environment.state_ = addState(domainId, rootId);
+    auto root = checked(roots_, oldState.root.value(), "StateRootId");
+    const auto pageIndex = slot->value() / factsPerPage;
+    const auto pageOffset = slot->value() % factsPerPage;
+    auto page = checked(pages_, root.pages[pageIndex].value(), "PageId");
+    page.facts[pageOffset] = candidate;
+    root.pages[pageIndex] = addPage(std::move(page));
+    environment.state_ = addState(domainId, addRoot(std::move(root)));
   }
 
   void project(SourceFlowEnvironment &environment,
                std::span<const BindingId> retained) {
-    const auto &oldState =
-        checked(states_, environment.state_.value(), "FlowStateId");
+    const auto &oldState = checked(states_, environment.state_.value(),
+                                   "FlowStateId");
     const auto &oldDomain =
         checked(domains_, oldState.domain.value(), "DomainId");
     Domain projected;
@@ -251,12 +228,47 @@ public:
     environment.state_ = addState(addDomain(std::move(projected)), oldState.root);
   }
 
+  [[nodiscard]] std::optional<SourceFlowEnvironment>
+  join(const SourceFlowEnvironment &lhs,
+       const SourceFlowEnvironment &rhs);
+
 private:
   friend class SourceFlowEnvironment;
   static constexpr std::size_t factsPerPage = DUALJ_FLOW_FACTS_PER_PAGE;
+  static constexpr std::uint32_t noSideId =
+      std::numeric_limits<std::uint32_t>::max();
+
+  struct BindingStaticInfo {
+    BindingId binding;
+    SemanticType type;
+    SourceSpan declarationSpan;
+    friend bool operator==(const BindingStaticInfo &,
+                           const BindingStaticInfo &) = default;
+  };
+
+  // 224-byte SourceBindingFlowFact payload reduced to the state-varying data.
+  // Exact identity payloads remain uint64_t; non-Exact kinds ignore the zeroed
+  // payload. Canonical side IDs preserve full static/witness equality.
+  struct DynamicFlowFact {
+    std::uint64_t identityValue = 0;
+    std::uint64_t lifetimeRootValue = 0;
+    std::uint32_t staticOverride = noSideId;
+    std::uint32_t neverWitness = noSideId;
+    std::uint32_t movedWitness = noSideId;
+    InitState init = InitState::Uninitialized;
+    IdentityState::Kind identityKind = IdentityState::Kind::None;
+    SourceOwnershipFlowState ownership =
+        SourceOwnershipFlowState::NotApplicable;
+    IdentityState::Kind lifetimeRootKind = IdentityState::Kind::Unknown;
+    CallCapabilityValidity capabilityValidity = CallCapabilityValidity::Valid;
+    std::uint8_t absentBits = 0;
+    friend bool operator==(const DynamicFlowFact &,
+                           const DynamicFlowFact &) = default;
+  };
+  static_assert(sizeof(DynamicFlowFact) <= 40);
 
   struct FactPage {
-    std::vector<SourceBindingFlowFact> facts;
+    std::array<DynamicFlowFact, factsPerPage> facts{};
   };
   struct StateRoot {
     std::vector<PageId> pages;
@@ -270,6 +282,22 @@ private:
     StateRootId root;
   };
 
+  struct SourceSpanLess {
+    [[nodiscard]] bool operator()(SourceSpan lhs, SourceSpan rhs) const {
+      if (lhs.begin.offset != rhs.begin.offset)
+        return lhs.begin.offset < rhs.begin.offset;
+      if (lhs.begin.line != rhs.begin.line)
+        return lhs.begin.line < rhs.begin.line;
+      if (lhs.begin.column != rhs.begin.column)
+        return lhs.begin.column < rhs.begin.column;
+      if (lhs.end.offset != rhs.end.offset)
+        return lhs.end.offset < rhs.end.offset;
+      if (lhs.end.line != rhs.end.line)
+        return lhs.end.line < rhs.end.line;
+      return lhs.end.column < rhs.end.column;
+    }
+  };
+
   template <typename T>
   [[nodiscard]] static const T &checked(const std::vector<T> &items,
                                         std::uint32_t index,
@@ -279,25 +307,114 @@ private:
     return items[index];
   }
 
-  template <typename T>
-  [[nodiscard]] static const T &
-  checked(const std::vector<std::unique_ptr<T>> &items, std::uint32_t index,
-          const char *kind) {
-    if (index >= items.size())
-      throw std::out_of_range(kind);
-    return *items[index];
-  }
-
   template <typename Id, typename Container>
   [[nodiscard]] static Id checkedId(const Container &items, const char *kind) {
-    if (items.size() > std::numeric_limits<std::uint32_t>::max())
+    if (items.size() >= std::numeric_limits<std::uint32_t>::max())
       throw std::length_error(kind);
     return Id{static_cast<std::uint32_t>(items.size())};
   }
 
+  [[nodiscard]] static IdentityState expandIdentity(IdentityState::Kind kind,
+                                                     std::uint64_t value) {
+    switch (kind) {
+    case IdentityState::Kind::None:
+      return IdentityState::none();
+    case IdentityState::Kind::Exact:
+      return IdentityState::exact(ValueInstanceId{value});
+    case IdentityState::Kind::Choice:
+      return IdentityState::choice();
+    case IdentityState::Kind::Unknown:
+      return IdentityState::unknown();
+    }
+    throw std::invalid_argument("invalid compact IdentityState kind");
+  }
+
+  [[nodiscard]] static std::uint64_t identityValue(IdentityState identity) {
+    const auto exact = identity.exactValue();
+    return exact.has_value() ? exact->value() : 0;
+  }
+
+  [[nodiscard]] std::uint32_t
+  internWitness(const std::optional<SourceSpan> &witness) {
+    if (!witness.has_value())
+      return noSideId;
+    const auto found = witnessLookup_.find(*witness);
+    if (found != witnessLookup_.end())
+      return found->second;
+    if (witnesses_.size() >= noSideId)
+      throw std::length_error("flow witness capacity exhausted");
+    const auto id = static_cast<std::uint32_t>(witnesses_.size());
+    witnesses_.push_back(*witness);
+    witnessLookup_.emplace(*witness, id);
+    return id;
+  }
+
+  [[nodiscard]] std::optional<SourceSpan>
+  expandWitness(std::uint32_t id) const {
+    if (id == noSideId)
+      return std::nullopt;
+    return checked(witnesses_, id, "flow witness ID");
+  }
+
+  [[nodiscard]] std::uint32_t
+  internStaticOverride(const BindingStaticInfo &info) {
+    for (std::size_t index = 0; index < staticOverrides_.size(); ++index)
+      if (staticOverrides_[index] == info)
+        return static_cast<std::uint32_t>(index);
+    if (staticOverrides_.size() >= noSideId)
+      throw std::length_error("flow static override capacity exhausted");
+    staticOverrides_.push_back(info);
+    return static_cast<std::uint32_t>(staticOverrides_.size() - 1);
+  }
+
+  [[nodiscard]] DynamicFlowFact compactFact(FlowSlot slot,
+                                             const SourceBindingFlowFact &fact) {
+    const BindingStaticInfo info{fact.core.binding, fact.core.type,
+                                 fact.declarationSpan};
+    auto &primary = primaryStatic_[slot.value()];
+    if (!primary.has_value())
+      primary = info;
+    const auto staticOverride =
+        *primary == info ? noSideId : internStaticOverride(info);
+    return DynamicFlowFact{
+        identityValue(fact.core.identity), identityValue(fact.lifetimeRoot),
+        staticOverride,
+        internWitness(fact.absentCauses.neverInitializedWitness),
+        internWitness(fact.absentCauses.movedFromWitness), fact.core.init,
+        fact.core.identity.kind(), fact.ownership, fact.lifetimeRoot.kind(),
+        fact.capabilityValidity, fact.absentCauses.bits};
+  }
+
+  [[nodiscard]] const BindingStaticInfo &
+  staticInfo(FlowSlot slot, const DynamicFlowFact &dynamic) const {
+    if (dynamic.staticOverride != noSideId)
+      return checked(staticOverrides_, dynamic.staticOverride,
+                     "flow static override ID");
+    const auto &primary = primaryStatic_[slot.value()];
+    if (!primary.has_value())
+      throw std::logic_error("active flow slot has no static information");
+    return *primary;
+  }
+
+  [[nodiscard]] SourceBindingFlowFact materializeFact(const State &state,
+                                                       FlowSlot slot) const {
+    const auto &dynamic = dynamicFact(state, slot);
+    const auto &info = staticInfo(slot, dynamic);
+    return SourceBindingFlowFact{
+        DataflowBindingFact{
+            info.binding, info.type, dynamic.init,
+            expandIdentity(dynamic.identityKind, dynamic.identityValue)},
+        SourceAbsentCauseSummary{dynamic.absentBits,
+                                 expandWitness(dynamic.neverWitness),
+                                 expandWitness(dynamic.movedWitness)},
+        info.declarationSpan, dynamic.ownership,
+        expandIdentity(dynamic.lifetimeRootKind, dynamic.lifetimeRootValue),
+        dynamic.capabilityValidity};
+  }
+
   [[nodiscard]] PageId addPage(FactPage page) {
     const auto id = checkedId<PageId>(pages_, "PageId capacity exhausted");
-    pages_.push_back(std::make_unique<FactPage>(std::move(page)));
+    pages_.push_back(std::move(page));
     return id;
   }
 
@@ -333,8 +450,8 @@ private:
     domain.active[word] |= std::uint64_t{1} << bit;
   }
 
-  [[nodiscard]] const SourceBindingFlowFact &fact(const State &state,
-                                                   FlowSlot slot) const {
+  [[nodiscard]] const DynamicFlowFact &dynamicFact(const State &state,
+                                                    FlowSlot slot) const {
     const auto &root = checked(roots_, state.root.value(), "StateRootId");
     const auto pageIndex = slot.value() / factsPerPage;
     const auto pageOffset = slot.value() % factsPerPage;
@@ -343,7 +460,11 @@ private:
   }
 
   SourceFlowSchema schema_;
-  std::vector<std::unique_ptr<FactPage>> pages_;
+  std::vector<std::optional<BindingStaticInfo>> primaryStatic_;
+  std::vector<BindingStaticInfo> staticOverrides_;
+  std::vector<SourceSpan> witnesses_;
+  std::map<SourceSpan, std::uint32_t, SourceSpanLess> witnessLookup_;
+  std::vector<FactPage> pages_;
   std::vector<StateRoot> roots_;
   std::vector<Domain> domains_;
   std::vector<State> states_;
@@ -383,13 +504,13 @@ std::vector<SourceBindingFlowFact> SourceFlowEnvironment::bindings() const {
 
 std::size_t SourceFlowEnvironment::size() const { return arena_->size(state_); }
 
-const SourceBindingFlowFact *
+std::optional<SourceBindingFlowFact>
 SourceFlowEnvironment::find(BindingId binding) const {
   return arena_->find(state_, binding);
 }
 
 bool SourceFlowEnvironment::contains(BindingId binding) const {
-  return find(binding) != nullptr;
+  return find(binding).has_value();
 }
 
 void SourceFlowEnvironment::set(SourceBindingFlowFact fact) {
@@ -402,6 +523,18 @@ void SourceFlowEnvironment::project(std::span<const BindingId> retained) {
 
 DomainId SourceFlowEnvironment::domainId() const {
   return arena_->domain(state_);
+}
+
+bool SourceFlowEnvironment::sharesArenaWith(
+    const SourceFlowEnvironment &other) const {
+  return arena_ == other.arena_;
+}
+
+std::optional<SourceFlowEnvironment> SourceFlowEnvironment::structurallyJoin(
+    const SourceFlowEnvironment &other) const {
+  if (arena_ != other.arena_)
+    return std::nullopt;
+  return arena_->join(*this, other);
 }
 
 bool operator==(const SourceFlowEnvironment &lhs,
@@ -480,6 +613,64 @@ joinCapabilityValidity(CallCapabilityValidity lhs,
   return CallCapabilityValidity::MaybeExpiredConsumedRoot;
 }
 
+} // namespace
+
+std::optional<SourceFlowEnvironment>
+FlowStateArena::join(const SourceFlowEnvironment &lhs,
+                     const SourceFlowEnvironment &rhs) {
+  if (lhs.arena_ != this || rhs.arena_ != this)
+    return std::nullopt;
+  const auto leftState = checked(states_, lhs.state_.value(), "FlowStateId");
+  const auto rightState = checked(states_, rhs.state_.value(), "FlowStateId");
+  const auto leftDomain =
+      checked(domains_, leftState.domain.value(), "DomainId");
+  const auto rightDomain =
+      checked(domains_, rightState.domain.value(), "DomainId");
+  if (leftDomain.active != rightDomain.active)
+    return std::nullopt;
+  if (lhs.state_ == rhs.state_) {
+    return lhs;
+  }
+
+  SourceFlowEnvironment result = lhs;
+  const auto leftPages =
+      checked(roots_, leftState.root.value(), "StateRootId").pages;
+  const auto rightPages =
+      checked(roots_, rightState.root.value(), "StateRootId").pages;
+  for (std::size_t pageIndex = 0; pageIndex < leftPages.size();
+       ++pageIndex) {
+    if (leftPages[pageIndex] == rightPages[pageIndex]) {
+      continue;
+    }
+    const auto begin = pageIndex * factsPerPage;
+    const auto end = std::min(schema_.size(), begin + factsPerPage);
+    for (std::size_t index = begin; index < end; ++index) {
+      const FlowSlot slot{static_cast<std::uint32_t>(index)};
+      if (!isActive(leftDomain, slot))
+        continue;
+      const auto left = materializeFact(leftState, slot);
+      const auto right = materializeFact(rightState, slot);
+      const auto core = joinDataflowBindingFacts(left.core, right.core);
+      if (!core.has_value())
+        return std::nullopt;
+      auto causes = joinCauses(left.absentCauses, right.absentCauses);
+      if (core->init == InitState::Initialized)
+        causes = {};
+      result.set(SourceBindingFlowFact{
+          *core, causes, left.declarationSpan,
+          joinOwnership(left.ownership, right.ownership),
+          joinIdentityStates(left.lifetimeRoot, right.lifetimeRoot),
+          joinCapabilityValidity(left.capabilityValidity,
+                                 right.capabilityValidity)});
+    }
+  }
+  if (result == rhs)
+    return rhs;
+  return result;
+}
+
+namespace {
+
 [[nodiscard]] DataflowEnvironment
 coreEnvironment(const SourceFlowEnvironment &environment) {
   DataflowEnvironment result;
@@ -490,12 +681,12 @@ coreEnvironment(const SourceFlowEnvironment &environment) {
   return result;
 }
 
-[[nodiscard]] const SourceBindingFlowFact *
+[[nodiscard]] std::optional<SourceBindingFlowFact>
 find(SourceFlowEnvironment &environment, BindingId binding) {
   return environment.find(binding);
 }
 
-[[nodiscard]] const SourceBindingFlowFact *
+[[nodiscard]] std::optional<SourceBindingFlowFact>
 find(const SourceFlowEnvironment &environment, BindingId binding) {
   return environment.find(binding);
 }
@@ -572,8 +763,8 @@ sourceEnvironmentSubsumes(const SourceFlowEnvironment &general,
                                    coreEnvironment(specific)))
     return false;
   for (const auto &specificFact : specific.bindings()) {
-    const auto *generalFact = find(general, specificFact.core.binding);
-    if (generalFact == nullptr ||
+    const auto generalFact = find(general, specificFact.core.binding);
+    if (!generalFact.has_value() ||
         (generalFact->absentCauses.bits | specificFact.absentCauses.bits) !=
             generalFact->absentCauses.bits ||
         !ownershipSubsumes(generalFact->ownership, specificFact.ownership) ||
@@ -602,6 +793,29 @@ flowBindingsForCallable(const SourceLexicalResolutionResult &lexical,
     if (resolution.callableOwner == callable && resolution.binding.has_value())
       result.push_back(*resolution.binding);
   return result;
+}
+
+void appendAuthoritySourceBindings(const ArgumentAuthorityWitness &witness,
+                                   std::vector<BindingId> &bindings) {
+  if (witness.sourceBinding.has_value())
+    bindings.push_back(*witness.sourceBinding);
+  if (witness.rootAuthority)
+    appendAuthoritySourceBindings(*witness.rootAuthority, bindings);
+}
+
+[[nodiscard]] CallCallerBindingState
+callerStateForFlowFact(const SourceBindingFlowFact &fact) {
+  const auto ownership =
+      fact.ownership == SourceOwnershipFlowState::Borrowed
+          ? CallArgumentOwnership::Borrowed
+          : fact.ownership == SourceOwnershipFlowState::MaybeOwned
+                ? CallArgumentOwnership::Unknown
+                : CallArgumentOwnership::Owned;
+  return CallCallerBindingState{
+      fact.core.binding, fact.core.type, fact.core.init, fact.core.identity,
+      fact.lifetimeRoot, ownership,
+      fact.ownership == SourceOwnershipFlowState::Owned,
+      fact.capabilityValidity};
 }
 
 class FunctionAnalyzer {
@@ -732,14 +946,14 @@ public:
         body.value->type.kind == SourceFlowValueTypeKind::Mvm &&
         hasAssignmentMode(*body.value->type.mvmType,
                           AssignmentMode::Move)) {
-      const auto *source =
+      const auto source =
           find(*body.normal.environment, *body.value->sourceBinding);
-      if (source != nullptr &&
+      if (source.has_value() &&
           source->ownership == SourceOwnershipFlowState::Owned) {
         stagedTail = body.value->sourceBinding;
         cleanup(SourceCleanupFlowActionKind::StageCurrentResult,
                 SourceCleanupFlowEdgeKind::Normal, *stagedTail, function_.span);
-      } else if (source != nullptr &&
+      } else if (source.has_value() &&
                  source->ownership == SourceOwnershipFlowState::MaybeOwned) {
         diagnose(SourceControlFlowDiagnosticKind::AssignmentTransferUnavailable,
                  function_.span,
@@ -855,8 +1069,8 @@ private:
     retained.reserve(domainBindings.size());
     for (const auto &wanted : domainBindings) {
       retained.push_back(wanted.core.binding);
-      const auto *present = find(source, wanted.core.binding);
-      if (present == nullptr) {
+      const auto present = find(source, wanted.core.binding);
+      if (!present.has_value()) {
         diagnose(SourceControlFlowDiagnosticKind::MissingVisibleBinding,
                  exitSpan, "visible BindingId is absent from predecessor",
                  wanted.core.binding);
@@ -869,7 +1083,7 @@ private:
       }
     }
     for (const auto &dropped : source.bindings()) {
-      if (find(domain, dropped.core.binding) != nullptr)
+      if (find(domain, dropped.core.binding).has_value())
         continue;
       cleanupOwnedCurrent(SourceCleanupFlowActionKind::DischargeCurrent, edge,
                           dropped, exitSpan);
@@ -1048,8 +1262,8 @@ private:
       result.completeness = SourceFlowCompleteness::Incomplete;
       return result;
     }
-    const auto *fact = find(*result.normal.environment, *use->binding);
-    if (fact == nullptr) {
+    const auto fact = find(*result.normal.environment, *use->binding);
+    if (!fact.has_value()) {
       diagnose(SourceControlFlowDiagnosticKind::MissingVisibleBinding,
                node.span, "resolved BindingId has no flow fact", *use->binding);
       result.completeness = SourceFlowCompleteness::Incomplete;
@@ -1281,8 +1495,8 @@ private:
         if (rhsEffect.value->sourceBinding.has_value()) {
           // Named source: the frozen assignment-like Move transition.
           const auto binding = *rhsEffect.value->sourceBinding;
-          const auto *fact = find(*result.normal.environment, binding);
-          if (fact == nullptr ||
+          const auto fact = find(*result.normal.environment, binding);
+          if (!fact.has_value() ||
               fact->ownership != SourceOwnershipFlowState::Owned) {
             diagnose(SourceControlFlowDiagnosticKind::
                          OwnershipTransferUnavailable,
@@ -1656,22 +1870,6 @@ private:
       return result;
     }
 
-    std::vector<CallCallerBindingState> callerState;
-    auto callerBindings = result.normal.environment->bindings();
-    callerState.reserve(callerBindings.size());
-    for (const auto &fact : callerBindings) {
-      const auto ownership =
-          fact.ownership == SourceOwnershipFlowState::Borrowed
-              ? CallArgumentOwnership::Borrowed
-              : fact.ownership == SourceOwnershipFlowState::MaybeOwned
-                    ? CallArgumentOwnership::Unknown
-                    : CallArgumentOwnership::Owned;
-      callerState.push_back(CallCallerBindingState{
-          fact.core.binding, fact.core.type, fact.core.init, fact.core.identity,
-          fact.lifetimeRoot, ownership,
-          fact.ownership == SourceOwnershipFlowState::Owned,
-          fact.capabilityValidity});
-    }
     std::vector<EvaluatedCallArgument> observations;
     observations.reserve(arguments.size());
     for (std::size_t i = 0; i < arguments.size(); ++i)
@@ -1691,6 +1889,38 @@ private:
           std::make_shared<ArgumentAuthorityWitness>(
               arguments[i].authorityWitness),
           i < consumeAcknowledgements.size() && consumeAcknowledgements[i]});
+
+    const bool consumesCallerOwnership = std::any_of(
+        resolutionResult.callable->contract.parameters().begin(),
+        resolutionResult.callable->contract.parameters().end(),
+        [](const auto &parameter) {
+          return parameter.boundaryOwnership ==
+                 BoundaryOwnership::OwnershipTransferred;
+        });
+    std::vector<CallCallerBindingState> callerState;
+    if (consumesCallerOwnership) {
+      const auto callerBindings = result.normal.environment->bindings();
+      callerState.reserve(callerBindings.size());
+      for (const auto &fact : callerBindings)
+        callerState.push_back(callerStateForFlowFact(fact));
+    } else {
+      // With no Consume parameter, the kernel can neither expire aliases nor
+      // mutate unrelated bindings. Its only caller-state reads are the exact
+      // authority-witness roots captured by the evaluated arguments.
+      std::vector<BindingId> authorityBindings;
+      for (const auto &observation : observations)
+        if (observation.authorityWitness)
+          appendAuthoritySourceBindings(*observation.authorityWitness,
+                                        authorityBindings);
+      std::sort(authorityBindings.begin(), authorityBindings.end());
+      authorityBindings.erase(
+          std::unique(authorityBindings.begin(), authorityBindings.end()),
+          authorityBindings.end());
+      callerState.reserve(authorityBindings.size());
+      for (const auto binding : authorityBindings)
+        if (const auto fact = result.normal.environment->find(binding))
+          callerState.push_back(callerStateForFlowFact(*fact));
+    }
 
     // DualJ PARAM-BOUNDARY-SURFACE: the unexpected-acknowledgement
     // check is a pure contract-vs-intent predicate and runs BEFORE the
@@ -1764,9 +1994,11 @@ private:
       result.resultAlternatives.assign(
           resolutionResult.callable->contract.resultAlternatives().begin(),
           resolutionResult.callable->contract.resultAlternatives().end());
-    for (std::size_t i = 0; i < application.postCallerState.size(); ++i) {
-      auto fact = callerBindings[i];
-      const auto &post = application.postCallerState[i];
+    for (const auto &post : application.postCallerState) {
+      const auto current = result.normal.environment->find(post.binding);
+      if (!current.has_value())
+        continue;
+      auto fact = *current;
       const bool moved = fact.core.init == InitState::Initialized &&
                          post.init == InitState::Uninitialized;
       fact.core.init = post.init;
@@ -1931,8 +2163,8 @@ private:
       return rhs;
     }
     auto &environment = *rhs.normal.environment;
-    const auto *destination = find(environment, *target->binding);
-    if (destination == nullptr) {
+    auto destination = find(environment, *target->binding);
+    if (!destination.has_value()) {
       const auto *declaration =
           lexical_.findDeclarationForBinding(*target->binding);
       environment.set(SourceBindingFlowFact{
@@ -1957,8 +2189,8 @@ private:
         rhs.value->sourceBinding == destination->core.binding;
     if (rhs.value->sourceBinding.has_value() && !selfAssignment &&
         hasAssignmentMode(destination->core.type, AssignmentMode::Move)) {
-      const auto *source = find(environment, *rhs.value->sourceBinding);
-      if (source == nullptr ||
+      const auto source = find(environment, *rhs.value->sourceBinding);
+      if (!source.has_value() ||
           source->ownership != SourceOwnershipFlowState::Owned) {
         diagnose(SourceControlFlowDiagnosticKind::AssignmentTransferUnavailable,
                  node.span,
@@ -1980,13 +2212,13 @@ private:
       // attaches its own lattice concerns (ownership, moved-from
       // causes, cleanup actions) around the canonical core result.
       const auto sourceBinding = *rhs.value->sourceBinding;
-      const auto before = coreEnvironment(environment);
+      const auto source = find(environment, sourceBinding);
       const auto sourceSemantics = typeSemantics(destination->core.type);
       const auto transferred =
-          sourceSemantics.has_value()
-              ? transferDataflowAssignment(
-                    before, sourceBinding, destination->core.binding,
-                    *sourceSemantics)
+          source.has_value() && sourceSemantics.has_value()
+              ? transferDataflowAssignmentFacts(source->core,
+                                                destination->core,
+                                                *sourceSemantics)
               : std::nullopt;
       if (!transferred.has_value()) {
         diagnose(SourceControlFlowDiagnosticKind::AssignmentTransferUnavailable,
@@ -1996,27 +2228,27 @@ private:
         rhs.completeness = SourceFlowCompleteness::Invalid;
         return rhs;
       }
-      for (const auto &updated : transferred->bindings) {
-        auto flow = *find(environment, updated.binding);
-        flow.core = updated;
-        if (updated.init == InitState::Initialized)
-          flow.absentCauses = {};
-        environment.set(std::move(flow));
-      }
-      if (hasAssignmentMode(destination->core.type,
-                            AssignmentMode::Move) &&
+      auto changedSource = *source;
+      auto changedDestination = *destination;
+      changedSource.core = transferred->source;
+      changedDestination.core = transferred->destination;
+      if (changedSource.core.init == InitState::Initialized)
+        changedSource.absentCauses = {};
+      if (changedDestination.core.init == InitState::Initialized)
+        changedDestination.absentCauses = {};
+      if (sourceSemantics->assignmentMode == AssignmentMode::Move &&
           sourceBinding != destination->core.binding) {
-        auto source = *find(environment, sourceBinding);
-        auto changedDestination = *find(environment, destination->core.binding);
-        changedDestination.ownership = source.ownership;
-        source.absentCauses =
+        changedDestination.ownership = changedSource.ownership;
+        changedSource.absentCauses =
             cause(SourceAbsentCause::MovedFrom, node.children.front()->span);
-        environment.set(std::move(changedDestination));
-        environment.set(std::move(source));
+      }
+      environment.set(std::move(changedSource));
+      environment.set(std::move(changedDestination));
+      if (sourceSemantics->assignmentMode == AssignmentMode::Move &&
+          sourceBinding != destination->core.binding)
         cleanup(SourceCleanupFlowActionKind::TransferCurrent,
                 SourceCleanupFlowEdgeKind::Normal, sourceBinding, node.span,
                 destination->core.binding);
-      }
     } else {
       auto changedDestination = *destination;
       changedDestination.core.init = InitState::Initialized;
@@ -2088,10 +2320,10 @@ private:
 
           if (initializerSemantics.has_value() &&
               initializerSemantics->assignmentMode == AssignmentMode::Move) {
-            const auto *source =
+            const auto source =
                 find(*result.normal.environment, *initializer->sourceBinding);
 
-            if (source != nullptr &&
+            if (source.has_value() &&
                 source->ownership != SourceOwnershipFlowState::Owned) {
               diagnose(
                   SourceControlFlowDiagnosticKind::AssignmentTransferUnavailable,
@@ -2103,12 +2335,15 @@ private:
             }
           }
 
-          const auto before = coreEnvironment(*result.normal.environment);
+          const auto source =
+              find(*result.normal.environment, *initializer->sourceBinding);
+          const auto destination =
+              find(*result.normal.environment, *declaration->binding);
           const auto transferred =
-              initializerSemantics.has_value()
-                  ? transferDataflowAssignment(
-                        before, *initializer->sourceBinding,
-                        *declaration->binding, *initializerSemantics)
+              source.has_value() && destination.has_value() &&
+                      initializerSemantics.has_value()
+                  ? transferDataflowAssignmentFacts(
+                        source->core, destination->core, *initializerSemantics)
                   : std::nullopt;
 
           if (!transferred.has_value()) {
@@ -2118,27 +2353,23 @@ private:
                 "canonical initializer transfer rejected state");
             result.completeness = SourceFlowCompleteness::Invalid;
           } else {
-            for (const auto &updated : transferred->bindings) {
-              auto item = *find(*result.normal.environment, updated.binding);
-              item.core = updated;
-
-              if (updated.init == InitState::Initialized)
-                item.absentCauses = {};
-              result.normal.environment->set(std::move(item));
+            auto changedSource = *source;
+            auto changedDestination = *destination;
+            changedSource.core = transferred->source;
+            changedDestination.core = transferred->destination;
+            if (changedSource.core.init == InitState::Initialized)
+              changedSource.absentCauses = {};
+            if (changedDestination.core.init == InitState::Initialized)
+              changedDestination.absentCauses = {};
+            if (initializerSemantics->assignmentMode == AssignmentMode::Move) {
+              changedDestination.ownership = changedSource.ownership;
+              changedSource.absentCauses = cause(
+                  SourceAbsentCause::MovedFrom, declarator.initializer->span);
             }
+            result.normal.environment->set(std::move(changedSource));
+            result.normal.environment->set(std::move(changedDestination));
 
             if (initializerSemantics->assignmentMode == AssignmentMode::Move) {
-              auto source = *find(*result.normal.environment,
-                                  *initializer->sourceBinding);
-              auto destination =
-                  *find(*result.normal.environment, *declaration->binding);
-
-              destination.ownership = source.ownership;
-              source.absentCauses = cause(SourceAbsentCause::MovedFrom,
-                                          declarator.initializer->span);
-              result.normal.environment->set(std::move(destination));
-              result.normal.environment->set(std::move(source));
-
               cleanup(SourceCleanupFlowActionKind::TransferCurrent,
                       SourceCleanupFlowEdgeKind::Normal,
                       *initializer->sourceBinding, declarator.nameSpan,
@@ -2182,8 +2413,8 @@ private:
       return rhs;
     }
     auto &environment = *rhs.normal.environment;
-    const auto *destination = find(environment, *target->binding);
-    if (destination == nullptr) {
+    const auto destination = find(environment, *target->binding);
+    if (!destination.has_value()) {
       diagnose(SourceControlFlowDiagnosticKind::MissingVisibleBinding,
                node.span,
                "compound assignment target has no visible flow fact",
@@ -2240,9 +2471,9 @@ private:
       result.completeness = SourceFlowCompleteness::Unavailable;
       return result;
     }
-    const auto *destination =
+    const auto destination =
         find(*result.normal.environment, *target->binding);
-    if (destination == nullptr) {
+    if (!destination.has_value()) {
       diagnose(SourceControlFlowDiagnosticKind::MissingVisibleBinding,
                node.span,
                "postfix increment target has no visible flow fact",
@@ -2345,7 +2576,7 @@ private:
           operand.value->type.kind == SourceFlowValueTypeKind::Mvm &&
           hasAssignmentMode(*operand.value->type.mvmType,
                             AssignmentMode::Move)) {
-        const auto *source =
+        const auto source =
             find(*operand.normal.environment, *operand.value->sourceBinding);
         if (source->ownership == SourceOwnershipFlowState::Owned) {
           cleanup(SourceCleanupFlowActionKind::StageCurrentResult,
@@ -2731,14 +2962,16 @@ joinSourceFlowEnvironmentsImpl(const SourceFlowEnvironment &lhs,
   if (!isSourceFlowEnvironmentWellFormedImpl(lhs, typeContext) ||
       !isSourceFlowEnvironmentWellFormedImpl(rhs, typeContext))
     return std::nullopt;
+  if (lhs.sharesArenaWith(rhs))
+    return lhs.structurallyJoin(rhs);
   const auto joinedCore =
       joinDataflowEnvironments(coreEnvironment(lhs), coreEnvironment(rhs));
   if (!joinedCore.has_value())
     return std::nullopt;
   SourceFlowEnvironment result = lhs;
   for (const auto &core : joinedCore->bindings) {
-    const auto *left = find(lhs, core.binding);
-    const auto *right = find(rhs, core.binding);
+    const auto left = find(lhs, core.binding);
+    const auto right = find(rhs, core.binding);
     auto causes = joinCauses(left->absentCauses, right->absentCauses);
     if (core.init == InitState::Initialized)
       causes = {};

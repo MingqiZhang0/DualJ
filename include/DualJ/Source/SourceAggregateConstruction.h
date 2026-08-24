@@ -161,18 +161,18 @@ authoritativeNextField(
 // SourceResultProducer::flowFactBefore) lifted verbatim into the
 // authority boundary: the fact of THIS binding at THIS node's exact
 // (span, syntaxKind) point, taken from the point's before-environment.
-// Returns nullptr (fail closed) when the point is missing, the
+// Returns nullopt (fail closed) when the point is missing, the
 // before-flow is unreachable, or the binding is not visible at that
 // point. The caller of the production wrappers cannot substitute an
 // earlier point's fact: no fact value ever crosses the production
 // boundary.
-[[nodiscard]] inline const SourceBindingFlowFact*
+[[nodiscard]] inline std::optional<SourceBindingFlowFact>
 currentPointFact(const SourceControlFlowFunctionResult& flow,
                  const SourceSyntaxNode& current,
                  semantics::BindingId binding) {
   const auto* point = flow.findFlowPoint(current.span, current.kind);
   if (point == nullptr || !point->before.reachable())
-    return nullptr;
+    return std::nullopt;
   return point->before.environment->find(binding);
 }
 
@@ -402,8 +402,8 @@ copyPrepareAndActivateNextAggregateField(
     semantics::BindingId sourceBinding,
     const SourceRootProvenance& provenance,
     MintFreshValue&& mintFreshValue) {
-  const auto* sourceFlow = currentPointFact(flow, current, sourceBinding);
-  if (sourceFlow == nullptr)
+  const auto sourceFlow = currentPointFact(flow, current, sourceBinding);
+  if (!sourceFlow.has_value())
     return std::nullopt; // point/binding not visible at the named node
   return copyPrepareAndActivateNextAggregateFieldKernel(
       context, valueRegistry, cleanupRegistry, aggregateRegistry, state,
@@ -567,8 +567,8 @@ movePrepareAndActivateNextAggregateField(
     const SourceSyntaxNode& current,
     semantics::BindingId sourceBinding,
     const SourceRootProvenance& provenance) {
-  const auto* sourceFlow = currentPointFact(flow, current, sourceBinding);
-  if (sourceFlow == nullptr)
+  const auto sourceFlow = currentPointFact(flow, current, sourceBinding);
+  if (!sourceFlow.has_value())
     return std::nullopt; // point/binding not visible at the named node
   return movePrepareAndActivateNextAggregateFieldKernel(
       context, valueRegistry, cleanupRegistry, aggregateRegistry, state,

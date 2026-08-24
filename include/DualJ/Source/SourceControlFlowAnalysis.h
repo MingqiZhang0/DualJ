@@ -180,7 +180,7 @@ public:
   [[nodiscard]] std::vector<SourceBindingFlowFact> bindings() const;
   [[nodiscard]] std::size_t size() const;
   [[nodiscard]] bool empty() const { return size() == 0; }
-  [[nodiscard]] const SourceBindingFlowFact *
+  [[nodiscard]] std::optional<SourceBindingFlowFact>
   find(semantics::BindingId binding) const;
   [[nodiscard]] bool contains(semantics::BindingId binding) const;
 
@@ -192,6 +192,9 @@ public:
 
   [[nodiscard]] FlowStateId stateId() const { return state_; }
   [[nodiscard]] DomainId domainId() const;
+  [[nodiscard]] bool sharesArenaWith(const SourceFlowEnvironment &other) const;
+  [[nodiscard]] std::optional<SourceFlowEnvironment>
+  structurallyJoin(const SourceFlowEnvironment &other) const;
 
   friend bool operator==(const SourceFlowEnvironment &,
                          const SourceFlowEnvironment &);

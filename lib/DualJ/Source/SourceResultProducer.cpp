@@ -683,14 +683,14 @@ private:
     }
   }
 
-  [[nodiscard]] const SourceBindingFlowFact *
+  [[nodiscard]] std::optional<SourceBindingFlowFact>
   flowFactBefore(const SourceSyntaxNode &node, BindingId binding,
                  const Frame &frame) const {
     if (frame.flow == nullptr)
-      return nullptr;
+      return std::nullopt;
     const auto *point = frame.flow->findFlowPoint(node.span, node.kind);
     if (point == nullptr || !point->before.reachable())
-      return nullptr;
+      return std::nullopt;
     return point->before.environment->find(binding);
   }
 
@@ -702,8 +702,8 @@ private:
     const auto *point = frame.flow->findFlowPoint(node.span, node.kind);
     if (point == nullptr || !point->after.reachable())
       return false;
-    const auto *fact = point->after.environment->find(binding);
-    return fact != nullptr && fact->core.init == InitState::Initialized;
+    const auto fact = point->after.environment->find(binding);
+    return fact.has_value() && fact->core.init == InitState::Initialized;
   }
 
   [[nodiscard]] BindingId newBinding(Frame &frame) {
@@ -1471,8 +1471,8 @@ private:
       // and never grants MoveOut).
       if (!frame.abstractFlowMode)
         return fail();
-      const auto *flowFact = flowFactBefore(*base, binding, frame);
-      if (flowFact == nullptr ||
+      const auto flowFact = flowFactBefore(*base, binding, frame);
+      if (!flowFact.has_value() ||
           flowFact->core.init != InitState::Initialized)
         return fail();
       const auto abstractPath = resolveSourceFieldPath(
@@ -1503,8 +1503,8 @@ private:
                      ArgumentAuthorityWitness::borrowed(std::move(fieldRoot))},
           demanded, reachable);
     }
-    const auto *flowFact = flowFactBefore(*base, binding, frame);
-    if (flowFact == nullptr || flowFact->core.init != InitState::Initialized ||
+    const auto flowFact = flowFactBefore(*base, binding, frame);
+    if (!flowFact.has_value() || flowFact->core.init != InitState::Initialized ||
         flowFact->core.type != runtime->fact.type)
       return fail();
     const auto parentValue = runtime->fact.identity.exactValue();
@@ -1773,8 +1773,8 @@ private:
         if (rhsValue.sourceBinding.has_value() &&
             !rhsValue.sourceValue.has_value()) {
           const auto binding = *rhsValue.sourceBinding;
-          const auto *flowFact = flowFactBefore(rhs, binding, frame);
-          if (flowFact == nullptr ||
+          const auto flowFact = flowFactBefore(rhs, binding, frame);
+          if (!flowFact.has_value() ||
               flowFact->core.init != InitState::Initialized ||
               flowFact->core.type != expected->type ||
               flowFact->capabilityValidity != CallCapabilityValidity::Valid) {
@@ -1830,9 +1830,9 @@ private:
           failField("exact direct source has no runtime frame entry");
           break;
         }
-        const auto *flowFact = flowFactBefore(rhs, binding, frame);
+        const auto flowFact = flowFactBefore(rhs, binding, frame);
         const auto concrete = runtime->fact.identity.exactValue();
-        if (flowFact == nullptr ||
+        if (!flowFact.has_value() ||
             flowFact->core.init != InitState::Initialized ||
             flowFact->core.type != runtime->fact.type ||
             !concrete.has_value() || rhsValue.sourceValue != concrete ||
@@ -3926,8 +3926,8 @@ private:
           // the concrete checks exactly; a missing or uninitialized flow
           // fact is diagnosed by the control-flow authority, never
           // duplicated here.
-          const auto *flow = flowFactBefore(node, *resolution->binding, frame);
-          if (flow != nullptr && flow->core.init == InitState::Initialized) {
+          const auto flow = flowFactBefore(node, *resolution->binding, frame);
+          if (flow.has_value() && flow->core.init == InitState::Initialized) {
             if (rhs.normals.front().type !=
                 FunctionResultValueType::mvm(flow->core.type)) {
               addDiagnostic(frame, SourceDiagnosticKind::InvalidOperandType,
@@ -4034,8 +4034,8 @@ private:
         // concrete checks exactly; a missing or uninitialized flow fact
         // is diagnosed by the control-flow authority, never duplicated
         // here.
-        const auto *flow = flowFactBefore(node, *resolution->binding, frame);
-        if (flow != nullptr && flow->core.init == InitState::Initialized) {
+        const auto flow = flowFactBefore(node, *resolution->binding, frame);
+        if (flow.has_value() && flow->core.init == InitState::Initialized) {
           if (flow->core.type != MvmTypeKind::Int64) {
             addDiagnostic(frame, SourceDiagnosticKind::InvalidOperandType,
                           node.nameSpan.value_or(node.span),
@@ -4288,8 +4288,8 @@ private:
       return effect;
     }
     if (frame.abstractFlowMode) {
-      const auto *flow = flowFactBefore(node, *resolution->binding, frame);
-      if (flow == nullptr || flow->core.init != InitState::Initialized) {
+      const auto flow = flowFactBefore(node, *resolution->binding, frame);
+      if (!flow.has_value() || flow->core.init != InitState::Initialized) {
         Effect effect;
         effect.incomplete = true;
         return effect;

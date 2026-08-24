@@ -7,6 +7,60 @@
 
 namespace dualj::semantics {
 
+struct DataflowAssignmentFactTransfer {
+  DataflowBindingFact source;
+  DataflowBindingFact destination;
+
+  friend constexpr bool operator==(const DataflowAssignmentFactTransfer &,
+                                   const DataflowAssignmentFactTransfer &) =
+      default;
+};
+
+// The sparse form of the ONE canonical Copy/Move assignment state machine.
+// The surrounding environment owns domain/uniqueness validation; this kernel
+// validates and transforms exactly the two affected semantic facts. The
+// environment overload below remains the fail-closed general API and delegates
+// its transition to this function.
+[[nodiscard]] constexpr std::optional<DataflowAssignmentFactTransfer>
+transferDataflowAssignmentFacts(const DataflowBindingFact &source,
+                                const DataflowBindingFact &destination,
+                                TypeSemantics sourceSemantics) {
+  if (!isDataflowBindingFactWellFormed(source) ||
+      !isDataflowBindingFactWellFormed(destination) ||
+      source.type != destination.type ||
+      source.init != InitState::Initialized)
+    return std::nullopt;
+
+  DataflowAssignmentFactTransfer after{source, destination};
+  const AssignmentMode mode = sourceSemantics.assignmentMode;
+
+  // Self-assignment has dedicated I2-A semantics. Both result members carry
+  // the same one-fact outcome so callers never need a second transition rule.
+  if (source.binding == destination.binding) {
+    if (source != destination)
+      return std::nullopt;
+    if (mode == AssignmentMode::Copy) {
+      after.source.init = InitState::Initialized;
+      after.source.identity = IdentityState::unknown();
+    }
+    after.destination = after.source;
+  } else if (mode == AssignmentMode::Copy) {
+    after.destination.init = InitState::Initialized;
+    after.destination.identity = IdentityState::unknown();
+  } else {
+    const IdentityState movedIdentity = source.identity;
+    after.source.init = InitState::Uninitialized;
+    after.source.identity = IdentityState::none();
+    after.destination.init = InitState::Initialized;
+    after.destination.identity = movedIdentity;
+  }
+
+  if (!isDataflowBindingFactWellFormed(after.source) ||
+      !isDataflowBindingFactWellFormed(after.destination))
+    return std::nullopt;
+  return after;
+}
+
 // The ONE canonical abstract Copy/Move assignment transition. The
 // caller supplies ALREADY-AUTHORITATIVE TypeSemantics (intrinsically
 // derived for builtins by the legacy convenience overload below, or
@@ -47,69 +101,17 @@ transferDataflowAssignment(
   if (source->init != InitState::Initialized)
     return std::nullopt;
 
-  const AssignmentMode mode =
-      sourceSemantics.assignmentMode;
-
-  DataflowEnvironment after = before;
-
-  DataflowBindingFact* mutableSource = nullptr;
-  DataflowBindingFact* mutableDestination = nullptr;
-
-  for (auto& fact : after.bindings) {
-    if (fact.binding == sourceBinding)
-      mutableSource = &fact;
-
-    if (fact.binding == destinationBinding)
-      mutableDestination = &fact;
-  }
-
-  if (mutableSource == nullptr ||
-      mutableDestination == nullptr)
+  const auto transferred =
+      transferDataflowAssignmentFacts(*source, *destination, sourceSemantics);
+  if (!transferred.has_value())
     return std::nullopt;
 
-  // Self-assignment has dedicated I2-A semantics.
-  if (sourceBinding == destinationBinding) {
-    if (mode == AssignmentMode::Copy) {
-      // A scalar Copy self-assignment creates a fresh semantic
-      // ValueInstance. The CFG lattice intentionally does not invent
-      // a concrete ValueInstanceId for a dynamically fresh value.
-      mutableDestination->init =
-          InitState::Initialized;
-      mutableDestination->identity =
-          IdentityState::unknown();
-    } else {
-      // Move self-assignment stages and reinstalls the same
-      // ValueInstance, so Init/Identity are unchanged.
-    }
-
-    if (!isDataflowEnvironmentWellFormed(after))
-      return std::nullopt;
-
-    return after;
-  }
-
-  if (mode == AssignmentMode::Copy) {
-    // Copy creates a fresh dynamic ValueInstance. Because this abstract
-    // domain has no generative/site-sensitive identity, the sound result
-    // is Unknown rather than fabricating a stable Exact identity.
-    mutableDestination->init =
-        InitState::Initialized;
-    mutableDestination->identity =
-        IdentityState::unknown();
-  } else {
-    // Move preserves the source ValueInstance identity.
-    const IdentityState movedIdentity =
-        source->identity;
-
-    mutableSource->init =
-        InitState::Uninitialized;
-    mutableSource->identity =
-        IdentityState::none();
-
-    mutableDestination->init =
-        InitState::Initialized;
-    mutableDestination->identity =
-        movedIdentity;
+  DataflowEnvironment after = before;
+  for (auto &fact : after.bindings) {
+    if (fact.binding == sourceBinding)
+      fact = transferred->source;
+    if (fact.binding == destinationBinding)
+      fact = transferred->destination;
   }
 
   if (!isDataflowEnvironmentWellFormed(after))

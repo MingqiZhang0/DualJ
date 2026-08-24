@@ -317,6 +317,118 @@ dataflowAssignmentTransferTestsHold() {
 static_assert(
     dataflowAssignmentTransferTestsHold());
 
+[[nodiscard]] constexpr bool
+sparseAssignmentFactTransferTestsHold() {
+  const BindingId sourceId{3250};
+  const BindingId destinationId{3251};
+  const DataflowBindingFact destination{
+      destinationId,
+      MvmTypeKind::Float64,
+      InitState::MaybeInitialized,
+      IdentityState::choice(),
+  };
+
+  const std::array<IdentityState, 3> readableIdentities{{
+      IdentityState::exact(ValueInstanceId{8750}),
+      IdentityState::choice(),
+      IdentityState::unknown(),
+  }};
+
+  for (const IdentityState identity : readableIdentities) {
+    const DataflowBindingFact source{
+        sourceId,
+        MvmTypeKind::Float64,
+        InitState::Initialized,
+        identity,
+    };
+
+    const auto copy = transferDataflowAssignmentFacts(
+        source,
+        destination,
+        TypeSemantics{AssignmentMode::Copy, false});
+    if (!copy.has_value() || copy->source != source ||
+        copy->destination !=
+            DataflowBindingFact{
+                destinationId,
+                MvmTypeKind::Float64,
+                InitState::Initialized,
+                IdentityState::unknown(),
+            })
+      return false;
+
+    const auto move = transferDataflowAssignmentFacts(
+        source,
+        destination,
+        TypeSemantics{AssignmentMode::Move, true});
+    if (!move.has_value() ||
+        move->source !=
+            DataflowBindingFact{
+                sourceId,
+                MvmTypeKind::Float64,
+                InitState::Uninitialized,
+                IdentityState::none(),
+            } ||
+        move->destination !=
+            DataflowBindingFact{
+                destinationId,
+                MvmTypeKind::Float64,
+                InitState::Initialized,
+                identity,
+            })
+      return false;
+  }
+
+  const DataflowBindingFact self{
+      sourceId,
+      MvmTypeKind::Float64,
+      InitState::Initialized,
+      IdentityState::exact(ValueInstanceId{8751}),
+  };
+  const auto selfCopy = transferDataflowAssignmentFacts(
+      self,
+      self,
+      TypeSemantics{AssignmentMode::Copy, false});
+  if (!selfCopy.has_value() ||
+      selfCopy->source != selfCopy->destination ||
+      selfCopy->source.identity != IdentityState::unknown())
+    return false;
+
+  const auto selfMove = transferDataflowAssignmentFacts(
+      self,
+      self,
+      TypeSemantics{AssignmentMode::Move, true});
+  if (!selfMove.has_value() || selfMove->source != self ||
+      selfMove->destination != self)
+    return false;
+
+  const DataflowBindingFact unreadable{
+      sourceId,
+      MvmTypeKind::Float64,
+      InitState::MaybeInitialized,
+      IdentityState::unknown(),
+  };
+  if (transferDataflowAssignmentFacts(
+          unreadable,
+          destination,
+          TypeSemantics{AssignmentMode::Copy, false})
+          .has_value())
+    return false;
+
+  const DataflowBindingFact wrongType{
+      destinationId,
+      MvmTypeKind::Int64,
+      InitState::Uninitialized,
+      IdentityState::none(),
+  };
+  return !transferDataflowAssignmentFacts(
+              self,
+              wrongType,
+              TypeSemantics{AssignmentMode::Copy, false})
+              .has_value();
+}
+
+static_assert(sparseAssignmentFactTransferTestsHold());
+
 
 [[nodiscard]] constexpr bool
 abstractAssignmentSoundnessTestsHold() {
