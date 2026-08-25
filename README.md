@@ -161,6 +161,8 @@ The first release is intentionally small, but it already includes a usable langu
 - `print` / `println` program output;
 - genuine `$"..."` String interpolation;
 - exact `Rational` / `Irrational` values with exact presentation (e.g. `sqrt(2)`, `2/3`);
+- persistent exact-classification bindings with `x.type()`, static
+  `x.istype(...)` predicates, and flow-sensitive Rational/Irrational reads;
 - `Float32` / `Float64` with canonical shortest round-trip presentation;
 - explicit exact-to-approximate conversion through `approx.float32` / `approx.float64`;
 - semantic checking;
@@ -173,6 +175,10 @@ commas in ordinary parenthesized calls, parameters, constructions, and groups;
 `>` / `>=`; true `Int64` / `Float64` prefix negation; scientific notation;
 and between-digit numeric separators. See
 [DualJ 0.0.2 Source Ergonomics](docs/DUALJ_SOURCE_ERGONOMICS_0_0_2.md).
+The typestate surface and its deliberate limits are recorded in
+[Gate G typestate observation and flow refinement](docs/DUALJ_GATE_G_TYPESTATE_OBSERVATION_AND_FLOW_REFINEMENT.md),
+with a runnable example at
+[`examples/typestate_observation_and_narrowing.duj`](examples/typestate_observation_and_narrowing.duj).
 
 DualJ deliberately separates:
 
@@ -270,7 +276,7 @@ The README is intentionally only an introduction.
 
 For exact language rules, use the documentation:
 
-- **[DualJ Language Reference 0.0.1](language-reference/source/docs/language-reference/README.md)** — the frozen 0.0.1 programmer-facing language reference. The 0.0.2 deltas (exact numbers, print/println, interpolation, approximation) are recorded in `docs/DUALJ_NUMERIC_USABILITY_N2_PRESENTATION_PRINT_INTERPOLATION_RESEARCH.md` until the reference is regenerated.
+- **[DualJ Language Reference 0.0.1](language-reference/source/docs/language-reference/README.md)** — the frozen 0.0.1 programmer-facing language reference. The 0.0.2 deltas (exact numbers, print/println, interpolation, approximation, persistent exact classification, and typestate observation/narrowing) are recorded under `docs/` until the reference is regenerated.
 - **[Offline Language Reference Reader](language-reference/README.md)** — bundled local reader.
 - **[`dualj` CLI Reference](language-reference/source/docs/tool-reference/dualj-cli.md)** — full command-line behavior.
 

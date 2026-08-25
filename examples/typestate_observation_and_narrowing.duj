@@ -1,0 +1,18 @@
+function main() -> Unit
+    Rational ? Irrational x
+
+    println(x.type())
+    println(x.istype(Unclarified))
+
+    x = sqrt(4)
+    if x.istype(Rational)
+        Rational rational = x
+        println($"Rational: {rational}")
+    end
+
+    x = sqrt(2)
+    if x.istype(Irrational)
+        Irrational irrational = x
+        println($"Irrational: {irrational}")
+    end
+end

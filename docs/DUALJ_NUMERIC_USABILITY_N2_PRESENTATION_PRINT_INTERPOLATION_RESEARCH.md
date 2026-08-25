@@ -306,29 +306,27 @@ TypeState presentation (Gate E/F design): `Int64`, `String`, `Bool`,
   FALSE — semantic type identity, not mathematical membership.
   (istype itself is a later gate.)
 
-## 7. Gate D — persistent classification binding (RESEARCHED)
+## 7. Gate D — persistent classification binding (IMPLEMENTED)
 
 Dedicated declaration `Rational ? Irrational a` (local bindings only,
 exactly the two NORMAL numeric classifications, canonical
-{Rational, Irrational} order). Runtime slot: active tag + ValueInstance
-with structural invariants (tag none iff no instance; tag matches
-payload class; mismatch fails closed). Assignment is atomic
+{Rational, Irrational} order). Runtime slot: Empty or one owned
+ValueInstance; the active class is always derived from the authoritative
+RuntimeValueStore type, with no independent Q/I tag. Assignment is atomic
 (evaluate -> verify domain -> commit -> retire old). Loop re-entry must
-reset to Unclarified — HARD GATE against the known lexical re-entry
-debt. Reads of the value require definite clarification (U not in the
-flow fact); type()/istype() observe binding state without a value.
-Status: RESEARCHED; implementation depends on Gates A-C and a clean
-re-entry proof.
+reset to Empty/Unclarified. Gate D is frozen through D7; see
+`DUALJ_NUMERIC_CLASSIFICATION_FORK_GATE_D_PERSISTENT_EXACT_CLASSIFICATION_BINDING.md`.
 
-## 8. Gate E/F — type() / istype() (RESEARCHED)
+## 8. Gate G — type() / istype() and flow refinement (IMPLEMENTED)
 
-Compiler-owned binding/place introspection, not value dispatch. `type()`
-yields a compiler-owned TypeState (not a user-forgeable String);
-istype takes a compile-time TypePattern string literal
-("Int64"/"String"/"Bool"/"Float32"/"Float64"/"Rational"/"Irrational"/
-"Unclarified"/"Unclarified<Rational, Irrational>"); unknown patterns are
-diagnostics. istype is Bool. Flow-sensitive narrowing is RESEARCHED and
-DEFERRED to a later gate.
+Compiler-owned stable-binding typestate observation, not value dispatch.
+`type()` yields immutable compiler-created `TypeInfo`, never a String;
+`istype` takes dedicated static TypePattern syntax (`Rational`, `Irrational`,
+`Unclarified`, `Unclarified<>`, or the exact canonical Unclarified domain).
+Direct if/elseif/while guards refine a compact finite flow fact. Observation
+does not read a payload, while narrowed ordinary reads project singleton Q/I
+and Q|I continues through the existing result-alternative authority. See
+`DUALJ_GATE_G_TYPESTATE_OBSERVATION_AND_FLOW_REFINEMENT.md`.
 
 ## 9. Current implementation status
 
@@ -437,5 +435,5 @@ exit codes, and counts.
   domain negatives, no-implicit-conversion negatives, OFF firewall).
   lit: cli-approx-v0.mlir (both builds) + exact approximation bytes in
   cli-print-exact-v0.mlir (ON).
-- Gate D (persistent classification
-  binding), Gates E/F (type()/istype()): NOT STARTED.
+- Gate D persistent classification and Gate G typestate observation/flow
+  refinement: IMPLEMENTED and frozen for the 0.0.2 development surface.

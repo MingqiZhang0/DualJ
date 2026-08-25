@@ -1,7 +1,7 @@
 # Gate G: typestate observation and flow refinement (DualJ 0.0.2)
 
-Status: G0 SEMANTIC AUTHORITY FREEZE. This document defines the Gate G
-language and compiler law before user-visible implementation. It extends the
+Status: FROZEN (G0-G8 complete). This document defines the implemented Gate G
+language and compiler law. It extends the
 frozen Gate D persistent exact-classification binding and changes no frozen
 0.0.1 or N1.x authority.
 
@@ -368,3 +368,15 @@ predicate provenance, logical predicate composition, arbitrary TypeInfo
 construction/equality/dispatch, reflection/metaclasses, or F7 scalability
 work. Any such feature requires a later independent language gate.
 
+## 16. Implementation closure
+
+The frozen law above is implemented through dedicated observation/predicate
+syntax, structured `ObservedType`/`TypePattern` descriptors, the compact
+`ExactClassPossibilities` flow mask, canonical gamma/alpha refinement, and the
+existing source control-flow fixed point. The implementation does not add a
+general receiver system or generic TypeExpr grammar.
+
+The executable 0.0.2 example is
+`examples/typestate_observation_and_narrowing.duj`. The detailed G0-G8
+implementation and validation record is
+`docs/DUALJ_GATE_G_IMPLEMENTATION_FREEZE.md`.
