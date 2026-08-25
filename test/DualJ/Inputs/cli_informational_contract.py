@@ -53,7 +53,7 @@ assert version.returncode == 0, version
 assert version.stdout == (
     "dualj 0.0.2\n"
     "Internal development release. Features, behavior, and interfaces are subject to change.\n"
-    "2026.08.18  Mingqi Zhang\n"
+    "2026.08.25  Mingqi Zhang\n"
 ), repr(version.stdout)
 assert version.stderr == "", repr(version.stderr)
 

@@ -24,7 +24,7 @@ constexpr std::string_view kDevelopmentReleaseNotice =
     "Internal development release. Features, behavior, and interfaces "
     "are subject to change.";
 constexpr std::string_view kReleaseMetadataLine =
-    "2026.08.18  Mingqi Zhang";
+    "2026.08.25  Mingqi Zhang";
 
 void printWelcome(std::ostream &out) {
   out << "Welcome to DualJ.\n\n"
