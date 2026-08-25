@@ -686,6 +686,309 @@ int main() {
     ok &= expect(run.final.activeDuties == 0);
   }
 
+  // -----------------------------------------------------------------
+  // D5: loop re-entry + full lexical-lifetime matrix (D0 foundation x
+  // Gate D binding). Every NEW lexical lifetime begins U / Empty even
+  // if the previous iteration ended in Q or I; within one lifetime
+  // assignments persist normally. Execution Normal across iterations
+  // is itself the no-occupied-slot-fault certificate. Loop induction
+  // is unconditionally advanced on every path (the one continue case
+  // advances before continuing; the one break case exits
+  // deterministically).
+  // -----------------------------------------------------------------
+
+  // Shared result producer for the case-body shapes.
+  constexpr std::string_view kD5Produce =
+      "function produce(Int64 value) -> Int64 ? String!\n"
+      "    if value < 0\n"
+      "        \"negative\"\n"
+      "    else\n"
+      "        value\n"
+      "    end\n"
+      "end\n"
+      "\n";
+
+  // CERT-D5-1 (loop body): declaration directly in the loop body with
+  // ALTERNATING classes across iterations - each iteration's lifetime
+  // starts Empty and commits independently.
+  {
+    auto run = runProgram(
+        "function main() -> Unit\n"
+        "    while Int64 i = 0; i < 3\n"
+        "        Rational ? Irrational y\n"
+        "        if i == 1\n"
+        "            y = sqrt(2)\n"
+        "        else\n"
+        "            y = sqrt(4)\n"
+        "        end\n"
+        "        handle y\n"
+        "        case Rational r\n"
+        "            println($\"{i} Q {r}\")\n"
+        "        case Irrational v\n"
+        "            println($\"{i} I {v}\")\n"
+        "        end\n"
+        "        i += 1\n"
+        "    end\n"
+        "end\n");
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output == "0 Q 2\n1 I sqrt(2)\n2 Q 2\n");
+    ok &= expect(run.final.activeDuties == 0);
+  }
+
+  // CERT-D5-2/3 (if branch / else branch inside a loop): distinct
+  // branch lifetimes never contaminate one another across iterations.
+  {
+    auto run = runProgram(
+        "function main() -> Unit\n"
+        "    while Int64 i = 0; i < 2\n"
+        "        if i == 0\n"
+        "            Rational ? Irrational a\n"
+        "            a = sqrt(4)\n"
+        "            handle a\n"
+        "            case Rational r\n"
+        "                println($\"if Q {r}\")\n"
+        "            case Irrational v\n"
+        "                println(\"unexpected\")\n"
+        "            end\n"
+        "        else\n"
+        "            Rational ? Irrational b\n"
+        "            b = sqrt(2)\n"
+        "            handle b\n"
+        "            case Rational r\n"
+        "                println(\"unexpected\")\n"
+        "            case Irrational v\n"
+        "                println($\"else I {v}\")\n"
+        "            end\n"
+        "        end\n"
+        "        i += 1\n"
+        "    end\n"
+        "end\n");
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output == "if Q 2\nelse I sqrt(2)\n");
+  }
+
+  // CERT-D5-4 (ResultHandler case body inside a loop): the case-body
+  // domain local belongs to the loop iteration's lexical lifetime.
+  {
+    auto run = runProgram(
+        std::string(kD5Produce) +
+        "function main() -> Unit\n"
+        "    while Int64 i = 0; i < 3\n"
+        "        handle produce(i)\n"
+        "        case Int64 value\n"
+        "            Rational ? Irrational y\n"
+        "            y = sqrt(4)\n"
+        "            handle y\n"
+        "            case Rational r\n"
+        "                println($\"case {i} Q {r}\")\n"
+        "            case Irrational v\n"
+        "                println(\"unexpected\")\n"
+        "            end\n"
+        "        case String! error\n"
+        "            println(error)\n"
+        "        end\n"
+        "        i += 1\n"
+        "    end\n"
+        "end\n");
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output == "case 0 Q 2\ncase 1 Q 2\ncase 2 Q 2\n");
+  }
+
+  // CERT-D5-5 (nested ResultHandler inside a loop): the inner case
+  // body's domain local is fresh on every pass.
+  {
+    auto run = runProgram(
+        std::string(kD5Produce) +
+        "function main() -> Unit\n"
+        "    while Int64 i = 0; i < 2\n"
+        "        handle produce(i)\n"
+        "        case Int64 value\n"
+        "            handle produce(value)\n"
+        "            case Int64 inner\n"
+        "                Rational ? Irrational y\n"
+        "                y = sqrt(9)\n"
+        "                handle y\n"
+        "                case Rational r\n"
+        "                    println($\"inner {i} Q {r}\")\n"
+        "                case Irrational v\n"
+        "                    println(\"unexpected\")\n"
+        "                end\n"
+        "            case String! error2\n"
+        "                println(error2)\n"
+        "            end\n"
+        "        case String! error\n"
+        "            println(error)\n"
+        "        end\n"
+        "        i += 1\n"
+        "    end\n"
+        "end\n");
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output == "inner 0 Q 3\ninner 1 Q 3\n");
+  }
+
+  // CERT-D5-6 (nested loop ownership boundary): the outer loop owns
+  // the outer local, the inner loop owns its own - each discharged by
+  // its own authority, neither absorbing the other's.
+  {
+    auto run = runProgram(
+        "function main() -> Unit\n"
+        "    while Int64 i = 0; i < 2\n"
+        "        Rational ? Irrational outer\n"
+        "        outer = sqrt(4)\n"
+        "        while Int64 j = 0; j < 2\n"
+        "            Rational ? Irrational inner\n"
+        "            inner = sqrt(9)\n"
+        "            handle inner\n"
+        "            case Rational r\n"
+        "                println($\"i{i} j{j} Q {r}\")\n"
+        "            case Irrational v\n"
+        "                println(\"unexpected\")\n"
+        "            end\n"
+        "            j += 1\n"
+        "        end\n"
+        "        handle outer\n"
+        "        case Rational r\n"
+        "            println($\"outer Q {r}\")\n"
+        "        case Irrational v\n"
+        "            println(\"unexpected\")\n"
+        "        end\n"
+        "        i += 1\n"
+        "    end\n"
+        "end\n");
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output ==
+                 "i0 j0 Q 3\ni0 j1 Q 3\nouter Q 2\ni1 j0 Q 3\ni1 j1 Q 3\nouter Q 2\n");
+  }
+
+  // CERT-D5-7 (alternating case paths + persistence within ONE
+  // lifetime): declared before the handle, assigned inside DIFFERENT
+  // case bodies on different iterations, read after - one lifetime,
+  // normal persistence, fresh Empty on re-entry.
+  {
+    auto run = runProgram(
+        "function pick(Int64 i) -> Int64 ? String!\n"
+        "    if i == 1\n"
+        "        \"odd\"\n"
+        "    else\n"
+        "        i * 10\n"
+        "    end\n"
+        "end\n"
+        "\n"
+        "function main() -> Unit\n"
+        "    while Int64 i = 0; i < 3\n"
+        "        Rational ? Irrational y\n"
+        "        handle pick(i)\n"
+        "        case Int64 value\n"
+        "            y = sqrt(4)\n"
+        "        case String! error\n"
+        "            y = sqrt(2)\n"
+        "        end\n"
+        "        handle y\n"
+        "        case Rational r\n"
+        "            println($\"{i} Q {r}\")\n"
+        "        case Irrational v\n"
+        "            println($\"{i} I {v}\")\n"
+        "        end\n"
+        "        i += 1\n"
+        "    end\n"
+        "end\n");
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output == "0 Q 2\n1 I sqrt(2)\n2 Q 2\n");
+  }
+
+  // CERT-D5-8 (fork absorption per iteration): the initializer absorb
+  // works on every fresh lifetime.
+  {
+    auto run = runProgram(
+        "function main() -> Unit\n"
+        "    while Int64 i = 0; i < 2\n"
+        "        Rational ? Irrational y = sqrt(2) * sqrt(2)\n"
+        "        handle y\n"
+        "        case Rational r\n"
+        "            println($\"fork {i} Q {r}\")\n"
+        "        case Irrational v\n"
+        "            println(\"unexpected\")\n"
+        "        end\n"
+        "        i += 1\n"
+        "    end\n"
+        "end\n");
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output == "fork 0 Q 2\nfork 1 Q 2\n");
+  }
+
+  // CERT-D5-9 (continue and break edges): the loop's continue/break
+  // discharge covers domain locals exactly like ordinary locals.
+  {
+    auto run = runProgram(
+        "function main() -> Unit\n"
+        "    while Int64 i = 0; i < 4\n"
+        "        Rational ? Irrational y\n"
+        "        y = sqrt(4)\n"
+        "        if i == 2\n"
+        "            i += 1\n"
+        "            continue\n"
+        "        end\n"
+        "        handle y\n"
+        "        case Rational r\n"
+        "            println($\"keep {i} Q {r}\")\n"
+        "        case Irrational v\n"
+        "            println(\"unexpected\")\n"
+        "        end\n"
+        "        i += 1\n"
+        "    end\n"
+        "    while Int64 i = 0; i < 10\n"
+        "        Rational ? Irrational z\n"
+        "        z = sqrt(2)\n"
+        "        if i == 1\n"
+        "            break\n"
+        "        end\n"
+        "        handle z\n"
+        "        case Rational r\n"
+        "            println(\"unexpected\")\n"
+        "        case Irrational v\n"
+        "            println($\"b {i} I {v}\")\n"
+        "        end\n"
+        "        i += 1\n"
+        "    end\n"
+        "    println(\"done\")\n"
+        "end\n");
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output ==
+                 "keep 0 Q 2\nkeep 1 Q 2\nkeep 3 Q 2\nb 0 I sqrt(2)\ndone\n");
+    ok &= expect(run.final.sawFinal);
+    ok &= expect(run.final.activeDuties == 0);
+  }
+
+  // CERT-D5-10 (shadowing, ordinary rules unchanged): a nested-scope
+  // domain declaration shadows the outer binding exactly like an
+  // ordinary declaration would; the outer value/class is intact after
+  // the branch.
+  {
+    auto run = runProgram(
+        "function main() -> Unit\n"
+        "    Rational ? Irrational x\n"
+        "    x = sqrt(4)\n"
+        "    if true\n"
+        "        Rational ? Irrational x\n"
+        "        x = sqrt(2)\n"
+        "        handle x\n"
+        "        case Rational r\n"
+        "            println(\"unexpected\")\n"
+        "        case Irrational i\n"
+        "            println($\"inner I {i}\")\n"
+        "        end\n"
+        "    end\n"
+        "    handle x\n"
+        "    case Rational r\n"
+        "        println($\"outer Q {r}\")\n"
+        "    case Irrational i\n"
+        "        println(\"unexpected\")\n"
+        "    end\n"
+        "end\n");
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output == "inner I sqrt(2)\nouter Q 2\n");
+  }
+
   if (!ok)
     return 1;
   std::cout << "EXACT_CLASS_DOMAIN_EXECUTION_PASS assertions="
