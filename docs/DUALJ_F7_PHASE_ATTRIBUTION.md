@@ -4,6 +4,8 @@ Status: F7-1 PHASE ATTRIBUTION. Companion to
 `DUALJ_F7_FRONTEND_SCALABILITY_BASELINE.md` (F7-0). This document records
 the real `dualj check` pipeline, the opt-in timing instrumentation added in
 F7-1, the measured phase distribution, and the resulting hypothesis ranking.
+The F7-2 fine-grained hotspot attribution record is
+`DUALJ_F7_FINE_GRAINED_HOTSPOT_ATTRIBUTION.md`.
 
 NO PERFORMANCE FIX HAS BEEN IMPLEMENTED. F7-1 only measures and attributes.
 

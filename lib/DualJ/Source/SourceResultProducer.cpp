@@ -1,5 +1,6 @@
 #include "DualJ/Source/SourceResultProducer.h"
 
+#include "DualJ/Tool/PerfDetail.h"
 #include "DualJ/Tool/PerfTrace.h"
 
 #include <algorithm>
@@ -568,7 +569,11 @@ private:
   [[nodiscard]] const SourceLexicalDeclarationRecord *
   lexicalDeclarationAt(SourceSpan span, SourceLexicalDeclarationKind kind,
                        LexicalCallableId callable) const {
+    if (tool::PerfDetail::enabled())
+      ++tool::PerfDetail::lexicalDeclScanCalls;
     for (const auto &declaration : lexical_.declarations) {
+      if (tool::PerfDetail::enabled())
+        ++tool::PerfDetail::lexicalDeclScanExamined;
       if (declaration.span == span && declaration.kind == kind &&
           declaration.callableOwner == callable)
         return &declaration;
@@ -584,6 +589,8 @@ private:
 
   void importLexicalDiagnostics(Frame &frame) {
     for (const auto &diagnostic : lexical_.diagnostics) {
+      if (tool::PerfDetail::enabled())
+        ++tool::PerfDetail::importDiagScanExamined;
       if (diagnostic.callableOwner != frame.lexicalCallable)
         continue;
       SourceDiagnosticKind kind;
@@ -1070,6 +1077,8 @@ private:
 
   [[nodiscard]] std::vector<SourceBindingStateSnapshot>
   snapshotBindings(const Frame &frame) const {
+    if (tool::PerfDetail::enabled())
+      ++tool::PerfDetail::resultSnapshotCalls;
     std::vector<SourceBindingStateSnapshot> snapshots;
     snapshots.reserve(frame.bindings.size());
     for (const auto &binding : frame.bindings) {
@@ -1079,6 +1088,8 @@ private:
       const auto value = binding.fact.identity.exactValue();
       if (value.has_value()) {
         for (const auto &obligation : frame.cleanup) {
+          if (tool::PerfDetail::enabled())
+            ++tool::PerfDetail::resultSnapshotExamined;
           if (obligation.value == *value && obligation.active &&
               std::holds_alternative<BindingId>(obligation.carrier) &&
               std::get<BindingId>(obligation.carrier) == binding.fact.binding) {
@@ -1110,6 +1121,8 @@ private:
   snapshotAbstractBindings(const Frame &frame) const {
     if (frame.flow == nullptr || !frame.flow->normal.reachable())
       return {};
+    if (tool::PerfDetail::enabled())
+      ++tool::PerfDetail::resultSnapshotCalls;
     std::vector<SourceBindingStateSnapshot> snapshots;
     for (const auto &flow : frame.flow->normal.environment->bindings()) {
       const auto *declaration =
@@ -1117,11 +1130,14 @@ private:
       if (declaration == nullptr || declaration->scope != frame.lexicalRoot)
         continue;
       const Binding *exact = nullptr;
-      for (const auto &candidate : frame.bindings)
+      for (const auto &candidate : frame.bindings) {
+        if (tool::PerfDetail::enabled())
+          ++tool::PerfDetail::resultSnapshotExamined;
         if (candidate.fact.binding == flow.core.binding) {
           exact = &candidate;
           break;
         }
+      }
       const bool exactPreserved =
           exact != nullptr && frame.functionSyntax != nullptr &&
           !frame.structuredAssignments.bindingAssignedBefore(
@@ -1215,7 +1231,11 @@ private:
         detail::StructuredControlAssignmentSummary::build(function, lexical_);
     frame.abstractFlowMode =
         frame.structuredAssignments.containsStructuredControl();
+    if (tool::PerfDetail::enabled())
+      ++tool::PerfDetail::prepareFrameScanCalls;
     for (const auto &declaration : lexical_.declarations) {
+      if (tool::PerfDetail::enabled())
+        ++tool::PerfDetail::prepareFrameScanExamined;
       if (declaration.binding.has_value())
         frame.nextBinding =
             std::max(frame.nextBinding, declaration.binding->value() + 1);
@@ -1373,6 +1393,8 @@ private:
   deriveProvenance(const SourceSyntaxNode &function, const Binding &current,
                    SourceOwnershipFlowState currentOwnership,
                    const Frame &frame) const {
+    if (tool::PerfDetail::enabled())
+      ++tool::PerfDetail::resultProvenanceDerives;
     const auto binding = current.fact.binding;
     const auto *declaration = lexical_.findDeclarationForBinding(binding);
     if (declaration == nullptr)
@@ -1403,6 +1425,8 @@ private:
 
       std::size_t materializedValues = 0;
       for (const auto &record : frame.values) {
+        if (tool::PerfDetail::enabled())
+          ++tool::PerfDetail::resultProvenanceExamined;
         if (record.value != *value)
           continue;
         if (record.type != current.fact.type)
@@ -1417,9 +1441,12 @@ private:
       // path and every child identity.
       if (current.fact.type.isNominal()) {
         std::size_t aggregateRoots = 0;
-        for (const auto &record : frame.aggregateGraph)
+        for (const auto &record : frame.aggregateGraph) {
+          if (tool::PerfDetail::enabled())
+            ++tool::PerfDetail::resultProvenanceExamined;
           if (record.value == *value)
             ++aggregateRoots;
+        }
         if (aggregateRoots != 1)
           return std::nullopt;
       }
@@ -1427,6 +1454,8 @@ private:
       std::size_t lifetimeRecords = 0;
       bool localRoot = false;
       for (const auto &record : frame.provenance) {
+        if (tool::PerfDetail::enabled())
+          ++tool::PerfDetail::resultProvenanceExamined;
         if (record.value != *value)
           continue;
         ++lifetimeRecords;
@@ -1437,11 +1466,14 @@ private:
 
       if (typeSemantics->requiresCleanup) {
         std::size_t owningObligations = 0;
-        for (const auto &obligation : frame.cleanup)
+        for (const auto &obligation : frame.cleanup) {
+          if (tool::PerfDetail::enabled())
+            ++tool::PerfDetail::resultProvenanceExamined;
           if (obligation.active && obligation.value == *value &&
               std::holds_alternative<BindingId>(obligation.carrier) &&
               std::get<BindingId>(obligation.carrier) == binding)
             ++owningObligations;
+        }
         if (owningObligations != 1)
           return std::nullopt;
       }
@@ -1492,6 +1524,8 @@ private:
   [[nodiscard]] Effect analyzeFieldAccess(const SourceSyntaxNode &node,
                                           bool demanded, bool reachable,
                                           Frame &frame) {
+    if (tool::PerfDetail::enabled())
+      ++tool::PerfDetail::resultFieldAccesses;
     Effect result;
     result.normalReachable = reachable;
     const auto fail = [&]() {
@@ -1536,6 +1570,8 @@ private:
       if (!flowFact.has_value() ||
           flowFact->core.init != InitState::Initialized)
         return fail();
+      if (tool::PerfDetail::enabled())
+        tool::PerfDetail::resultFieldPathSegments += segments.size();
       const auto abstractPath = resolveSourceFieldPath(
           *typeContext_, flowFact->core.type, segments);
       if (!abstractPath.has_value())
@@ -1572,11 +1608,14 @@ private:
     if (!parentValue.has_value())
       return fail();
     bool inWorld = false;
-    for (const auto &record : frame.values)
+    for (const auto &record : frame.values) {
+      if (tool::PerfDetail::enabled())
+        ++tool::PerfDetail::resultFieldWorldExamined;
       if (record.value == *parentValue && record.type == runtime->fact.type) {
         inWorld = true;
         break;
       }
+    }
     if (!inWorld)
       return fail();
     const auto provenance =
@@ -1589,6 +1628,8 @@ private:
 
     // Field spelling -> FieldId -> FieldPath against the authoritative
     // nominal schema; projected terminal type.
+    if (tool::PerfDetail::enabled())
+      tool::PerfDetail::resultFieldPathSegments += segments.size();
     const auto pathResolution =
         resolveSourceFieldPath(*typeContext_, runtime->fact.type, segments);
     if (!pathResolution.has_value())
@@ -2256,6 +2297,9 @@ private:
 
 private:
   void analyzeFunction(const SourceSyntaxNode &function) {
+    if (tool::PerfDetail::enabled())
+      ++tool::PerfDetail::resultFunctionCalls;
+    const auto nodesBefore = tool::PerfDetail::resultNodeVisits;
     const auto outputIndex = functions_.size();
     functions_.emplace_back();
 
@@ -2395,6 +2439,10 @@ private:
                                      frame.values.size(),
                                      std::move(frame.provenance),
                                      std::move(frame.callEffects)};
+    if (tool::PerfDetail::enabled())
+      tool::PerfDetail::emitFunction(
+          "result", frame.lexicalCallable.value(), "nodes",
+          tool::PerfDetail::resultNodeVisits - nodesBefore);
   }
 
   void diagnoseExpectation(
@@ -2755,6 +2803,8 @@ private:
 
   [[nodiscard]] Effect analyzeNode(const SourceSyntaxNode &node, bool demanded,
                                    bool reachable, Frame &frame) {
+    if (tool::PerfDetail::enabled())
+      ++tool::PerfDetail::resultNodeVisits;
     switch (node.kind) {
     case SourceSyntaxKind::Sequence:
       return analyzeSequence(node, demanded, reachable, frame);
@@ -3373,6 +3423,7 @@ private:
                                               LexicalScopeId destinationScope,
                                               const TypedValue &value,
                                               SourceSpan span, Frame &frame) {
+    tool::PerfDetail::Timer assignTimer(tool::PerfDetail::resultAssignNs);
     if (value.type.kind != FunctionResultValueTypeKind::Mvm ||
         !value.sourceBinding.has_value() || !value.sourceValue.has_value()) {
       addDiagnostic(frame, SourceDiagnosticKind::AssignmentTransferUnavailable,
@@ -3567,6 +3618,8 @@ private:
       // obligations), then the destination is uninitialized for the
       // frozen kernels.
       if (destination.fact.init == InitState::Initialized) {
+        tool::PerfDetail::Timer retireTimer(
+            tool::PerfDetail::resultAssignRetireNs);
         const auto oldValue = destination.fact.identity.exactValue();
         if (!oldValue.has_value()) {
           addDiagnostic(
@@ -4727,6 +4780,8 @@ private:
   [[nodiscard]] Effect analyzeIdentifier(const SourceSyntaxNode &node,
                                          bool demanded, bool reachable,
                                          Frame &frame) {
+    if (tool::PerfDetail::enabled())
+      ++tool::PerfDetail::resultIdentifierReads;
     const auto *resolution =
         lexicalResolution(node, SourceLexicalUseKind::Identifier);
     if (resolution == nullptr ||
@@ -5180,6 +5235,9 @@ private:
 
   [[nodiscard]] Effect analyzeCall(const SourceSyntaxNode &node, bool demanded,
                                    bool reachable, Frame &frame) {
+    if (tool::PerfDetail::enabled())
+      ++tool::PerfDetail::resultCallSites;
+    tool::PerfDetail::Timer callTimer(tool::PerfDetail::resultCallNs);
     // Phase 5B.1-A + 5B.2: the ONE shared zero-clause classification
     // is authoritative for call RESULT semantics. ZeroFieldConstruction
     // enters the REAL construction evaluator (5B.2); Ambiguous fails
@@ -5204,28 +5262,31 @@ private:
     std::vector<bool> consumeAcknowledgements;
     bool continuation = reachable;
     std::size_t childIndex = 0;
-    for (const auto &child : node.children) {
-      const bool acknowledged =
-          childIndex < node.argumentIntents.size() &&
-          node.argumentIntents[childIndex].kind ==
-              SourceCallBoundaryIntentKind::ConsumeAcknowledged;
-      ++childIndex;
-      auto argument = analyzeNode(*child, true, continuation, frame);
-      if (argument.unresolved.has_value()) {
-        addDiagnostic(frame, SourceDiagnosticKind::UnresolvedResultAlternatives,
-                      argument.unresolved->span,
-                      "nested result call must be resolved at its own callable boundary");
-        argument.incomplete = true;
+    {
+      tool::PerfDetail::Timer argsTimer(tool::PerfDetail::resultCallArgsNs);
+      for (const auto &child : node.children) {
+        const bool acknowledged =
+            childIndex < node.argumentIntents.size() &&
+            node.argumentIntents[childIndex].kind ==
+                SourceCallBoundaryIntentKind::ConsumeAcknowledged;
+        ++childIndex;
+        auto argument = analyzeNode(*child, true, continuation, frame);
+        if (argument.unresolved.has_value()) {
+          addDiagnostic(frame, SourceDiagnosticKind::UnresolvedResultAlternatives,
+                        argument.unresolved->span,
+                        "nested result call must be resolved at its own callable boundary");
+          argument.incomplete = true;
+        }
+        continuation = continuation && argument.normalReachable;
+        if (argument.normals.size() == 1) {
+          arguments.push_back(argument.normals[0]);
+          consumeAcknowledgements.push_back(acknowledged);
+        } else if (argument.normalReachable) {
+          result.incomplete = true;
+        }
+        argument.normals.clear();
+        mergeAbrupt(result, std::move(argument));
       }
-      continuation = continuation && argument.normalReachable;
-      if (argument.normals.size() == 1) {
-        arguments.push_back(argument.normals[0]);
-        consumeAcknowledgements.push_back(acknowledged);
-      } else if (argument.normalReachable) {
-        result.incomplete = true;
-      }
-      argument.normals.clear();
-      mergeAbrupt(result, std::move(argument));
     }
     if (!continuation) {
       // Earlier argument temporaries remain real side effects, but the outer
@@ -5266,6 +5327,8 @@ private:
     if (lexicalCallee != nullptr &&
         lexicalCallee->kind == SourceLexicalResolutionKind::LexicalSymbol &&
         lexicalCallee->symbol.has_value()) {
+      tool::PerfDetail::Timer resolveTimer(
+          tool::PerfDetail::resultCallResolveNs);
       resolved = callAuthority_.resolveInternal(
           *lexicalCallee->symbol, argumentTypes, node.span);
     } else {
@@ -5447,6 +5510,7 @@ private:
           return parameter.boundaryOwnership ==
                  BoundaryOwnership::OwnershipTransferred;
         });
+    const auto observeStart = std::chrono::steady_clock::now();
     std::vector<CallCallerBindingState> callerState;
     if (consumesCallerOwnership) {
       callerState.reserve(frame.bindings.size());
@@ -5515,8 +5579,20 @@ private:
       result.incomplete = true;
       return result;
     }
+    const auto kernelStart = std::chrono::steady_clock::now();
     const auto applied = applyCanonicalCallSite(
         *resolved.callable, observations, callerState, node.span);
+    if (tool::PerfDetail::enabled()) {
+      const auto kernelStop = std::chrono::steady_clock::now();
+      tool::PerfDetail::resultCallObserveNs +=
+          std::chrono::duration_cast<std::chrono::nanoseconds>(kernelStart -
+                                                               observeStart)
+              .count();
+      tool::PerfDetail::resultCallKernelNs +=
+          std::chrono::duration_cast<std::chrono::nanoseconds>(kernelStop -
+                                                               kernelStart)
+              .count();
+    }
     if (!applied.application.has_value()) {
       const auto &diagnostic = *applied.diagnostic;
       SourceDiagnosticKind kind = SourceDiagnosticKind::ExpressionEffectUnavailable;
@@ -5566,6 +5642,8 @@ private:
     }
 
     const auto &application = *applied.application;
+    tool::PerfDetail::Timer resultSectionTimer(
+        tool::PerfDetail::resultCallResultNs);
     recordAppliedCallEffect(frame, node.span, *resolved.callable, observations,
                             application);
     if (application.result.has_value() &&

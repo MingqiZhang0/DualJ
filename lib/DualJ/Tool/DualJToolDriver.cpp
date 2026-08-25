@@ -1,6 +1,7 @@
 #include "DualJ/Tool/DualJToolDriver.h"
 
 #include "DualJ/Tool/AdaptiveExecutionTimeFormat.h"
+#include "DualJ/Tool/PerfDetail.h"
 #include "DualJ/Tool/PerfTrace.h"
 
 #include "DualJ/Runtime/ReferenceExecutor.h"
@@ -261,6 +262,8 @@ DualJToolReport checkDualJFile(const std::string &path) {
   }
   const LoadedSourceFile &file = *load.file;
   const auto program = analyzeLoadedUnit(file);
+  // F7-2: emit aggregated detail counters once per completed analysis.
+  PerfDetail::emitSummary();
   switch (program.unitStatus()) {
   case CompilationUnitCheckStatus::Valid: {
     DualJToolReport report;

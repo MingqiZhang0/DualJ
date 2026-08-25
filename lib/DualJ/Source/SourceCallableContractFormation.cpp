@@ -1,5 +1,7 @@
 #include "DualJ/Source/SourceCallableContractFormation.h"
 
+#include "DualJ/Tool/PerfDetail.h"
+
 #include <algorithm>
 #include <map>
 #include <utility>
@@ -473,6 +475,8 @@ private:
     if (record.state != SourceContractFormationState::Unanalyzed &&
         record.state != SourceContractFormationState::Declared)
       return;
+    if (tool::PerfDetail::enabled())
+      ++tool::PerfDetail::contractFunctions;
     auto &item = items_[index];
     if (!item.declarationComplete) {
       record.state = SourceContractFormationState::Incomplete;
@@ -504,16 +508,32 @@ private:
     // TD-01: the mode was validated at the public formSourceCallableContracts
     // boundary; the machinery forwards it through the detail entries.
     SourceControlFlowAnalysisResult flowSet;
-    if (auto flow = detail::analyzeSourceFunctionControlFlowImpl(
-            *item.node, lexical_, authority_,
-            record.declared.has_value() ? &*record.declared : nullptr,
-            constructions_, typeContext_))
-      flowSet.functions.push_back(std::move(*flow));
-    auto analysis = detail::analyzeDualJSourceFunctionResultImpl(
-        authorities_, authority_, lexical_, flowSet, *item.node,
-        parsed_.complete(),
-        record.declared.has_value() ? &*record.declared : nullptr,
-        constructions_, typeContext_);
+    const auto flowNsBefore = tool::PerfDetail::contractFlowNs;
+    {
+      tool::PerfDetail::Timer flowTimer(tool::PerfDetail::contractFlowNs);
+      if (auto flow = detail::analyzeSourceFunctionControlFlowImpl(
+              *item.node, lexical_, authority_,
+              record.declared.has_value() ? &*record.declared : nullptr,
+              constructions_, typeContext_))
+        flowSet.functions.push_back(std::move(*flow));
+    }
+    const auto flowNs = tool::PerfDetail::contractFlowNs - flowNsBefore;
+    const auto resultNsBefore = tool::PerfDetail::contractResultNs;
+    auto analysis = [&] {
+      tool::PerfDetail::Timer resultTimer(tool::PerfDetail::contractResultNs);
+      return detail::analyzeDualJSourceFunctionResultImpl(
+          authorities_, authority_, lexical_, flowSet, *item.node,
+          parsed_.complete(),
+          record.declared.has_value() ? &*record.declared : nullptr,
+          constructions_, typeContext_);
+    }();
+    const auto resultNs = tool::PerfDetail::contractResultNs - resultNsBefore;
+    if (tool::PerfDetail::enabled()) {
+      tool::PerfDetail::emitFunction("contract", record.symbol.value(),
+                                     "flow_ns", flowNs);
+      tool::PerfDetail::emitFunction("contract", record.symbol.value(),
+                                     "result_ns", resultNs);
+    }
 
     activeStack_.pop_back();
 

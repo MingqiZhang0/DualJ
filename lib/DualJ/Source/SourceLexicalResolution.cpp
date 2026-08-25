@@ -1,5 +1,7 @@
 #include "DualJ/Source/SourceLexicalResolution.h"
 
+#include "DualJ/Tool/PerfDetail.h"
+
 #include <algorithm>
 #include <cstdlib>
 #include <numeric>
@@ -81,23 +83,38 @@ void SourceLexicalResolutionResult::finalizeResolutionLookup() {
 
 const SourceLexicalScopeRecord*
 SourceLexicalResolutionResult::findScope(LexicalScopeId id) const {
-  for (const auto& scope : scopes)
+  if (tool::PerfDetail::enabled())
+    ++tool::PerfDetail::lexicalFindScopeCalls;
+  for (const auto& scope : scopes) {
+    if (tool::PerfDetail::enabled())
+      ++tool::PerfDetail::lexicalFindScopeExamined;
     if (scope.id == id) return &scope;
+  }
   return nullptr;
 }
 
 const SourceLexicalDeclarationRecord*
 SourceLexicalResolutionResult::findDeclaration(LexicalDeclarationId id) const {
-  for (const auto& declaration : declarations)
+  if (tool::PerfDetail::enabled())
+    ++tool::PerfDetail::lexicalFindDeclarationCalls;
+  for (const auto& declaration : declarations) {
+    if (tool::PerfDetail::enabled())
+      ++tool::PerfDetail::lexicalFindDeclarationExamined;
     if (declaration.id == id) return &declaration;
+  }
   return nullptr;
 }
 
 const SourceLexicalDeclarationRecord*
 SourceLexicalResolutionResult::findDeclarationForBinding(
     semantics::BindingId id) const {
-  for (const auto& declaration : declarations)
+  if (tool::PerfDetail::enabled())
+    ++tool::PerfDetail::lexicalFindBindingCalls;
+  for (const auto& declaration : declarations) {
+    if (tool::PerfDetail::enabled())
+      ++tool::PerfDetail::lexicalFindBindingExamined;
     if (declaration.binding == id) return &declaration;
+  }
   return nullptr;
 }
 
@@ -118,16 +135,26 @@ SourceLexicalResolutionResult::findResolution(SourceSpan span,
 
 const SourceLexicalCallableRecord*
 SourceLexicalResolutionResult::findCallable(SourceSpan functionSpan) const {
-  for (const auto& callable : callables)
+  if (tool::PerfDetail::enabled())
+    ++tool::PerfDetail::lexicalFindCallableCalls;
+  for (const auto& callable : callables) {
+    if (tool::PerfDetail::enabled())
+      ++tool::PerfDetail::lexicalFindCallableExamined;
     if (callable.span == functionSpan) return &callable;
+  }
   return nullptr;
 }
 
 const MathematicalPresentationDescriptor*
 SourceLexicalResolutionResult::findMathematicalOccurrence(
     SourceSpan span) const {
-  for (const auto& occurrence : mathematicalOccurrences)
+  if (tool::PerfDetail::enabled())
+    ++tool::PerfDetail::lexicalFindMathematicalCalls;
+  for (const auto& occurrence : mathematicalOccurrences) {
+    if (tool::PerfDetail::enabled())
+      ++tool::PerfDetail::lexicalFindMathematicalExamined;
     if (occurrence.span == span) return &occurrence;
+  }
   return nullptr;
 }
 
