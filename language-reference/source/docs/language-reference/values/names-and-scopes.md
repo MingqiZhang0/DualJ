@@ -1,13 +1,13 @@
 ---
 title: Names and Scopes
-applies_to: "0.0.1"
+applies_to: "0.0.2"
 document_kind: language-reference
 surface_ids: [L16, L17, L21, L22, L23, L24, L25, L27, L28]
 ---
 
 # Names and Scopes
 
-Applies to: **DualJ 0.0.1**
+Applies to: **DualJ 0.0.2**
 
 ## Declaration before use
 
@@ -29,7 +29,7 @@ Declaring the same name twice in one lexical scope is invalid.
 
 ## Programmer-visible scopes
 
-DualJ 0.0.1 introduces scopes for:
+DualJ 0.0.2 introduces scopes for:
 
 - the program root;
 - each function body;
@@ -46,4 +46,4 @@ Assignments to an existing outer binding from inside a branch update that outer 
 
 ## Nested functions and capture
 
-Nested functions are a recognized and executable declaration form when they do not require unsupported capture semantics. Capturing an outer local value is not established in 0.0.1 and produces analysis-unavailable behavior rather than a completed valid contract.
+Nested functions are a recognized and executable declaration form when they do not require unsupported capture semantics. Capturing an outer local value is not established in 0.0.2 and produces analysis-unavailable behavior rather than a completed valid contract.

@@ -1,40 +1,50 @@
 ---
 title: Output
-applies_to: "0.0.1"
+applies_to: "0.0.2"
 document_kind: standard-environment
 surface_ids: [SE1, SE2]
 ---
 
 # Output
 
-Applies to: **DualJ 0.0.1**
+Applies to: **DualJ 0.0.2**
 
-DualJ 0.0.1 provides two canonical output callables.
-
-## `println(String) -> Unit`
+DualJ 0.0.2 provides two canonical compiler-owned output intrinsics, `print` and `println`.
 
 ```duj
 function main() -> Unit
     message = "hello"
     println(message)
-    println(message)
+    print(message)
+    println(42)
 end
 ```
 
-The parameter is caller-retains/read. Calling `println` does not consume a String binding. The host writes the String's UTF-8 bytes followed by a newline to standard output.
+## Byte laws
 
-## `println_int(Int64) -> Unit`
+- `print(x)` writes the canonical presentation of `x` and appends NOTHING.
+- `println(x)` writes the canonical presentation of `x` followed by exactly one newline (LF).
 
-```duj
-function main() -> Unit
-    println_int(42)
-end
-```
+Both return `Unit`. Calling them does not consume a Move argument binding.
 
-The parameter is caller-retains/read. The host writes the decimal Int64 representation followed by a newline to standard output.
+## Printable domain
+
+The argument must be a single value of a printable type. The printable domain in 0.0.2 is exactly:
+
+- `String` (including interpolated Strings);
+- `Int64`;
+- `Bool`;
+- `Float64`;
+- `Float32`;
+- `Rational` and `Irrational` (exact presentation, never approximation);
+- `TypeInfo` (the canonical typestate presentation produced by `x.type()`).
+
+`Unit`, `VectorFloat64`, nominal Struct values, and unresolved multi-alternative results are not printable. `print`/`println` calls take exactly one argument.
+
+Presentation of an exact value renders the exact value (for example `sqrt(2)`), never a Float64 approximation. Printing exact values is valid in every configuration; executing that output requires the exact algebraic backend, exactly like the rest of exact-classification execution (see [Exact Classification](../language-reference/types/exact-classification.md)).
 
 ## Language boundary
 
-These callables are not `print` statements and are not grammar primitives. Their names/signatures come from the Standard Environment.
+`print` and `println` are compiler-owned intrinsics, not `print` statements and not grammar primitives. They are resolved only when the callee name does not resolve to a user-declared function.
 
-The 0.0.1 Standard Environment defines no stdin API, file I/O API, or additional print variants.
+The 0.0.2 Standard Environment defines no stdin API, file I/O API, or additional print variants.

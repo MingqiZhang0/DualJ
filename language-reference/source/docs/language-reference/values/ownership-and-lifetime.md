@@ -1,13 +1,13 @@
 ---
 title: Ownership and Lifetime
-applies_to: "0.0.1"
+applies_to: "0.0.2"
 document_kind: language-reference
 surface_ids: [L31]
 ---
 
 # Ownership and Lifetime
 
-Applies to: **DualJ 0.0.1**
+Applies to: **DualJ 0.0.2**
 
 DualJ's programmer-visible value model distinguishes bindings from values and value instances.
 
@@ -23,11 +23,14 @@ A Move preserves the same value instance while changing which binding or functio
 
 ## Copy types
 
-The 0.0.1 Copy types are:
+The 0.0.2 Copy types are:
 
 - `Int64`;
 - `Float64`;
+- `Float32`;
 - `Bool`;
+- `Rational` and `Irrational` (exact values are immutable and Copy);
+- `TypeInfo`;
 - Structs whose fields are all Copy.
 
 Copy assignment leaves the source binding usable and gives the destination an independent value.
@@ -35,13 +38,13 @@ Copy assignment leaves the source binding usable and gives the destination an in
 ```duj
 x = 1
 y = x
-println_int(x)
-println_int(y)
+println(x)
+println(y)
 ```
 
 ## Move types
 
-The 0.0.1 Move types include:
+The 0.0.2 Move types include:
 
 - `String`;
 - `VectorFloat64`;
@@ -73,9 +76,9 @@ Reading a binding after its current value has been moved or consumed is invalid.
 
 Reassigning the binding is legal and establishes a new current value.
 
-## Field MoveOut
+## Field reads and field MoveOut
 
-DualJ 0.0.1 does not authorize moving a Move-typed value directly out of a Struct field. Copy-typed field reads copy normally.
+Reading a Copy-typed Struct field copies the field value. Reading a Move-typed field yields a borrowed projection: the value stays owned by its aggregate. DualJ 0.0.2 does not authorize moving a Move-typed value out of a Struct field (field MoveOut). See [Structs](../types/structs.md).
 
 ## Cleanup responsibility
 

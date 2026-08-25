@@ -1,15 +1,15 @@
 ---
 title: Quantity Symbols
-applies_to: "0.0.1"
+applies_to: "0.0.2"
 document_kind: language-reference
 surface_ids: [L11a, L11b, L11c]
 ---
 
 # Quantity Symbols
 
-Applies to: **DualJ 0.0.1**
+Applies to: **DualJ 0.0.2**
 
-DualJ 0.0.1 recognizes a catalog of quantity-style names introduced with two backslashes.
+DualJ 0.0.2 recognizes a catalog of quantity-style names introduced with two backslashes.
 
 ## Catalog
 
@@ -26,7 +26,7 @@ Unknown quantity commands are invalid.
 
 ## Defined variable forms
 
-These are Defined in DualJ 0.0.1:
+These are Defined in DualJ 0.0.2:
 
 ```text
 \\cmd
@@ -46,7 +46,7 @@ These forms are grammar-recognized:
 \\cmd_(d)
 ```
 
-but their place/projection/iteration semantics are **Not-0.0.1**. With an otherwise visible base binding, current semantic analysis reports that the necessary semantics are unavailable rather than establishing a valid 0.0.1 operation.
+but their place/projection/iteration semantics are **Not-0.0.2**. With an otherwise visible base binding, current semantic analysis reports that the necessary semantics are unavailable rather than establishing a valid 0.0.2 operation.
 
 Parser recognition does not make these usable language features.
 

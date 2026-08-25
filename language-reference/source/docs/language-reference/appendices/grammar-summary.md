@@ -1,12 +1,12 @@
 ---
 title: Grammar Summary
-applies_to: "0.0.1"
+applies_to: "0.0.2"
 document_kind: language-reference-grammar
 ---
 
 # Grammar Summary
 
-Applies to: **DualJ 0.0.1**
+Applies to: **DualJ 0.0.2**
 
 This is a compact descriptive grammar summary. Semantic validity is defined by the referenced pages; parser recognition alone is not a validity certificate.
 
@@ -18,12 +18,14 @@ statement            := function-declaration
                        | if-statement
                        | return-statement
                        | result-handling-statement
+                       | classification-handling-statement
                        | discard-statement
-                       | for-statement              # semantics Not-0.0.1
+                       | for-statement              # semantics Not-0.0.2
                        | while-statement
                        | break-statement
                        | continue-statement
                        | variable-declaration
+                       | exact-class-declaration
                        | assignment
                        | compound-assignment
                        | increment-statement
@@ -44,24 +46,30 @@ parameter-name       := identifier | quantity-variable
 struct-declaration   := "struct" type-name separator field-line* "end"
 field-line           := type field-name ("," field-name)* separator
                          # one TypeExpr per line; field order preserved;
-                         # field initializers are not a 0.0.1 form
+                         # field initializers are not a 0.0.2 form
 
 if-statement         := "if" expression separator body
+                         ("elseif" expression separator body)*
                          ("else" separator body)? "end"
 
 while-statement      := "while" expression separator body "end"
-                       | "while" assignment ";" expression separator body "end"
-                         # the header initializer stays assignment-only:
-                         # no typed-declaration / compound / increment
-                         # initializer forms exist
+                       | "while" while-header-init ";" expression separator body "end"
+while-header-init    := assignment | variable-declaration
+                         # the header initializer is an assignment or a typed
+                         # declaration; compound / increment forms do not
+                         # appear in a header
 
 for-statement        := "for" name "in" expression separator body "end"
-                         # grammar-recognized; usable semantics Not-0.0.1
+                         # grammar-recognized; usable semantics Not-0.0.2
 
 return-statement     := "return" expression?
 
 result-handling-statement := "handle" callable-invocation separator
                              result-case+ "end"
+classification-handling-statement := "handle" name separator
+                             result-case+ "end"
+                         # eliminates a persistent exact-classification
+                         # binding; cases are the declared domain's classes
 result-case          := "case" result-alternative identifier? separator body
 
 discard-statement    := "discard" expression
@@ -72,6 +80,11 @@ declarator           := declaration-name ("=" expression)?
 declaration-name     := identifier | quantity-variable
                          # ONE TypeExpr per statement; each declarator is
                          # an independent declaration event, left-to-right
+exact-class-declaration := "Rational" "?" "Irrational" declarator ("," declarator)*
+                       | "Irrational" "?" "Rational" declarator ("," declarator)*
+                         # dedicated contextual declaration form;
+                         # canonicalizes to the declared domain
+                         # {Rational, Irrational}; NOT a general TypeExpr
 assignment           := identifier "=" expression
                          # quantity-variable declaration/parameter/read forms
                          # are documented separately; this summary does not
@@ -87,13 +100,28 @@ increment-target     := identifier | quantity-variable
                          # exist; prefix/chained increment is absent
 
 expression           := primary
+                       | "-" expression
                        | expression binary-op expression
                        | expression "." name
+                       | typestate-observation
+                       | typestate-predicate
+
+typestate-observation := name "." "type" "(" ")"
+typestate-predicate  := name "." "istype" "(" type-pattern ")"
+                         # dedicated observation forms over a persistent
+                         # classification binding root; not calls, fields,
+                         # or methods
+type-pattern         := "Rational" | "Irrational"
+                       | "Unclarified" | "Unclarified" "<" ">"
+                       | "Unclarified" "<" type ("," type)+ ">"
+                         # the ONLY "<...>" source form; there is no
+                         # general TypeExpr "<" grammar
 
 primary              := integer-literal
                        | float-literal
                        | bool-literal
                        | string-literal
+                       | interpolated-string
                        | "()"
                        | name
                        | call
@@ -102,9 +130,11 @@ primary              := integer-literal
                        | try-result-expression
                        | "(" expression ")"
 
+interpolated-string  := "$\"" (string-segment | "{" expression "}")* "\""
+
 quantity-occurrence  := quantity-variable
-                       | quantity-element-reference     # Not-0.0.1 semantics
-                       | quantity-iteration-reference   # Not-0.0.1 semantics
+                       | quantity-element-reference     # Not-0.0.2 semantics
+                       | quantity-iteration-reference   # Not-0.0.2 semantics
 quantity-variable    := "\\cmd" | "\\cmd_{d}"
 
 call                 := name "(" argument-list? ")"
@@ -118,8 +148,8 @@ nominal-construction := type-name "(" field-clause-list? ")"
 field-clause-list    := field-clause ("," field-clause)*
 field-clause         := name "=" expression
 
-binary-op            := "+" | "-" | "*" | "/" | "<" | "<=" | "==" | "!=" | "\\"
-                         # "\\" has no authorized 0.0.1 operator semantics
+binary-op            := "+" | "-" | "*" | "/" | "<" | "<=" | ">" | ">=" | "==" | "!=" | "\\"
+                         # "\\" has no authorized 0.0.2 operator semantics
 ```
 
 The pre-0.0.1 colon-typed declaration spelling (`name : Type` in statement, parameter, or struct-field position) is removed source and reports a dedicated invalid-syntax diagnostic; it appears in no production above.

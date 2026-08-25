@@ -37,13 +37,15 @@ NAV = [
                 "language-reference/types/README.md",
                 "language-reference/types/literals.md",
                 "language-reference/types/builtin-types.md",
+                "language-reference/types/exact-classification.md",
                 "language-reference/types/string.md",
                 "language-reference/types/structs.md"]},
             {"title": "Values", "items": [
                 "language-reference/values/README.md",
                 "language-reference/values/names-and-scopes.md",
                 "language-reference/values/bindings-and-assignment.md",
-                "language-reference/values/ownership-and-lifetime.md"]},
+                "language-reference/values/ownership-and-lifetime.md",
+                "language-reference/values/typestate-observation.md"]},
             {"title": "Expressions", "items": [
                 "language-reference/expressions/README.md",
                 "language-reference/expressions/expressions.md",
@@ -386,7 +388,7 @@ def main():
     for doc_id in ids:
         docs.append(parse_document(os.path.join(DOCS, doc_id), doc_id))
     data = {
-        "version": "0.0.1",
+        "version": "0.0.2",
         "defaultDoc": "language-reference/README.md",
         "docs": docs,
         "nav": NAV,

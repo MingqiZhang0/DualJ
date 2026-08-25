@@ -1,13 +1,13 @@
 ---
 title: Lexical Structure
-applies_to: "0.0.1"
+applies_to: "0.0.2"
 document_kind: language-reference
 surface_ids: [L1, L2, L3, L4, L5, L9, L11a, L11b, L11c, L13, L14]
 ---
 
 # Lexical Structure
 
-Applies to: **DualJ 0.0.1**
+Applies to: **DualJ 0.0.2**
 
 ## Source text and whitespace
 
@@ -32,7 +32,7 @@ A `#` starts a line comment and extends to the end of the physical line.
 message = "# is data inside this String"
 ```
 
-DualJ 0.0.1 has no block-comment syntax.
+DualJ 0.0.2 has no block-comment syntax.
 
 ## Identifiers
 
@@ -48,15 +48,15 @@ A lone `_` is tokenized separately and is not a general-purpose identifier. It i
 
 ## Globally reserved keywords
 
-The seventeen globally reserved lowercase keywords are:
+The eighteen globally reserved lowercase keywords are:
 
 ```text
-function end if else return discard handle case try for in while break continue true false struct
+function end if else elseif return discard handle case try for in while break continue true false struct
 ```
 
 Capitalized variants such as `Function` or `IF` are ordinary identifiers.
 
-`for` and `in` are reserved even though usable for-loop semantics are not part of 0.0.1. See [Limitations and Deferred Syntax](../appendices/reserved-and-deferred-syntax.md).
+`for` and `in` are reserved even though usable for-loop semantics are not part of 0.0.2. See [Limitations and Deferred Syntax](../appendices/reserved-and-deferred-syntax.md).
 
 ## Contextual spellings
 
@@ -77,24 +77,27 @@ Elsewhere it is an ordinary identifier.
 
 ## Number tokens
 
-An integer literal is one or more decimal digits. Leading zeros are legal and have no special radix meaning.
+An integer literal is one or more decimal digits, with `_` permitted as a separator between digits (`1_000_000`). Leading zeros are legal and have no special radix meaning.
 
-A floating-point literal has digits on both sides of `.`:
+A floating-point literal is decimal digits with an optional fractional part and an optional exponent; when a `.` is present, digits are required on both sides of it:
 
 ```text
 12.5
 0.25
+1e5
+2.5e-4
 ```
 
-The following are not floating-point literal forms in 0.0.1:
+The following are not floating-point literal forms in 0.0.2:
 
 ```text
 1.
 .5
-1e5
+1e
+1e+
 ```
 
-There is no hexadecimal, binary, octal, exponent, or numeric-underscore syntax in 0.0.1.
+There is no hexadecimal, binary, or octal syntax in 0.0.2.
 
 ## String tokenization
 
@@ -113,6 +116,8 @@ Unknown escapes, a raw newline inside the quotes, malformed UTF-8, and untermina
 
 The literal payload must be valid UTF-8. No normalization rule is applied.
 
+An interpolated String is opened by `$"` and closed by `"`. It may contain interpolation holes `{expression}`; the same single-line, escape, and UTF-8 rules apply. See [String](../types/string.md) for interpolation semantics.
+
 See [String](../types/string.md) for value semantics.
 
 ## Quantity spellings
@@ -126,9 +131,9 @@ A backslash run beginning with two backslashes introduces a quantity-symbol cand
 \\alpha_(1)
 ```
 
-The first two are quantity-variable forms. Element and iteration references are grammar-recognized but are not part of the established 0.0.1 semantics.
+The first two are quantity-variable forms. Element and iteration references are grammar-recognized but are not part of the established 0.0.2 semantics.
 
-A single `\` is tokenized as `LeftDivide`, but no operator semantics are authorized for it in 0.0.1.
+A single `\` is tokenized as `LeftDivide`, but no operator semantics are authorized for it in 0.0.2.
 
 See [Quantity Symbols](../expressions/quantity-symbols.md).
 
@@ -137,16 +142,16 @@ See [Quantity Symbols](../expressions/quantity-symbols.md).
 Source-visible punctuation/tokens include:
 
 ```text
-( ) { } [ ] _ , : ; -> = + - * / \ < <= == != . ? !
+( ) { } [ ] _ , : ; -> = + - * / \ < <= > >= == != . ? !
 += -= *= /= ++ --
 ```
 
-`{ } [ ] _` are used by quantity suffix forms. `.` is field access. `=` is statement-level assignment, not an expression operator.
+`{ } [ ] _` are used by quantity suffix forms. `.` is Struct field access and introduces the dedicated typestate-observation forms `x.type()` and `x.istype(...)` on a classification binding. `=` is statement-level assignment, not an expression operator.
 
 `+= -= *= /=` are the compound-assignment token family and `++` / `--` the postfix increment/decrement tokens. They are single longest-match tokens: `x+=1` and `x += 1` produce the same compound token, while `x + = 1` does not. See [Operators](../expressions/operators.md).
 
 The `:` token remains tokenized but no production accepts it: the pre-0.0.1 colon-typed declaration spelling (`name : Type`) is removed source and reports a dedicated invalid-syntax diagnostic wherever a declaration, parameter, or struct field is expected.
 
-`?` connects alternatives only in function result contracts. `!` marks the ERROR role only on result alternatives and exact case selectors; it is not a unary operator.
+`?` connects alternatives in function result contracts and separates the two class spellings in a persistent exact-classification declaration (`Rational ? Irrational x`). It is not accepted by ordinary TypeExpr positions. `!` marks the ERROR role only on result alternatives and exact case selectors; it is not a unary operator.
 
-Tokens such as `>`, `>=`, `&&`, `||`, `%`, `&`, and `|` are not part of the 0.0.1 token set.
+Tokens such as `&&`, `||`, `%`, `&`, and `|` are not part of the 0.0.2 token set.

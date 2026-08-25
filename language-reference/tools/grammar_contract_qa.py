@@ -21,9 +21,9 @@ GRAMMAR_RELATIVE_PATH = os.path.join(
 LEXICAL_RELATIVE_PATH = os.path.join(
     "language-reference", "foundations", "lexical-structure.md")
 CANONICAL_KEYWORDS = [
-    "function", "end", "if", "else", "return", "discard", "handle",
-    "case", "try", "for", "in", "while", "break", "continue", "true",
-    "false", "struct",
+    "function", "end", "if", "else", "elseif", "return", "discard",
+    "handle", "case", "try", "for", "in", "while", "break", "continue",
+    "true", "false", "struct",
 ]
 
 
@@ -180,7 +180,7 @@ def check_contract(docs_root=DEFAULT_DOCS):
     else:
         keyword_line = " ".join(CANONICAL_KEYWORDS)
         if keyword_line not in lexical:
-            failures.append("canonical seventeen-keyword catalog is absent")
+            failures.append("canonical eighteen-keyword catalog is absent")
         if "`result` is not a keyword" not in lexical:
             failures.append("ordinary-identifier status of result is absent")
 

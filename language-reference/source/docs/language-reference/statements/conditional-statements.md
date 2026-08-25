@@ -1,19 +1,21 @@
 ---
 title: Conditional Statements
-applies_to: "0.0.1"
+applies_to: "0.0.2"
 document_kind: language-reference
 surface_ids: [L23]
 ---
 
 # Conditional Statements
 
-Applies to: **DualJ 0.0.1**
+Applies to: **DualJ 0.0.2**
 
 ## Syntax
 
 ```text
 if condition
     then-body
+[elseif condition
+    elseif-body]...
 [else
     else-body]
 end
@@ -25,7 +27,7 @@ The condition must produce `Bool`.
 
 ```duj
 if true
-    println_int(1)
+    println(1)
 end
 ```
 
@@ -45,4 +47,20 @@ If the conditional has no `else`, its false path contributes Unit. A context req
 
 ## Else-if shape
 
-DualJ 0.0.1 has no separate `elseif` keyword. Else-if behavior is expressed by nesting an `if` inside the `else` branch.
+`elseif` is a reserved keyword and introduces a nested conditional in the else position without an extra `end`:
+
+```duj
+if a < 0
+    println(0)
+elseif a == 0
+    println(1)
+else
+    println(2)
+end
+```
+
+An `elseif` chain is exactly nested `if` syntax: each `elseif` condition is a new condition in the residual branch.
+
+## Typestate guard refinement
+
+A direct condition of the form `x.istype(...)` over a persistent classification binding additionally refines the compiler's flow knowledge on the two branches: the true branch keeps only the typestates matching the pattern and the false branch keeps the remainder. This narrowing changes compiler knowledge only; it never changes the declaration or the runtime value. The full law, including `elseif` residual chains and the reason a failed `Rational` guard does not imply Irrational, is defined in [Typestate Observation and Narrowing](../values/typestate-observation.md).

@@ -276,7 +276,7 @@ The README is intentionally only an introduction.
 
 For exact language rules, use the documentation:
 
-- **[DualJ Language Reference 0.0.1](language-reference/source/docs/language-reference/README.md)** — the frozen 0.0.1 programmer-facing language reference. The 0.0.2 deltas (exact numbers, print/println, interpolation, approximation, persistent exact classification, and typestate observation/narrowing) are recorded under `docs/` until the reference is regenerated.
+- **[DualJ Language Reference 0.0.2](language-reference/source/docs/language-reference/README.md)** — the programmer-facing language reference for the current 0.0.2 surface, including exact numbers, print/println, interpolation, approximation, persistent exact classification, and typestate observation/narrowing.
 - **[Offline Language Reference Reader](language-reference/README.md)** — bundled local reader.
 - **[`dualj` CLI Reference](language-reference/source/docs/tool-reference/dualj-cli.md)** — full command-line behavior.
 

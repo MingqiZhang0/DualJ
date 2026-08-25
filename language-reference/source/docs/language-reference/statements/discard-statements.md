@@ -1,13 +1,13 @@
 ---
 title: Discard Statements
-applies_to: "0.0.1"
+applies_to: "0.0.2"
 document_kind: language-reference
 surface_ids: [L27]
 ---
 
 # Discard Statements
 
-Applies to: **DualJ 0.0.1**
+Applies to: **DualJ 0.0.2**
 
 DualJ provides an explicit discard construct whose semantic legality is governed by discardability.
 
@@ -17,7 +17,7 @@ DualJ provides an explicit discard construct whose semantic legality is governed
 discard expression
 ```
 
-For the production 0.0.1 authority, discardability is established for results that are:
+For the production 0.0.2 authority, discardability is established for results that are:
 
 - Owned;
 - semantically independent; and
@@ -53,7 +53,7 @@ end
 
 ## Values without established discardability
 
-In the production 0.0.1 authority, discardability is not established for String, VectorFloat64, nominal Struct, Unit, borrowed results, or non-independent results. Such cases do not receive a valid discard certificate; current analysis reports the necessary discardability information as unavailable.
+In the production 0.0.2 authority, discardability is not established for String, VectorFloat64, nominal Struct, Unit, borrowed results, or non-independent results. Such cases do not receive a valid discard certificate; current analysis reports the necessary discardability information as unavailable.
 
 This is distinct from pretending the operation is an executable discard.
 
@@ -71,4 +71,4 @@ In `discard try f()`, an ERROR alternative propagates out of the current functio
 
 ## Interaction with return
 
-The 0.0.1 result-production rules do not permit one function frame to mix explicit `return` and explicit `discard`.
+The 0.0.2 result-production rules do not permit one function frame to mix explicit `return` and explicit `discard`.

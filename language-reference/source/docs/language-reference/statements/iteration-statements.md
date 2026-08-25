@@ -1,13 +1,13 @@
 ---
 title: Iteration Statements
-applies_to: "0.0.1"
+applies_to: "0.0.2"
 document_kind: language-reference
 surface_ids: [L24, L25, L26]
 ---
 
 # Iteration Statements
 
-Applies to: **DualJ 0.0.1**
+Applies to: **DualJ 0.0.2**
 
 ## Plain `while`
 
@@ -21,7 +21,7 @@ The condition must produce `Bool`. It is evaluated before each iteration. The bo
 
 ## Initialized `while`
 
-DualJ 0.0.1 also defines:
+DualJ 0.0.2 also defines:
 
 ```text
 while initializer; condition
@@ -33,8 +33,17 @@ Example:
 
 ```duj
 while i = 0; i < 3
-    println_int(i)
+    println(i)
     i = i + 1
+end
+```
+
+The initializer may also be a typed declaration:
+
+```duj
+while Int64 i = 0; i < 3
+    println(i)
+    i++
 end
 ```
 
@@ -64,6 +73,10 @@ A declaration inside the `while` body re-establishes its binding on every body e
 
 A Move binding cannot reach a loop back-edge in a state where its current-value status is unresolved or moved-from in a way that violates the established loop flow. A value transferred away on one path must be reinitialized on every path that reaches the next iteration when required by the loop's ownership analysis.
 
+## Typestate narrowing in loops
+
+A direct `x.istype(...)` guard in the loop condition refines the compiler's flow knowledge for the body (condition-true) and for the condition-false exit. The loop is analyzed to a fixed point: `continue` contributes the current knowledge to the back-edge, an assignment inside the loop can invalidate narrowing, and the post-loop state joins the condition-false exit with every `break` exit. A `break` taken while a binding is known Rational therefore keeps Rational as a post-loop possibility. `return` never joins the normal continuation, and lexical re-entry of a loop-local declaration starts a fresh Empty slot with fresh knowledge. The full law is defined in [Typestate Observation and Narrowing](../values/typestate-observation.md).
+
 ## `for`
 
 The keywords `for` and `in` and the grammar shape
@@ -74,6 +87,6 @@ for x in expression
 end
 ```
 
-are recognized, but usable iteration semantics are **Not-0.0.1**. The production authority does not establish a valid iterable effect for ordinary source programs in 0.0.1.
+are recognized, but usable iteration semantics are **Not-0.0.2**. The production authority does not establish a valid iterable effect for ordinary source programs in 0.0.2.
 
 See [Limitations and Deferred Syntax](../appendices/reserved-and-deferred-syntax.md).

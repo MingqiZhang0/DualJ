@@ -1,26 +1,30 @@
 ---
 title: Expressions
-applies_to: "0.0.1"
+applies_to: "0.0.2"
 document_kind: language-reference
 surface_ids: [L6, L7, L8, L9, L10, L15, L17, L29, L30]
 ---
 
 # Expressions
 
-Applies to: **DualJ 0.0.1**
+Applies to: **DualJ 0.0.2**
 
-The programmer-visible expression forms in 0.0.1 are:
+The programmer-visible expression forms in 0.0.2 are:
 
 1. non-Unit literal (`Int64`, `Float64`, `Bool`, `String`);
 2. Unit literal `()`;
 3. identifier read;
-4. function call;
+4. function call (including the compiler-owned `print`/`println`, `sqrt`, and `approx` intrinsics);
 5. nominal Struct construction;
 6. field access;
 7. grouping;
-8. binary operation;
-9. `try` result expression;
-10. quantity occurrence.
+8. unary minus;
+9. binary operation;
+10. interpolated String `$"...{expression}..."`;
+11. typestate observation `x.type()`;
+12. typestate predicate `x.istype(...)`;
+13. `try` result expression;
+14. quantity occurrence.
 
 ## Grouping
 
@@ -34,7 +38,15 @@ x = (1 + 2) * 3
 
 ## Identifier reads
 
-Reading a binding requires that the binding exists and has a current value. A moved-from, consumed, or uninitialized binding cannot be read.
+Reading a binding requires that the binding exists and has a current value. A moved-from, consumed, or uninitialized binding cannot be read. A persistent classification binding whose slot is Empty likewise has no readable value, but it can still be observed: `x.type()` and `x.istype(...)` are observation forms, not value reads.
+
+## Unary minus
+
+`-x` is the unary minus operator over numeric operands. See [Operators](operators.md).
+
+## Interpolated Strings and typestate observation
+
+The interpolated-String form is defined in [String](../types/string.md). The typestate observation and predicate forms are defined in [Typestate Observation and Narrowing](../values/typestate-observation.md).
 
 ## Calls
 
@@ -66,4 +78,4 @@ Quantity-variable and reserved quantity-reference forms are defined in [Quantity
 
 ## Assignment is not an expression
 
-`=` is statement-level assignment. It is not an expression operator, so forms such as `f(x = 1)` are not assignment expressions in DualJ 0.0.1.
+`=` is statement-level assignment. It is not an expression operator, so forms such as `f(x = 1)` are not assignment expressions in DualJ 0.0.2.

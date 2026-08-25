@@ -23,13 +23,15 @@ DOCS = os.path.join(ROOT, "source", "docs")
 
 # "invalid" = expected check failure (exit 4); "valid" = expected exit 0;
 # "fragment" = intentionally non-self-contained doc fragment (skipped).
+# Keys are "<page-id>#<global 1-based duj-block index>"; adding or removing
+# a fenced duj block on ANY page shifts the global indices of later pages.
 EXPECTATIONS = {
     # Call fragments: the callable declarations live in the preceding blocks.
     "language-reference/functions/functions-and-calls.md#7": "fragment",
     "language-reference/functions/parameters-and-consuming.md#11": "fragment",
     # Construction fragment: the enclosing Pair declaration lives in the
     # preceding block of the same page.
-    "language-reference/types/structs.md#25": "fragment",
+    "language-reference/types/structs.md#33": "fragment",
 }
 
 

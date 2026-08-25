@@ -1,15 +1,15 @@
 ---
 title: Literals
-applies_to: "0.0.1"
+applies_to: "0.0.2"
 document_kind: language-reference
 surface_ids: [L6, L7, L8, L9, L10]
 ---
 
 # Literals
 
-Applies to: **DualJ 0.0.1**
+Applies to: **DualJ 0.0.2**
 
-DualJ 0.0.1 has five literal families.
+DualJ 0.0.2 has five literal families.
 
 | Literal family | Example | Semantic type |
 |---|---|---|
@@ -21,11 +21,15 @@ DualJ 0.0.1 has five literal families.
 
 ## Integer literals
 
-Any syntactically valid decimal digit sequence has `Int64` type at the language-analysis level. The 0.0.1 Reference Engine requires the value to fit its Int64 runtime representation; an out-of-range integer can therefore be valid DualJ but **NotExec**.
+A decimal digit sequence (with optional `_` separators between digits) has `Int64` type at the language-analysis level. The 0.0.2 Reference Engine requires the value to fit its Int64 runtime representation; an out-of-range integer can therefore be valid DualJ but **NotExec**.
 
 ## Floating-point literals
 
-A Float64 literal requires digits before and after the decimal point.
+A Float64 literal is decimal digits with an optional fractional part and an optional exponent (`3.5`, `1e5`, `2.5e-4`). When a decimal point is present, digits are required on both sides.
+
+There is no `Float32` literal: `Float32` values arise only through `approx.float32` (see [Built-in Types](builtin-types.md)).
+
+There are no exact-numeric literals: `Rational` and `Irrational` values arise through `sqrt` and closed exact arithmetic (see [Exact Classification](exact-classification.md)).
 
 ## Boolean literals
 
@@ -33,8 +37,8 @@ A Float64 literal requires digits before and after the decimal point.
 
 ## String literals
 
-Each String literal evaluation produces a fresh String value instance. String is a Move type. See [String](string.md) and [Ownership and Lifetime](../values/ownership-and-lifetime.md).
+Each String literal evaluation produces a fresh String value instance. String is a Move type. The interpolated-String form `$"...{expression}..."` is a String-producing expression defined in [String](string.md), not a separate literal family. See [String](string.md) and [Ownership and Lifetime](../values/ownership-and-lifetime.md).
 
 ## Unit literal
 
-`()` produces the Unit flow value. Unit is not a normal storable binding value in 0.0.1; for example, a variable of type `Unit` is not supported.
+`()` produces the Unit flow value. Unit is not a normal storable binding value in 0.0.2; for example, a variable of type `Unit` is not supported.

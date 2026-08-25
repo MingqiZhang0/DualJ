@@ -1,12 +1,12 @@
 ---
 title: DualJ Tool Reference
-applies_to: "0.0.1"
+applies_to: "0.0.2"
 document_kind: tool-reference
 ---
 
 # DualJ Tool Reference
 
-Applies to: **DualJ 0.0.1**
+Applies to: **DualJ 0.0.2**
 
 The Tool Reference documents the `dualj` command-line program and current Reference Engine execution policy. These rules are not `.duj` language semantics.
 

@@ -1,14 +1,14 @@
 ---
 title: Notation
-applies_to: "0.0.1"
+applies_to: "0.0.2"
 document_kind: language-reference
 ---
 
 # Notation
 
-Applies to: **DualJ 0.0.1**
+Applies to: **DualJ 0.0.2**
 
-This reference uses compact grammar fragments to describe source forms. They are descriptive notation for the 0.0.1 grammar, not a separate parser specification.
+This reference uses compact grammar fragments to describe source forms. They are descriptive notation for the 0.0.2 grammar, not a separate parser specification.
 
 ## Conventions
 
@@ -21,7 +21,7 @@ This reference uses compact grammar fragments to describe source forms. They are
 
 ## Status annotations
 
-A grammar-recognized form can still be **Not-0.0.1** at the semantic layer. The [Grammar Summary](../appendices/grammar-summary.md) links such forms to [Limitations and Deferred Syntax](../appendices/reserved-and-deferred-syntax.md).
+A grammar-recognized form can still be **Not-0.0.2** at the semantic layer. The [Grammar Summary](../appendices/grammar-summary.md) links such forms to [Limitations and Deferred Syntax](../appendices/reserved-and-deferred-syntax.md).
 
 ## Terms
 

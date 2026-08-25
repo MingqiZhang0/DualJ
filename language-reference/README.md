@@ -1,6 +1,6 @@
 # DualJ DLR Reader v0.2
 
-A zero-install, offline reader for the frozen DualJ 0.0.1 documentation snapshot.
+A zero-install, offline reader for the frozen DualJ 0.0.2 documentation snapshot.
 
 ## Open it
 
@@ -19,12 +19,12 @@ No local server, Node.js, Electron, account, database, or network connection is 
 - Full-text page/heading search (`Ctrl+K`).
 - Right-side “On this page” table of contents on wide screens.
 - Syntax Index / Glossary / Limitations are normal navigable reference pages.
-- The 0.0.1 snapshot includes Function Result Alternatives (`A ? E!`), `try`, exhaustive `handle` statements, result-aware `discard`, direct forwarding, and the EO-0 deterministic sequencing rules.
+- The 0.0.2 snapshot includes Function Result Alternatives (`A ? E!`), `try`, exhaustive `handle` statements, result-aware `discard`, direct forwarding, the EO-0 deterministic sequencing rules, persistent exact-classification bindings (`Rational ? Irrational x`), and typestate observation with flow narrowing (`x.type()`, `x.istype(...)`).
 - Internal Markdown links resolve inside the reader.
 - Dark/light appearance persisted locally.
 - Copy button on code blocks.
 - Original Markdown snapshot retained under `source/docs/`.
-- Tool Reference includes installation, strict top-level informational arguments, `--where`, the bare-invocation welcome, terse unknown-command diagnostics, `etu=<unit>`, `-log`, exit code 10, and diagnostic-hygiene rules.
+- Tool Reference includes installation, `create`, strict top-level informational arguments, `--where`, the bare-invocation welcome, terse unknown-command diagnostics, `etu=<unit>`, `-log`, exit codes 10 and 11, and diagnostic-hygiene rules.
 
 ## Authority model
 

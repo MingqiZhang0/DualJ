@@ -1,12 +1,12 @@
 ---
 title: Function Result Alternatives
-applies_to: "0.0.1"
+applies_to: "0.0.2"
 document_kind: language-reference
 ---
 
 # Function Result Alternatives
 
-Applies to: **DualJ 0.0.1**
+Applies to: **DualJ 0.0.2**
 
 A function result contract is a closed, statically declared set of semantic alternatives:
 
@@ -15,7 +15,7 @@ function-result-contract := result-alternative ("?" result-alternative)*
 result-alternative       := type ("!")?
 ```
 
-An alternative without `!` has the NORMAL role. An alternative with `!` has the ERROR role. `?` and `!` belong only to a function result contract or an exact `case` selector; they do not create a general union type and are not accepted by ordinary TypeExpr positions.
+An alternative without `!` has the NORMAL role. An alternative with `!` has the ERROR role. In function result contracts and exact `case` selectors, `?` and `!` do not create a general union type and are not accepted by ordinary TypeExpr positions. (`?` has one additional dedicated use outside result contracts: the persistent exact-classification declaration `Rational ? Irrational x`, defined in [Exact Classification](../types/exact-classification.md). That form is likewise not a general union type.)
 
 ```duj
 function parseLike(Bool chooseError) -> Int64 ? String!
@@ -31,7 +31,7 @@ The payload type is canonicalized using the ordinary type-identity authority. A 
 
 ## Ordinary production and direct forwarding
 
-An ordinary result expression is formed in the enclosing function's result context. Its payload selects the unique alternative accepted by the existing ordinary result-production authority and thereby establishes that alternative's role. DualJ 0.0.1 currently performs no implicit numeric promotion or conversion, so this selection is exact for the current source language. An `if` in result context distributes that context to its terminal branches; it does not construct an anonymous union or join heterogeneous payload types.
+An ordinary result expression is formed in the enclosing function's result context. Its payload selects the unique alternative accepted by the existing ordinary result-production authority and thereby establishes that alternative's role. DualJ 0.0.2 currently performs no implicit numeric promotion or conversion, so this selection is exact for the current source language. An `if` in result context distributes that context to its terminal branches; it does not construct an anonymous union or join heterogeneous payload types.
 
 A bare unresolved result-aware call in `return` or tail position is direct forwarding. Every statically declared source alternative must have an exact canonical payload and role target in the enclosing contract, and ownership/lifetime transport must be legal. Direct forwarding performs no ordinary conversion and never changes ERROR into NORMAL.
 
@@ -80,6 +80,25 @@ The handler is a statement, not an expression. It has no default/wildcard, guard
 
 `handle` is globally reserved. `result` is an ordinary identifier and has no handler meaning.
 
+## `handle` over a classification binding
+
+The same statement form eliminates a persistent exact-classification binding (see [Exact Classification](../types/exact-classification.md)):
+
+```duj
+Rational ? Irrational x
+x = sqrt(2)
+handle x
+case Rational r
+    println(r)
+case Irrational i
+    println(i)
+end
+```
+
+The cases are the declared domain's classes; each binder receives an ordinary payload of the case's class. Case selection uses the authoritative runtime type of the current value. `handle` on a classification binding consults the permanent declared domain, never flow-narrowed knowledge, although a case may be unreachable on a given path; see [Typestate Observation and Narrowing](../values/typestate-observation.md).
+
+A classification `handle` subject is a binding name, not a callable invocation; the invocation form and the binding form are the only two `handle` subjects in 0.0.2.
+
 ## Discard and entry boundaries
 
 `discard f()` evaluates one result-aware call once and consumes whichever alternative is active, including exactly-once cleanup. `discard try f()` does not suppress ERROR propagation: discard is reached only on the exposed NORMAL path.
@@ -100,4 +119,4 @@ For current binding assignment, the binding destination is already designated, t
 
 ## Excluded forms
 
-DualJ 0.0.1 does not define general union types, `A | B`, default/wildcard cases, guards, or-patterns, expression-valued handlers, `Never`, throw/catch, automatic error conversion, open/generic result rows, async result carriers, result FFI ABI mapping, or entrypoint ERROR mapping.
+DualJ 0.0.2 does not define general union types, `A | B`, default/wildcard cases, guards, or-patterns, expression-valued handlers, `Never`, throw/catch, automatic error conversion, open/generic result rows, async result carriers, result FFI ABI mapping, or entrypoint ERROR mapping.

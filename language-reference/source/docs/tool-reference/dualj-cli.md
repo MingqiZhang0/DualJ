@@ -1,19 +1,19 @@
 ---
 title: dualj CLI
-applies_to: "0.0.1"
+applies_to: "0.0.2"
 document_kind: tool-reference
 surface_ids: [L33, T1, T2, T3, T4]
 ---
 
 # `dualj` CLI
 
-Applies to: **DualJ 0.0.1**
+Applies to: **DualJ 0.0.2**
 
 The `dualj` command-line tool checks DualJ source, executes programs with the Reference Engine, controls execution-time presentation, and can write local per-invocation tool logs. These facilities are Tool behavior; they do not change `.duj` language semantics.
 
 ## Installation from a source checkout
 
-DualJ 0.0.1 supports a standard CMake installation of the real `dualj` executable. A per-user install under `~/.local` is recommended for development and early testing because it does not require `sudo` and gives the shell a stable `dualj` command independent of the build-tree path.
+DualJ 0.0.2 supports a standard CMake installation of the real `dualj` executable. A per-user install under `~/.local` is recommended for development and early testing because it does not require `sudo` and gives the shell a stable `dualj` command independent of the build-tree path.
 
 ### 1. Configure and build
 
@@ -86,10 +86,10 @@ dualj check examples/first.duj
 dualj run examples/first.duj
 ```
 
-For DualJ 0.0.1, `dualj --version` begins with:
+For DualJ 0.0.2, `dualj --version` begins with:
 
 ```text
-dualj 0.0.1
+dualj 0.0.2
 ```
 
 `check examples/first.duj` should complete successfully, and `run examples/first.duj` should complete with normal execution.
@@ -116,6 +116,10 @@ dualj check <file.duj>
 dualj run <file.duj>
 dualj etu=<unit> run <file.duj>
 
+dualj create <file.duj>
+dualj create -d <file.duj>
+dualj c [-d] <file.duj>
+
 dualj -log run <file.duj> [<log-file>]
 dualj -log etu=<unit> run <file.duj> [<log-file>]
 dualj -log check <file.duj> [<log-file>]
@@ -127,7 +131,7 @@ dualj --where
 dualj --version
 ```
 
-The option order shown above is part of the 0.0.1 Tool surface. DualJ 0.0.1 does not define arbitrary option permutation.
+The option order shown above is part of the 0.0.2 Tool surface. DualJ 0.0.2 does not define arbitrary option permutation.
 
 The top-level informational invocations `dualj --help`, `dualj -h`, `dualj --version`, and `dualj --where` accept no additional arguments. Supplying an additional argument is a command-line usage error: the tool writes one concise diagnostic line to stderr, writes nothing to stdout, and exits with code 2. It does not print the help text or welcome message automatically after this error.
 
@@ -155,6 +159,18 @@ An unrecognized top-level command prints only `dualj: unknown command "<command>
 
 This is a top-level informational mode. It accepts no arguments and completes before source loading, parsing, semantic analysis, or execution preparation. If the running executable path cannot be resolved, the tool prints a diagnostic to stderr and exits with code 1.
 
+## `dualj create`
+
+`dualj create <file.duj>` creates a new empty source file; `dualj create -d <file.duj>` creates a source file containing the default entry skeleton:
+
+```text
+function main() -> Unit
+    ()
+end
+```
+
+`dualj c` is an alias of `dualj create`. The command refuses to overwrite an existing file; failure to create the source file exits with code 11. Creating a file performs no parsing, semantic analysis, or execution.
+
 ## `dualj check`
 
 `check` loads the source and performs parsing/semantic validity analysis. It does not require the Reference Engine to be able to execute the valid program.
@@ -169,7 +185,7 @@ A semantically valid program can therefore pass `check` and later be NotExec und
 
 The default entry-selection policy selects the root-level function named `main`.
 
-For the 0.0.1 tool, an executable entry must satisfy the current entry policy, including:
+For the 0.0.2 tool, an executable entry must satisfy the current entry policy, including:
 
 - root-level function;
 - no source parameters;
@@ -254,7 +270,7 @@ dualj -log etu=ms run examples/first.duj logs/first-run.log
 
 Only the explicit log path is used; the default sibling log is not additionally created.
 
-The parent directory must already exist. DualJ 0.0.1 does not create missing log directories automatically.
+The parent directory must already exist. DualJ 0.0.2 does not create missing log directories automatically.
 
 ### Append behavior
 
@@ -282,7 +298,7 @@ A successful `run` entry can have this shape:
 DualJ Tool Log
 ============================================================
 
-version: dualj 0.0.1
+version: dualj 0.0.2
 timestamp: 2026-08-16T18:09:12+08:00
 mode: run
 source: examples/first.duj
@@ -336,13 +352,13 @@ If the requested log cannot be created, written, flushed, or closed, the Tool fa
 
 ### Logging privacy boundary
 
-The 0.0.1 log records the invocation metadata and output described above. It does not automatically dump the process environment, API keys/tokens, PATH contents, SSH configuration, arbitrary machine inventory, or the full `.duj` source text.
+The 0.0.2 log records the invocation metadata and output described above. It does not automatically dump the process environment, API keys/tokens, PATH contents, SSH configuration, arbitrary machine inventory, or the full `.duj` source text.
 
 ## Public diagnostic hygiene
 
 User-facing diagnostics, stdout/stderr, Tool logs, help/version output, and public production API names describe current language/Tool behavior rather than internal development chronology.
 
-Internal development-step and milestone identifiers are not part of the public DualJ 0.0.1 Tool vocabulary and must not appear in user-facing diagnostics or logs. They may remain in developer comments, tests, audit notes, or historical provenance where they help maintainers locate the origin of a rule or implementation.
+Internal development-step and milestone identifiers are not part of the public DualJ 0.0.2 Tool vocabulary and must not appear in user-facing diagnostics or logs. They may remain in developer comments, tests, audit notes, or historical provenance where they help maintainers locate the origin of a rule or implementation.
 
 For example, an unsupported-operation diagnostic may state that `Int64 division is not supported`; it should not require a user to know which internal development step introduced the Reference Engine behavior. Exact diagnostic prose is not otherwise frozen by this paragraph.
 
@@ -361,6 +377,7 @@ For example, an unsupported-operation diagnostic may state that `Int64 division 
 | 8 | execution cancelled by the host |
 | 9 | semantic analysis unavailable |
 | 10 | log file could not be created or written |
+| 11 | source file could not be created (`dualj create`) |
 
 The stock CLI installs no default execution step budget or cancellation control, so exit codes 7 and 8 are principally execution-control/embedder paths rather than normal stock-CLI triggers.
 

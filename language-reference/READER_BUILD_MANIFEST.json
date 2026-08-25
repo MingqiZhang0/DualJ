@@ -1,9 +1,9 @@
 {
   "reader_version": "v0.2",
-  "dualj_version": "0.0.1",
+  "dualj_version": "0.0.2",
   "source_root": "source/docs",
-  "pages": 36,
-  "navigation_entries": 36,
+  "pages": 38,
+  "navigation_entries": 38,
   "default_doc": "language-reference/README.md",
   "offline": true,
   "network_dependencies": 0,
@@ -12,10 +12,21 @@
     "--where",
     "bare-invocation welcome",
     "terse unknown-command diagnostics",
+    "dualj create",
     "etu=<unit>",
     "-log",
-    "exit code 10",
+    "exit codes 10 and 11",
     "public diagnostic hygiene",
     "handle keyword and ordinary result identifier"
+  ],
+  "language_reference_update": [
+    "DualJ 0.0.2 version scope",
+    "persistent exact-classification bindings (Gate D)",
+    "typestate observation and flow narrowing (Gate G)",
+    "elseif keyword",
+    "scientific and underscore numeric literals",
+    "greater-than comparisons and unary minus",
+    "interpolated Strings",
+    "print/println intrinsics"
   ]
 }
