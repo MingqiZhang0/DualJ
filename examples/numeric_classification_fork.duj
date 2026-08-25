@@ -5,8 +5,9 @@
 # OPERATION as Irrational ? Rational, and exact runtime evidence commits
 # exactly one authorized branch (sqrt(2)*sqrt(2) is the exact rational 2;
 # sqrt(2)*sqrt(3) is the exact irrational sqrt(6)). This is NOT a
-# persistent Rational ? Irrational binding (a later gate): the fork lives
-# in the computation result and is eliminated by handle/case.
+# persistent Rational ? Irrational binding (that later gate is Gate D;
+# see examples/exact_classification_domain.duj): the fork lives in the
+# computation result and is eliminated by handle/case.
 
 function multiply(Irrational x, Irrational y) -> Irrational ? Rational
     x * y

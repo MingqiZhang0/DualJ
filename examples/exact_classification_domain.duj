@@ -1,0 +1,57 @@
+# DualJ 0.0.2 Gate D persistent exact-classification binding example.
+#
+# `Rational ? Irrational x` declares ONE persistent binding whose
+# DECLARED DOMAIN is exactly {Rational, Irrational}. This is a
+# dedicated contextual declaration form, NOT a general union type:
+# there is no TypeExpr ? TypeExpr grammar, no Optional, no nullable
+# value, and no third runtime numeric type.
+#
+# The slot begins Empty (U): there is no value yet, U is not a value,
+# and reading the binding before its first assignment is rejected.
+# Assignments of exact values may alternate classes freely
+# (Rational -> Irrational -> Rational); every assignment is
+# transactional (the old value survives a failed right-hand side).
+#
+# A read never narrows to the current class: it denotes the persistent
+# {Rational, Irrational} classification and is eliminated by
+# handle/case, which derives the current class from the authoritative
+# runtime value type at run time.
+
+function main() -> Unit
+    Rational ? Irrational x
+
+    x = sqrt(4)
+    handle x
+    case Rational r
+        println($"rational: {r}")
+    case Irrational i
+        println($"irrational: {i}")
+    end
+
+    x = sqrt(2)
+    handle x
+    case Rational r
+        println($"rational: {r}")
+    case Irrational i
+        println($"irrational: {i}")
+    end
+
+    x = sqrt(9)
+    handle x
+    case Rational r
+        println($"rational: {r}")
+    case Irrational i
+        println($"irrational: {i}")
+    end
+
+    # An unresolved exact classification fork is absorbed ONLY because
+    # this binding's declared domain is exactly {Rational, Irrational}.
+    # The same fork remains rejected in every ordinary context.
+    x = sqrt(2) * sqrt(3)
+    handle x
+    case Rational r
+        println($"rational: {r}")
+    case Irrational i
+        println($"irrational: {i}")
+    end
+end
