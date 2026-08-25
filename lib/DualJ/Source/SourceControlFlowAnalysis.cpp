@@ -2330,6 +2330,41 @@ private:
   [[nodiscard]] Effect analyzeAssignment(const SourceSyntaxNode &node,
                                          SourceNormalFlow incoming) {
     auto rhs = analyze(*node.children.front(), std::move(incoming), true);
+    // Gate D (D3): target-domain absorption in the abstract flow model.
+    // A fork-shaped RHS (alternatives set, no value) may land ONLY in a
+    // persistent binding whose declared domain covers the set; the flow
+    // lane stays permissive for every other context (the producer lane
+    // owns the rejection).
+    if (!rhs.resultAlternatives.empty() && rhs.normal.reachable()) {
+      const auto *target =
+          resolution(node, SourceLexicalUseKind::AssignmentTarget);
+      if (target != nullptr && target->binding.has_value()) {
+        auto &environment = *rhs.normal.environment;
+        const auto destination = find(environment, *target->binding);
+        bool covered = true;
+        for (const auto &alternative : rhs.resultAlternatives)
+          covered = covered &&
+                    alternative.role == FunctionResultAlternativeRole::Normal &&
+                    alternative.payloadType.kind ==
+                        FunctionResultValueTypeKind::Mvm &&
+                    alternative.payloadType.mvmType.has_value() &&
+                    isExactClassDomainMember(*alternative.payloadType.mvmType);
+        if (covered && destination.has_value() &&
+            destination->core.declaredDomain.has_value()) {
+          // ONE domain commit shape: Initialized with an unknown
+          // identity (the runtime commits the actual class; the flow
+          // NEVER narrows). Copy-only classes: no ownership/cleanup
+          // transfer. Metadata (key type, domain tag) never changes.
+          auto changedDestination = *destination;
+          changedDestination.core.init = InitState::Initialized;
+          changedDestination.core.identity = IdentityState::unknown();
+          changedDestination.absentCauses = {};
+          environment.set(std::move(changedDestination));
+          rhs.value = Value{SourceFlowValueType::unit(), std::nullopt};
+        }
+      }
+      return rhs;
+    }
     if (!rhs.normal.reachable() || !rhs.value.has_value())
       return rhs;
     const auto *target =
@@ -2640,13 +2675,25 @@ private:
         // Gate D: the declared domain is the compatibility authority.
         // Both exact classes are {Copy, no-cleanup}, so initialization
         // is the ONE domain commit: Initialized, unknown (fresh,
-        // unaliased) identity, metadata untouched.
-        const bool member =
+        // unaliased) identity, metadata untouched. An unresolved fork
+        // initializer (alternatives set, no value) is absorbed the same
+        // way when the domain covers the set (D3).
+        bool member =
             init.value.has_value() &&
             init.value->type.kind == SourceFlowValueTypeKind::Mvm &&
             init.value->type.mvmType.has_value() &&
             isExactClassDomainMember(*init.value->type.mvmType);
-        if (!init.value.has_value() || !member) {
+        if (!init.value.has_value() && !init.resultAlternatives.empty()) {
+          member = true;
+          for (const auto &alternative : init.resultAlternatives)
+            member = member &&
+                     alternative.role == FunctionResultAlternativeRole::Normal &&
+                     alternative.payloadType.kind ==
+                         FunctionResultValueTypeKind::Mvm &&
+                     alternative.payloadType.mvmType.has_value() &&
+                     isExactClassDomainMember(*alternative.payloadType.mvmType);
+        }
+        if (!member) {
           diagnose(SourceControlFlowDiagnosticKind::AssignmentTypeMismatch,
                    declarator.nameSpan,
                    "initializer's class is outside the declared "

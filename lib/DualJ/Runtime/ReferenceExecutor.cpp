@@ -663,8 +663,25 @@ public:
     }
     // 1. Evaluate the RHS fully first (it may read the destination).
     const ExecValue rhs = executeExpression(*statement.expression, frame);
-    if (rhs.isResultOutcome())
-      return rhs; // no destination retirement/store on propagation
+    if (rhs.isResultOutcome()) {
+      // Gate D (D3): a declared-domain destination ABSORBS the
+      // unresolved exact classification fork. The fork commit already
+      // minted the concrete value; its actual class is derivable ONLY
+      // from the authoritative store type and must be a NORMAL
+      // domain member. Any other outcome (ERROR role, non-member
+      // payload) propagates unchanged WITHOUT touching the
+      // destination - the old slot state/value is preserved.
+      if (!statement.slotDeclaredDomain.has_value())
+        return rhs; // no destination retirement/store on propagation
+      const auto *committedType = store_.typeOf(rhs.id);
+      if (rhs.alternative->role !=
+              semantics::FunctionResultAlternativeRole::Normal ||
+          committedType == nullptr ||
+          !semantics::isExactClassDomainMember(*committedType))
+        return rhs; // not absorbable: propagate, destination untouched
+      // Absorbable: fall through to the SAME transactional commit as a
+      // resolved value (retire old only as the new one commits).
+    }
     // Move self-assignment is a transactional SAME-V self-transfer. The
     // direct Read cannot mutate the slot, so validate the owned carrier and
     // commit the semantic assignment without retiring/re-establishing the

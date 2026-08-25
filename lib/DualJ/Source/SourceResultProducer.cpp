@@ -3782,15 +3782,132 @@ private:
     return result;
   }
 
+  // Gate D (D3): is this unresolved fork's alternative set COVERED by
+  // the declared domain? Every alternative must be NORMAL and a domain
+  // member (the check is against the domain, never a hardcoded pair).
+  [[nodiscard]] bool exactClassForkCoveredByDomain(const Effect &rhs) {
+    if (!rhs.unresolved.has_value())
+      return false;
+    for (const auto &alternative : rhs.unresolved->alternatives) {
+      if (alternative.role != FunctionResultAlternativeRole::Normal ||
+          alternative.payloadType.kind != FunctionResultValueTypeKind::Mvm ||
+          !alternative.payloadType.mvmType.has_value() ||
+          !semantics::isExactClassDomainMember(
+              *alternative.payloadType.mvmType))
+        return false;
+    }
+    return true;
+  }
+
+  // Gate D (D3): is this unresolved exact classification fork
+  // absorbable by the destination binding's DECLARED DOMAIN? The set
+  // must be covered AND the destination must carry the declared-domain
+  // fact (concrete or flow lane).
+  [[nodiscard]] bool exactClassForkAbsorbable(
+      const SourceSyntaxNode &node, BindingId destinationBinding,
+      const Effect &rhs, Frame &frame) {
+    if (!exactClassForkCoveredByDomain(rhs))
+      return false;
+    if (const auto *found = findNamedBindingById(frame, destinationBinding);
+        found != nullptr && found->fact.declaredDomain.has_value())
+      return true;
+    if (frame.abstractFlowMode) {
+      const auto flow = flowFactBefore(node, destinationBinding, frame);
+      if (flow.has_value() && flow->core.declaredDomain.has_value())
+        return true;
+    }
+    return false;
+  }
+
+  // Gate D (D3): commit the absorption. The destination becomes
+  // Initialized with an UNKNOWN identity - the runtime commits the
+  // actual class at mint time and the static lane NEVER narrows. A
+  // domain-to-domain transfer (`y = x`) is more precise: the source's
+  // concrete current class is known, so Copy mints ONE fresh
+  // ValueInstance identity with the SAME class (frozen exact immutable
+  // Copy law; the value record carries the class, the binding only the
+  // declared-domain metadata).
+  [[nodiscard]] bool absorbExactClassFork(BindingId destinationBinding,
+                                          const Effect &rhs,
+                                          const SourceSyntaxNode &rhsNode,
+                                          Frame &frame) {
+    auto *destination = findNamedBindingById(frame, destinationBinding);
+    if (destination == nullptr || !destination->fact.declaredDomain.has_value())
+      return false;
+    IdentityState identity = IdentityState::unknown();
+    if (rhsNode.kind == SourceSyntaxKind::Identifier) {
+      const auto *use =
+          lexicalResolution(rhsNode, SourceLexicalUseKind::Identifier);
+      if (use != nullptr && use->binding.has_value()) {
+        if (const auto *sourceBinding =
+                findNamedBindingById(frame, *use->binding);
+            sourceBinding != nullptr &&
+            sourceBinding->fact.declaredDomain.has_value()) {
+          const auto sourceValue =
+              sourceBinding->fact.identity.exactValue();
+          if (sourceValue.has_value())
+            for (const auto &record : frame.values)
+              if (record.value == *sourceValue) {
+                const auto fresh = newValue(frame);
+                appendCopiedValue(
+                    frame, ValueRecord{fresh, record.type, std::nullopt});
+                identity = IdentityState::exact(fresh);
+                break;
+              }
+        }
+      }
+    }
+    destination->fact = BindingFact{
+        destination->fact.binding,
+        SemanticType::builtin(BuiltinTypeKind::Rational),
+        InitState::Initialized, identity, DeclaredExactClassDomain{}};
+    destination->diagnostic.reset();
+    destination->borrowedParameter.reset();
+    destination->lastMovedValue.reset();
+    return true;
+  }
+
   [[nodiscard]] Effect analyzeAssignment(const SourceSyntaxNode &node,
                                          bool demanded, bool reachable,
                                          Frame &frame) {
     auto rhs = analyzeNode(*node.children.front(), true, reachable, frame);
     if (rhs.unresolved.has_value()) {
-      addDiagnostic(frame, SourceDiagnosticKind::UnresolvedResultAlternatives,
-                    rhs.unresolved->span,
-                    "unresolved result computation cannot be assigned as an ordinary value");
-      rhs.incomplete = true;
+      // Gate D (D3): target-domain absorption. An unresolved exact
+      // classification fork may initialize/assign ONLY a persistent
+      // binding whose DECLARED DOMAIN covers the alternative set; the
+      // target domain is the contextual absorption authority. Every
+      // other context keeps the frozen ordinary rejection unchanged.
+      const auto *resolution =
+          lexicalResolution(node, SourceLexicalUseKind::AssignmentTarget);
+      if (resolution == nullptr ||
+          resolution->kind != SourceLexicalResolutionKind::LocalBinding ||
+          !resolution->binding.has_value() ||
+          !exactClassForkAbsorbable(node, *resolution->binding, rhs, frame)) {
+        addDiagnostic(frame, SourceDiagnosticKind::UnresolvedResultAlternatives,
+                      rhs.unresolved->span,
+                      "unresolved result computation cannot be assigned as an ordinary value");
+        rhs.incomplete = true;
+      } else {
+        Effect result;
+        if (!reachable) {
+          rhs.normals.clear();
+          mergeAbrupt(result, std::move(rhs));
+          return result;
+        }
+        bool absorbed = true;
+        if (!(frame.abstractFlowMode && frame.structuredControlDepth != 0))
+          absorbed = absorbExactClassFork(*resolution->binding, rhs,
+                                          *node.children.front(), frame);
+        result.normalReachable =
+            reachable && rhs.normalReachable && absorbed;
+        if (result.normalReachable && demanded)
+          result.normals.push_back(unitValue(node.span));
+        rhs.normals.clear();
+        mergeAbrupt(result, std::move(rhs));
+        if (!absorbed)
+          result.incomplete = true;
+        return result;
+      }
     }
     Effect result;
     if (!reachable) {
@@ -4038,7 +4155,12 @@ private:
         if (declarator.initializer) {
           auto rhs = analyzeNode(*declarator.initializer, true, continuation,
                                  frame);
-          if (rhs.unresolved.has_value()) {
+          // Gate D (D3): the destination of this initializer is THIS
+          // declaration's own validated domain (the flow fact is only
+          // installed by this very declaration), so the covered-set
+          // check alone is the absorption authority here.
+          if (rhs.unresolved.has_value() &&
+              !exactClassForkCoveredByDomain(rhs)) {
             addDiagnostic(frame,
                           SourceDiagnosticKind::UnresolvedResultAlternatives,
                           rhs.unresolved->span,
@@ -4067,25 +4189,39 @@ private:
       if (declarator.initializer) {
         auto rhs =
             analyzeNode(*declarator.initializer, true, continuation, frame);
-        if (rhs.unresolved.has_value()) {
+        // Gate D (D3): an unresolved fork initializer is absorbed by
+        // THIS declared domain; anything else keeps the frozen
+        // ordinary-context rejection.
+        const bool absorbFork =
+            rhs.unresolved.has_value() &&
+            exactClassForkAbsorbable(*declarator.initializer,
+                                     *declaration->binding, rhs, frame);
+        if (rhs.unresolved.has_value() && !absorbFork) {
           addDiagnostic(frame,
                         SourceDiagnosticKind::UnresolvedResultAlternatives,
                         rhs.unresolved->span,
                         "unresolved result computation cannot initialize an ordinary binding");
           rhs.incomplete = true;
         }
-        const bool uniform = !rhs.unresolved.has_value() &&
-            requireUniform(rhs.normals, declarator.nameSpan, frame);
-        if (!rhs.unresolved.has_value() && rhs.normalReachable && uniform &&
-            rhs.normals.size() == 1) {
-          if (frame.abstractFlowMode &&
-              !rhs.normals.front().sourceValue.has_value())
-            initialized =
-                flowAssignmentAccepted(node, *declaration->binding, frame);
-          else
-            initialized = applyCanonicalAssignment(
-                *declaration->binding, declarator.name, declaration->scope,
-                rhs.normals.front(), declarator.nameSpan, frame);
+        if (absorbFork) {
+          initialized =
+              rhs.normalReachable &&
+              absorbExactClassFork(*declaration->binding, rhs,
+                                   *declarator.initializer, frame);
+        } else {
+          const bool uniform = !rhs.unresolved.has_value() &&
+              requireUniform(rhs.normals, declarator.nameSpan, frame);
+          if (!rhs.unresolved.has_value() && rhs.normalReachable && uniform &&
+              rhs.normals.size() == 1) {
+            if (frame.abstractFlowMode &&
+                !rhs.normals.front().sourceValue.has_value())
+              initialized =
+                  flowAssignmentAccepted(node, *declaration->binding, frame);
+            else
+              initialized = applyCanonicalAssignment(
+                  *declaration->binding, declarator.name, declaration->scope,
+                  rhs.normals.front(), declarator.nameSpan, frame);
+          }
         }
         rhs.normals.clear();
         mergeAbrupt(item, std::move(rhs));

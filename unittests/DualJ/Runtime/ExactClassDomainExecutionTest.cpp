@@ -11,7 +11,7 @@
 #include <string>
 #include <string_view>
 
-// Gate D (D2): persistent exact-classification binding U/Q/I slot
+// Gate D (D2/D3): persistent exact-classification binding U/Q/I slot
 // execution certificates. A `Rational ? Irrational x` declaration
 // creates ONE slot whose declared domain is exactly
 // {Rational, Irrational} (binding metadata) and whose runtime state is
@@ -22,12 +22,15 @@
 //   U -> Q   U -> I   Q -> Q   Q -> I   I -> I   I -> Q
 //
 // transactionally (RHS fully evaluated first; the old owned value is
-// retired only as the new one commits). The active class is ALWAYS
-// derived from the authoritative RuntimeValueStore type of the current
-// value (observed through `handle x` elimination); no Q/I tag is ever
-// stored beside a value. Backend-OFF this suite is not built: the
-// exact classes then have no runtime representation and the same
-// programs are Valid + NotExecutable (lit boundary coverage).
+// retired only as the new one commits). D3 adds target-domain
+// absorption: an unresolved exact classification fork may land ONLY in
+// this declared domain (the domain is the contextual authority);
+// ordinary contexts keep the frozen fork rejection. The active class
+// is ALWAYS derived from the authoritative RuntimeValueStore type of
+// the current value (observed through `handle x` elimination); no Q/I
+// tag is ever stored beside a value. Backend-OFF this suite is not
+// built: the exact classes then have no runtime representation and the
+// same programs are Valid + NotExecutable (lit boundary coverage).
 //
 // Every certificate uses REAL source through the production chain:
 // parse -> semantic analysis -> prepareReferenceProgram -> readiness
@@ -346,14 +349,98 @@ int main() {
                                SourceDiagnosticKind::AssignmentTypeMismatch));
   }
 
-  // CERT-D2-11 (static): an unresolved exact classification fork is
-  // STILL rejected at a domain binding in D2 (target-domain absorption
-  // is the D3 gate, proved separately).
+  // CERT-D3-1 (D3): an unresolved exact classification fork is
+  // ABSORBED by the declared domain - both runtime classes, determined
+  // by the authoritative store type at elimination. sqrt(2)*sqrt(2)
+  // is exactly 2 (Rational); sqrt(2)*sqrt(3) is exactly sqrt(6)
+  // (Irrational).
   {
     auto run = runProgram(
         "function main() -> Unit\n"
         "    Rational ? Irrational x\n"
-        "    x = sqrt(2) * sqrt(3)\n"
+        "    x = sqrt(2) * sqrt(2)" +
+        std::string(kObserve) +
+        "    x = sqrt(2) * sqrt(3)" +
+        std::string(kObserve) +
+        "end\n");
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output == "Q 2\nI sqrt(6)\n");
+  }
+
+  // CERT-D3-2 (D3): fork absorption at declaration initialization, and
+  // fork-derived cross-class reassignment (Q -> I -> Q through forks).
+  {
+    auto run = runProgram(
+        "function main() -> Unit\n"
+        "    Rational ? Irrational x = sqrt(3) * sqrt(3)" +
+        std::string(kObserve) +
+        "    x = sqrt(2) * sqrt(3)" +
+        std::string(kObserve) +
+        "    x = sqrt(2) * sqrt(2)" +
+        std::string(kObserve) +
+        "end\n");
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output == "Q 3\nI sqrt(6)\nQ 2\n");
+  }
+
+  // CERT-D3-3 (D3): a call whose declared contract is exactly
+  // Rational ? Irrational absorbs through the SAME lane; a
+  // domain-to-domain assignment (y = x) is the precise Copy transfer
+  // (fresh identity, same class).
+  {
+    auto run = runProgram(
+        "function roll(Bool pick) -> Rational ? Irrational\n"
+        "    if pick\n"
+        "        sqrt(4)\n"
+        "    else\n"
+        "        sqrt(2)\n"
+        "    end\n"
+        "end\n"
+        "\n"
+        "function main() -> Unit\n"
+        "    Rational ? Irrational x\n"
+        "    x = roll(true)" +
+        std::string(kObserve) +
+        "    Rational ? Irrational y\n"
+        "    y = x\n"
+        "    handle y\n"
+        "    case Rational r\n"
+        "        println($\"y Q {r}\")\n"
+        "    case Irrational i\n"
+        "        println(\"unexpected\")\n"
+        "    end\n"
+        "end\n");
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output == "Q 2\ny Q 2\n");
+  }
+
+  // CERT-D3-4 (static): the SAME unresolved fork remains rejected in
+  // every ordinary context - target-domain absorption did NOT weaken
+  // the frozen fork rule. The expected type of a declaration must not
+  // filter it, and print stays an ordinary context.
+  {
+    auto run = runProgram(
+        "function main() -> Unit\n"
+        "    Rational r = sqrt(2) * sqrt(3)\n"
+        "end\n");
+    ok &= expect(run.analysis.unitStatus() !=
+                 CompilationUnitCheckStatus::Valid);
+    ok &= expect(hasDiagnostic(
+        run.analysis, SourceDiagnosticKind::UnresolvedResultAlternatives));
+  }
+  {
+    auto run = runProgram(
+        "function main() -> Unit\n"
+        "    println(sqrt(2) * sqrt(3))\n"
+        "end\n");
+    ok &= expect(run.analysis.unitStatus() !=
+                 CompilationUnitCheckStatus::Valid);
+  }
+  {
+    auto run = runProgram(
+        "function main() -> Unit\n"
+        "    Int64 i = 0\n"
+        "    i = sqrt(2) * sqrt(3)\n"
         "end\n");
     ok &= expect(run.analysis.unitStatus() !=
                  CompilationUnitCheckStatus::Valid);

@@ -960,13 +960,29 @@ private:
       statement.expression = prepareExpression(*node.children[0]);
       if (statement.slotDeclaredDomain.has_value()) {
         // Gate D: the declared domain is the assignment-compatibility
-        // authority. Unresolved forks still fail closed here (their
-        // target-domain absorption is a later gate); a resolved value
-        // must carry a domain-member class.
-        if (!statement.expression->type.has_value())
-          failPreparation(
-              ReferenceUnsupportedReasonKind::UnsupportedControlForm,
-              "assignment has unresolved result alternatives");
+        // authority. A resolved value must carry a domain-member class;
+        // an unresolved exact classification fork (no ordinary type
+        // projection, alternatives projected) is ABSORBED when the
+        // domain covers the alternative set (D3) - the runtime commits
+        // the actual class and the executor lands it in the slot.
+        if (!statement.expression->type.has_value()) {
+          bool covered = !statement.expression->resultAlternatives.empty();
+          for (const auto &alternative :
+               statement.expression->resultAlternatives)
+            covered = covered &&
+                      alternative.role ==
+                          semantics::FunctionResultAlternativeRole::Normal &&
+                      alternative.payloadType.kind ==
+                          semantics::FunctionResultValueTypeKind::Mvm &&
+                      alternative.payloadType.mvmType.has_value() &&
+                      semantics::isExactClassDomainMember(
+                          *alternative.payloadType.mvmType);
+          if (!covered)
+            failPreparation(
+                ReferenceUnsupportedReasonKind::UnsupportedControlForm,
+                "assignment has unresolved result alternatives");
+          return statement;
+        }
         if (statement.expression->type->kind !=
             semantics::FunctionResultValueTypeKind::Mvm ||
             !statement.expression->type->mvmType.has_value() ||
@@ -1033,15 +1049,30 @@ private:
               "exact-classification declaration lost its declared domain");
         if (declarator.initializer) {
           statement.expression = prepareExpression(*declarator.initializer);
-          if (!statement.expression->type.has_value())
-            failPreparation(
-                ReferenceUnsupportedReasonKind::UnsupportedControlForm,
-                "declaration initializer has unresolved result alternatives");
-          if (statement.expression->type->kind !=
-              semantics::FunctionResultValueTypeKind::Mvm ||
-              !statement.expression->type->mvmType.has_value() ||
-              !semantics::isExactClassDomainMember(
-                  *statement.expression->type->mvmType))
+          if (!statement.expression->type.has_value()) {
+            // Gate D (D3): a fork initializer absorbed by THIS domain.
+            bool covered =
+                !statement.expression->resultAlternatives.empty();
+            for (const auto &alternative :
+                 statement.expression->resultAlternatives)
+              covered = covered &&
+                        alternative.role ==
+                            semantics::FunctionResultAlternativeRole::Normal &&
+                        alternative.payloadType.kind ==
+                            semantics::FunctionResultValueTypeKind::Mvm &&
+                        alternative.payloadType.mvmType.has_value() &&
+                        semantics::isExactClassDomainMember(
+                            *alternative.payloadType.mvmType);
+            if (!covered)
+              failPreparation(
+                  ReferenceUnsupportedReasonKind::UnsupportedControlForm,
+                  "declaration initializer has unresolved result "
+                  "alternatives");
+          } else if (statement.expression->type->kind !=
+                         semantics::FunctionResultValueTypeKind::Mvm ||
+                     !statement.expression->type->mvmType.has_value() ||
+                     !semantics::isExactClassDomainMember(
+                         *statement.expression->type->mvmType))
             failPreparation(
                 ReferenceUnsupportedReasonKind::UnsupportedControlForm,
                 "declaration initializer's class is outside the declared "
