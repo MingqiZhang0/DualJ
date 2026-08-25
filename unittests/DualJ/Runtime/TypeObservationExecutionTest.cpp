@@ -254,6 +254,36 @@ end
   expect(!loops.readiness.ready());
 #endif
 
+  // G7: singleton flow knowledge changes the ordinary read only. The
+  // classification eliminator still consumes the complete Gate D protocol,
+  // including the currently unreachable alternative.
+  constexpr std::string_view narrowedProtocolProgram = R"duj(
+function main() -> Unit
+    Rational ? Irrational x = sqrt(4)
+    if x.istype(Rational)
+        handle x
+        case Rational r
+            println($"Q {r}")
+        case Irrational i
+            println("unexpected")
+        end
+    end
+end
+)duj";
+  auto narrowedProtocol = runProgram(narrowedProtocolProgram);
+  expect(narrowedProtocol.analysis.unitStatus() ==
+         CompilationUnitCheckStatus::Valid);
+#if defined(DUALJ_EXACT_ALGEBRAIC_BACKEND)
+  expect(narrowedProtocol.readiness.ready());
+  expect(narrowedProtocol.execution.isNormal());
+  expect(narrowedProtocol.output == "Q 2\n");
+#else
+  expect(!narrowedProtocol.readiness.ready());
+  expect(!narrowedProtocol.preparation.unsupported().empty());
+  expect(narrowedProtocol.preparation.unsupported().front().reason ==
+         ReferenceUnsupportedReasonKind::UnsupportedRuntimeType);
+#endif
+
   constexpr std::string_view invalidReads[] = {
       // U remains unreadable.
       "function main() -> Unit\n  Rational ? Irrational x\n  Rational r = x\nend\n",

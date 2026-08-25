@@ -989,6 +989,120 @@ int main() {
     ok &= expect(run.output == "inner I sqrt(2)\nouter Q 2\n");
   }
 
+  // CERT-G7-1: flow-sensitive ordinary reads do not redefine the Gate D
+  // classification protocol. Even on singleton Q/I paths, `handle x` still
+  // accepts and eliminates the complete permanent declared domain. Direct
+  // forwarding retains the same declared Rational ? Irrational result
+  // protocol, and a narrowed assignment may still absorb an unresolved fork.
+  {
+    auto run = runProgram(
+        "function choose(Bool rational) -> Rational ? Irrational\n"
+        "    if rational\n"
+        "        sqrt(4)\n"
+        "    else\n"
+        "        sqrt(2)\n"
+        "    end\n"
+        "end\n"
+        "\n"
+        "function forward(Bool rational) -> Rational ? Irrational\n"
+        "    Rational ? Irrational value = choose(rational)\n"
+        "    if value.istype(Rational)\n"
+        "        return value\n"
+        "    end\n"
+        "    value\n"
+        "end\n"
+        "\n"
+        "function main() -> Unit\n"
+        "    Rational ? Irrational x = sqrt(4)\n"
+        "    if x.istype(Rational)\n"
+        "        Rational snapshot = x\n"
+        "        x = sqrt(2)\n"
+        "        println($\"snapshot {snapshot}\")\n"
+        "        handle x\n"
+        "        case Rational r\n"
+        "            println(\"unexpected\")\n"
+        "        case Irrational i\n"
+        "            println($\"narrow I {i}\")\n"
+        "        end\n"
+        "        x = sqrt(2) * sqrt(2)\n"
+        "    end\n"
+        "    handle x\n"
+        "    case Rational r\n"
+        "        println($\"fork Q {r}\")\n"
+        "    case Irrational i\n"
+        "        println(\"unexpected\")\n"
+        "    end\n"
+        "    handle forward(true)\n"
+        "    case Rational r\n"
+        "        println($\"forward Q {r}\")\n"
+        "    case Irrational i\n"
+        "        println(\"unexpected\")\n"
+        "    end\n"
+        "    handle forward(false)\n"
+        "    case Rational r\n"
+        "        println(\"unexpected\")\n"
+        "    case Irrational i\n"
+        "        println($\"forward I {i}\")\n"
+        "    end\n"
+        "end\n");
+    ok &= expect(run.analysis.unitStatus() ==
+                 CompilationUnitCheckStatus::Valid);
+    ok &= expect(run.readiness.ready());
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output ==
+                 "snapshot 2\nnarrow I sqrt(2)\nfork Q 2\n"
+                 "forward Q 2\nforward I sqrt(2)\n");
+    bool freshCopySeen = false;
+    for (const auto &event : run.execution.trace)
+      if (event.kind == ReferenceTraceEventKind::Copy &&
+          event.value != event.a)
+        freshCopySeen = true;
+    ok &= expect(freshCopySeen);
+    ok &= expect(run.final.sawFinal);
+    ok &= expect(run.final.liveStrings == 0);
+    ok &= expect(run.final.activeDuties == 0);
+  }
+
+  // CERT-G7-2: `try` keeps its frozen propagation and transactional
+  // assignment law inside a narrowed branch. The error exits the callee; the
+  // still-owned Q value is torn down once, and no cleanup duty or String
+  // payload leaks from the handled result.
+  {
+    auto run = runProgram(
+        "function maybe(Bool fail) -> Rational ? String!\n"
+        "    if fail\n"
+        "        \"gate-g7\"\n"
+        "    else\n"
+        "        sqrt(4)\n"
+        "    end\n"
+        "end\n"
+        "\n"
+        "function attempt() -> Unit ? String!\n"
+        "    Rational ? Irrational x = sqrt(9)\n"
+        "    if x.istype(Rational)\n"
+        "        x = try maybe(true)\n"
+        "    end\n"
+        "    println(\"unreachable\")\n"
+        "end\n"
+        "\n"
+        "function main() -> Unit\n"
+        "    handle attempt()\n"
+        "    case Unit\n"
+        "        println(\"unexpected\")\n"
+        "    case String! error\n"
+        "        println($\"caught {error}\")\n"
+        "    end\n"
+        "end\n");
+    ok &= expect(run.analysis.unitStatus() ==
+                 CompilationUnitCheckStatus::Valid);
+    ok &= expect(run.readiness.ready());
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output == "caught gate-g7\n");
+    ok &= expect(run.final.sawFinal);
+    ok &= expect(run.final.liveStrings == 0);
+    ok &= expect(run.final.activeDuties == 0);
+  }
+
   if (!ok)
     return 1;
   std::cout << "EXACT_CLASS_DOMAIN_EXECUTION_PASS assertions="
