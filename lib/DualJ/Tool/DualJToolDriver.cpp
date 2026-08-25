@@ -1,6 +1,7 @@
 #include "DualJ/Tool/DualJToolDriver.h"
 
 #include "DualJ/Tool/AdaptiveExecutionTimeFormat.h"
+#include "DualJ/Tool/PerfTrace.h"
 
 #include "DualJ/Runtime/ReferenceExecutor.h"
 #include "DualJ/Runtime/ReferenceProgramPreparation.h"
@@ -244,7 +245,13 @@ analyzeLoadedUnit(const LoadedSourceFile &file) {
 } // namespace
 
 DualJToolReport checkDualJFile(const std::string &path) {
-  const auto load = loadDualJSourceFile(path);
+  // F7-1: total spans the whole check driver (after CLI dispatch), with
+  // load timed separately; the analysis stages report their own phases.
+  PerfTrace::Scope checkTotalTimer("total");
+  const auto load = [&] {
+    PerfTrace::Scope loadTimer("load");
+    return loadDualJSourceFile(path);
+  }();
   if (!load.file.has_value()) {
     DualJToolReport report;
     report.kind = DualJToolOutcomeKind::FileLoadFailure;

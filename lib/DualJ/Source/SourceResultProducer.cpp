@@ -1,5 +1,7 @@
 #include "DualJ/Source/SourceResultProducer.h"
 
+#include "DualJ/Tool/PerfTrace.h"
+
 #include <algorithm>
 #include <limits>
 #include <optional>
@@ -5861,15 +5863,21 @@ analyzeDualJSourceResultsImpl(
             SourceDiagnosticKind::InvalidConstruction, diagnostic.span,
             diagnostic.message});
   const SourceResultProducerFlowAuthority flowAuthority{authorities};
-  result.controlFlow =
-      detail::analyzeSourceControlFlowImpl(parsed, result.lexical,
-                                           flowAuthority,
-                                           authorities.canonicalInternalCallables,
-                                           constructions, typeContext);
-  Analyzer{authorities, flowAuthority, result.lexical, result.controlFlow,
-           result.functions, result.programDiagnostics, parsed.complete(),
-           nullptr, constructions, typeContext}
-      .analyzeRoots(parsed);
+  {
+    tool::PerfTrace::Scope controlFlowTimer("control_flow");
+    result.controlFlow =
+        detail::analyzeSourceControlFlowImpl(parsed, result.lexical,
+                                             flowAuthority,
+                                             authorities.canonicalInternalCallables,
+                                             constructions, typeContext);
+  }
+  {
+    tool::PerfTrace::Scope resultProductionTimer("result_production");
+    Analyzer{authorities, flowAuthority, result.lexical, result.controlFlow,
+             result.functions, result.programDiagnostics, parsed.complete(),
+             nullptr, constructions, typeContext}
+        .analyzeRoots(parsed);
+  }
   return result;
 }
 

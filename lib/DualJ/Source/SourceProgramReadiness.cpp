@@ -1,5 +1,7 @@
 #include "DualJ/Source/SourceProgramReadiness.h"
 
+#include "DualJ/Tool/PerfTrace.h"
+
 #include <atomic>
 #include <cstdlib>
 #include <set>
@@ -337,19 +339,34 @@ SourceProgramSemanticAnalysis analyzeDualJSourceProgramSemantics(
   // re-parses or re-resolves. N1.5.1 third pass: everything is built in
   // locals and committed through the ONE private constructor, so no
   // caller-observable state is ever mutable after issuance.
-  auto parsed = std::make_shared<SourceParseResult>(parseDualJSource(source));
+  auto parsed = [&] {
+    tool::PerfTrace::Scope parseTimer("parse");
+    return std::make_shared<SourceParseResult>(parseDualJSource(source));
+  }();
   SourceProgramContractAnalysis contractAnalysis;
   auto typeContext = std::make_unique<SourceProgramTypeContext>();
-  typeContext->formNominalTypes(*parsed);
+  {
+    tool::PerfTrace::Scope typeFormationTimer("type_formation");
+    typeContext->formNominalTypes(*parsed);
+  }
   contractAnalysis.typeContext = std::move(typeContext);
-  auto lexical = resolveSourceSyntaxLexically(*parsed);
-  auto constructions =
-      std::make_shared<SourceNominalConstructionResolution>(
-          resolveSourceNominalConstructions(*parsed, lexical,
-                                            *contractAnalysis.typeContext));
-  contractAnalysis.formation = formSourceCallableContracts(
-      *parsed, lexical, authorities, declaredContracts, constructions.get(),
-      *contractAnalysis.typeContext);
+  auto lexical = [&] {
+    tool::PerfTrace::Scope lexicalResolutionTimer("lexical_resolution");
+    return resolveSourceSyntaxLexically(*parsed);
+  }();
+  auto constructions = [&] {
+    tool::PerfTrace::Scope constructionResolutionTimer(
+        "construction_resolution");
+    return std::make_shared<SourceNominalConstructionResolution>(
+        resolveSourceNominalConstructions(*parsed, lexical,
+                                          *contractAnalysis.typeContext));
+  }();
+  {
+    tool::PerfTrace::Scope contractFormationTimer("contract_formation");
+    contractAnalysis.formation = formSourceCallableContracts(
+        *parsed, lexical, authorities, declaredContracts, constructions.get(),
+        *contractAnalysis.typeContext);
+  }
   SourceSemanticAuthorities effective{
       authorities.callables, authorities.discardability, authorities.iteration,
       authorities.canonicalCallables,

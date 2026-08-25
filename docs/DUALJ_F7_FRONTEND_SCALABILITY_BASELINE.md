@@ -3,7 +3,8 @@
 Status: F7-0 BASELINE. This document establishes the reproducible
 frontend-performance baseline for the F7 campaign. No optimization has been
 performed. F7-1 (phase attribution) and F7-2 (first optimization
-investigation) build on this record.
+investigation) build on this record. The F7-1 phase-attribution record is
+`DUALJ_F7_PHASE_ATTRIBUTION.md`.
 
 ## 1. Canonical state
 
