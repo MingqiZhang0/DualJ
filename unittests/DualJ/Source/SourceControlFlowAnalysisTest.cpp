@@ -1942,6 +1942,189 @@ end
                 ExactClassPossibilities::Rational);
 }
 
+[[nodiscard]] bool gateGLoopNarrowingCasesHold() {
+  constexpr std::string_view source = R"duj(
+function loop_assignment() -> Unit
+  Rational ? Irrational g6_assign = sqrt(4)
+  g6_assign.type()
+  while g6_assign.istype(Rational)
+    g6_assign.type()
+    g6_assign = sqrt(2)
+    g6_assign.type()
+  end
+  g6_assign.type()
+  Irrational g6_assign_read = g6_assign
+end
+function loop_continue() -> Unit
+  Rational ? Irrational g6_continue = sqrt(4)
+  while g6_continue.istype(Rational)
+    g6_continue.type()
+    g6_continue = sqrt(2)
+    continue
+  end
+  g6_continue.type()
+  Irrational g6_continue_read = g6_continue
+end
+function loop_break() -> Unit
+  Rational ? Irrational g6_break = sqrt(4)
+  while g6_break.istype(Rational)
+    g6_break.type()
+    break
+  end
+  g6_break.type()
+  Rational g6_break_read = g6_break
+end
+function loop_break_join(Bool stop) -> Unit
+  Rational ? Irrational g6_join
+  g6_join = sqrt(2) * sqrt(2)
+  while g6_join.istype(Rational)
+    g6_join.type()
+    if stop
+      break
+    end
+    g6_join = sqrt(2)
+  end
+  g6_join.type()
+end
+function loop_nested() -> Unit
+  Rational ? Irrational g6_outer = sqrt(4)
+  while g6_outer.istype(Rational)
+    Rational ? Irrational g6_inner = sqrt(4)
+    while g6_inner.istype(Rational)
+      g6_inner.type()
+      g6_inner = sqrt(2)
+    end
+    g6_inner.type()
+    g6_outer = sqrt(2)
+  end
+  g6_outer.type()
+  Irrational g6_outer_read = g6_outer
+end
+function loop_return() -> Unit
+  Rational ? Irrational g6_return
+  g6_return = sqrt(2) * sqrt(2)
+  while g6_return.istype(Rational)
+    g6_return.type()
+    return
+  end
+  g6_return.type()
+  Irrational g6_return_read = g6_return
+end
+function loop_reentry() -> Unit
+  Int64 g6_iteration = 0
+  while g6_iteration < 2
+    Rational ? Irrational g6_local
+    g6_local.type()
+    g6_local = sqrt(4)
+    g6_local.type()
+    g6_iteration++
+  end
+end
+)duj";
+  const auto analysis = analyze(source);
+  if (!expect(analysis.syntax.complete()))
+    return false;
+
+  using Expected = ClassificationTypestate;
+  const auto verify = [&](std::string_view functionName,
+                          std::string_view bindingName,
+                          std::span<const Expected> expected,
+                          std::optional<Expected> expectedHead) {
+    const auto *syntax = syntaxFunction(analysis, functionName);
+    const auto *flow = function(analysis, functionName);
+    const auto id = bindingId(analysis.lexical, bindingName);
+    if (!expect(syntax != nullptr) || !expect(flow != nullptr) ||
+        !expect(id.has_value()) || !expect(flow->diagnostics.empty()) ||
+        !expect(!flow->loops.empty()))
+      return false;
+    std::vector<const SourceSyntaxNode *> observations;
+    collectSyntaxNodes(*syntax, SourceSyntaxKind::TypeObservation,
+                       observations);
+    std::size_t matched = 0;
+    for (const auto *observation : observations) {
+      const auto *point = flow->findFlowPoint(
+          observation->span, SourceSyntaxKind::TypeObservation);
+      if (!expect(point != nullptr))
+        return false;
+      const auto fact = flow->findBefore(*point, *id);
+      if (!fact.has_value())
+        continue;
+      if (!expect(matched < expected.size()) ||
+          !expect(fact->core.init == expected[matched].init) ||
+          !expect(fact->core.exactClassPossibilities ==
+                  expected[matched].active))
+        return false;
+      ++matched;
+    }
+    if (!expect(matched == expected.size()))
+      return false;
+    if (expectedHead.has_value()) {
+      const auto head = binding(flow->loops.front().head, analysis.lexical,
+                                bindingName);
+      if (!expect(head.has_value()) ||
+          !expect(head->core.init == expectedHead->init) ||
+          !expect(head->core.exactClassPossibilities ==
+                  expectedHead->active))
+        return false;
+    }
+    for (const auto &loop : flow->loops) {
+      ++fixedPointCertificates;
+      if (!expect(loop.iterations > 0 &&
+                  loop.iterations <= loop.iterationBudget))
+        return false;
+    }
+    return true;
+  };
+
+  constexpr Expected assignment[] = {
+      {InitState::Initialized, ExactClassPossibilities::Rational},
+      {InitState::Initialized, ExactClassPossibilities::Rational},
+      {InitState::Initialized, ExactClassPossibilities::Irrational},
+      {InitState::Initialized, ExactClassPossibilities::Irrational}};
+  constexpr Expected continued[] = {
+      {InitState::Initialized, ExactClassPossibilities::Rational},
+      {InitState::Initialized, ExactClassPossibilities::Irrational}};
+  constexpr Expected broken[] = {
+      {InitState::Initialized, ExactClassPossibilities::Rational},
+      {InitState::Initialized, ExactClassPossibilities::Rational}};
+  constexpr Expected breakJoin[] = {
+      {InitState::Initialized, ExactClassPossibilities::Rational},
+      {InitState::Initialized, ExactClassPossibilities::Both}};
+  constexpr Expected inner[] = {
+      {InitState::Initialized, ExactClassPossibilities::Rational},
+      {InitState::Initialized, ExactClassPossibilities::Irrational}};
+  constexpr Expected outer[] = {
+      {InitState::Initialized, ExactClassPossibilities::Rational},
+      {InitState::Initialized, ExactClassPossibilities::Rational},
+      {InitState::Initialized, ExactClassPossibilities::Irrational}};
+  constexpr Expected returned[] = {
+      {InitState::Initialized, ExactClassPossibilities::Rational},
+      {InitState::Initialized, ExactClassPossibilities::Irrational}};
+  constexpr Expected reentry[] = {
+      {InitState::Uninitialized, ExactClassPossibilities::None},
+      {InitState::Initialized, ExactClassPossibilities::Rational}};
+  return verify("loop_assignment", "g6_assign", assignment,
+                Expected{InitState::Initialized,
+                         ExactClassPossibilities::Both}) &&
+         verify("loop_continue", "g6_continue", continued,
+                Expected{InitState::Initialized,
+                         ExactClassPossibilities::Both}) &&
+         verify("loop_break", "g6_break", broken,
+                Expected{InitState::Initialized,
+                         ExactClassPossibilities::Rational}) &&
+         verify("loop_break_join", "g6_join", breakJoin,
+                Expected{InitState::Initialized,
+                         ExactClassPossibilities::Both}) &&
+         verify("loop_nested", "g6_inner", inner, std::nullopt) &&
+         verify("loop_nested", "g6_outer", outer,
+                Expected{InitState::Initialized,
+                         ExactClassPossibilities::Both}) &&
+         verify("loop_return", "g6_return", returned,
+                Expected{InitState::Initialized,
+                         ExactClassPossibilities::Both}) &&
+         verify("loop_reentry", "g6_local", reentry, std::nullopt);
+}
+
 [[nodiscard]] bool largeStressHolds(double &elapsedMs, std::size_t &sourceBytes,
                                     std::size_t &maximumLoopIterations) {
   std::string source = "function stress(Bool flag, Bool cond) -> Int64\n  x = 0\n";
@@ -1990,6 +2173,7 @@ int main() {
       !gateGDirectIfNarrowingCasesHold() ||
       !gateGResidualBranchNarrowingCasesHold() ||
       !gateGNarrowedReadAndAssignmentCasesHold() ||
+      !gateGLoopNarrowingCasesHold() ||
       !generatedCasesHold() ||
       !largeStressHolds(largeMs, largeSourceBytes, largeMaximumLoopIterations))
     return 1;

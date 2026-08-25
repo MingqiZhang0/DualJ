@@ -3291,14 +3291,21 @@ private:
             analyze(*node.children[0], SourceNormalFlow::reachable(head), true);
       else
         condition.normal = SourceNormalFlow::reachable(head);
+      auto bodyEntry = condition.normal;
+      if (node.kind == SourceSyntaxKind::While &&
+          condition.normal.reachable()) {
+        auto falseEntry = condition.normal;
+        refineDirectTypePredicateEdges(*node.children[0],
+                                       *condition.normal.environment,
+                                       bodyEntry, falseEntry);
+      }
       Effect body;
-      if (condition.normal.reachable() &&
+      if (bodyEntry.reachable() &&
           (node.kind == SourceSyntaxKind::For ||
            (condition.value.has_value() &&
             condition.value->type ==
                 SourceFlowValueType::mvm(MvmTypeKind::Bool))))
-        body = analyzeLoopBody(node, *condition.normal.environment, target,
-                               binderType);
+        body = analyzeLoopBody(node, *bodyEntry.environment, target, binderType);
       const auto back = backedge(body, target, entry, node.span);
       record_ = previousRecord;
       SourceFlowEnvironment next = entry;
@@ -3351,8 +3358,15 @@ private:
     } else {
       condition.normal = SourceNormalFlow::reachable(head);
     }
-    auto body = analyzeLoopBody(node, *condition.normal.environment, target,
-                                binderType);
+    auto bodyEntry = condition.normal;
+    auto conditionFalseExit = condition.normal;
+    if (node.kind == SourceSyntaxKind::While)
+      refineDirectTypePredicateEdges(*node.children[0],
+                                     *condition.normal.environment, bodyEntry,
+                                     conditionFalseExit);
+    Effect body;
+    if (bodyEntry.reachable())
+      body = analyzeLoopBody(node, *bodyEntry.environment, target, binderType);
     result.completeness =
         mergeCompleteness(result.completeness, body.completeness);
     // Materialize the stable pass's backedge cleanup routes. Fixed-point
@@ -3362,16 +3376,16 @@ private:
     // While terminates from the false successor after condition transfer;
     // for terminates from iterator exhaustion at the stable head.
     if (node.kind == SourceSyntaxKind::While) {
-      if (node.whileInitializer && condition.normal.reachable()) {
+      if (node.whileInitializer && conditionFalseExit.reachable()) {
         // Two-clause form: the false-exit environment drops the header
         // scope's bindings (normal loop-scope lifetime) while outer
         // bindings keep their final loop state. The ordinary form is
         // untouched (head already carries only enclosing bindings).
         result.normal = SourceNormalFlow::reachable(project(
-            *condition.normal.environment, exitDomain, node.span,
+            *conditionFalseExit.environment, exitDomain, node.span,
             SourceCleanupFlowEdgeKind::Normal));
       } else {
-        result.normal = condition.normal;
+        result.normal = std::move(conditionFalseExit);
       }
     } else {
       result.normal = SourceNormalFlow::reachable(head);

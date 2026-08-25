@@ -178,6 +178,82 @@ end
   expect(!narrowedReads.readiness.ready());
 #endif
 
+  // G6 execution termination audit (performed before running this source):
+  // - assignment: the only fallthrough changes Q to I;
+  // - continue: the state changes Q to I before every continue;
+  // - break: the first body entry exits immediately;
+  // - reentry: the induction variable increments on the only body path;
+  // - nested/shadowed: every active guard is changed to I on fallthrough.
+  // There are no hidden case/handler, return, or alternate continue paths.
+  constexpr std::string_view loopProgram = R"duj(
+function main() -> Unit
+    Rational ? Irrational assigned = sqrt(4)
+    while assigned.istype(Rational)
+        assigned = sqrt(2)
+    end
+    println(assigned.type())
+
+    Rational ? Irrational continued = sqrt(4)
+    while continued.istype(Rational)
+        continued = sqrt(2)
+        continue
+    end
+    println(continued.type())
+
+    Rational ? Irrational broken = sqrt(4)
+    while broken.istype(Rational)
+        break
+    end
+    println(broken.type())
+
+    Int64 iteration = 0
+    while iteration < 2
+        Rational ? Irrational local
+        println(local.type())
+        local = sqrt(4)
+        println(local.type())
+        iteration++
+    end
+
+    Rational ? Irrational outer = sqrt(4)
+    while outer.istype(Rational)
+        Rational ? Irrational inner = sqrt(4)
+        while inner.istype(Rational)
+            inner = sqrt(2)
+        end
+        outer = sqrt(2)
+    end
+    println(outer.type())
+
+    Rational ? Irrational shadowed = sqrt(4)
+    while shadowed.istype(Rational)
+        if true
+            Rational ? Irrational shadowed
+            println(shadowed.type())
+            shadowed = sqrt(2)
+            println(shadowed.type())
+        end
+        println(shadowed.type())
+        shadowed = sqrt(2)
+    end
+    println(shadowed.type())
+end
+)duj";
+  auto loops = runProgram(loopProgram);
+  expect(loops.analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
+#if defined(DUALJ_EXACT_ALGEBRAIC_BACKEND)
+  expect(loops.readiness.ready());
+  expect(loops.execution.isNormal());
+  expect(loops.output ==
+         "Irrational\nIrrational\nRational\n"
+         "Unclarified<Rational,Irrational>\nRational\n"
+         "Unclarified<Rational,Irrational>\nRational\nIrrational\n"
+         "Unclarified<Rational,Irrational>\nIrrational\n"
+         "Rational\nIrrational\n");
+#else
+  expect(!loops.readiness.ready());
+#endif
+
   constexpr std::string_view invalidReads[] = {
       // U remains unreadable.
       "function main() -> Unit\n  Rational ? Irrational x\n  Rational r = x\nend\n",
