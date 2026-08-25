@@ -750,6 +750,32 @@ add_custom_target(check-dualj-struct-v0-s5
 )
 
 # ---------------------------------------------------------------------------
+# F7-3I0 differential aggregate-validator oracle harness: frozen test-local
+# reference predicates vs production validators on pinned and deterministic
+# random worlds. Test infrastructure only; no production algorithm changes.
+# ---------------------------------------------------------------------------
+
+add_executable(DualJAggregateValidationEquivalenceTests EXCLUDE_FROM_ALL
+  DualJ/Source/AggregateValidationEquivalenceTest.cpp
+)
+
+target_link_libraries(DualJAggregateValidationEquivalenceTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJAggregateValidationEquivalenceTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-aggregate-validation-equivalence
+  COMMAND $<TARGET_FILE:DualJAggregateValidationEquivalenceTests>
+  DEPENDS DualJAggregateValidationEquivalenceTests
+  USES_TERMINAL
+)
+
+# ---------------------------------------------------------------------------
 # TYPE-FIRST 0.0.1 mutation sugar semantic certificates
 # ---------------------------------------------------------------------------
 
