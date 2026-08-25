@@ -1124,7 +1124,20 @@ private:
     // must already exist), so it contributes no loop locals.
     case ReferencePreparedStatement::Kind::CompoundAssign:
     case ReferencePreparedStatement::Kind::Increment:
+      return;
     case ReferencePreparedStatement::Kind::ResultHandler:
+      // A handle statement's case bodies are executable child regions of
+      // THIS loop's body: declarations inside a case body belong to the
+      // enclosing loop iteration's lexical lifetime and must be
+      // discharged at the loop back-edge / continue / break exit,
+      // exactly like If-branch locals. The case BINDER slot is not
+      // collected here: the handler itself establishes and retires it
+      // on every exit path (normal, return, break, continue), so it is
+      // its own discharge authority. Nested While statements inside a
+      // case body remain their own authority via the While case above.
+      for (const auto &resultCase : statement.resultCases)
+        for (const auto &child : resultCase->statements)
+          collectLoopLocals(child, out);
       return;
     }
     failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,

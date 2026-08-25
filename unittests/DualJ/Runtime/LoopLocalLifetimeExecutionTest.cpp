@@ -429,6 +429,282 @@ int main() {
     ok &= expect(run.final.activeDuties == 0);
   }
 
+  // -----------------------------------------------------------------
+  // D0: GENERIC loop re-entry x ResultHandler case-body lexical local
+  // lifetime. A local declared in a case body belongs to the enclosing
+  // loop iteration's lexical lifetime: the loop back-edge / continue /
+  // break discharge must cover it, so the next iteration declares into
+  // an Empty slot instead of faulting "declaration into an occupied
+  // slot". These are ordinary Int64/String programs — no Gate D
+  // semantics involved.
+  // -----------------------------------------------------------------
+
+  // Shared result producer for the D0 cases: Int64 NORMAL below the
+  // limit, String! ERROR otherwise.
+  constexpr std::string_view kProduce =
+      "function produce(Int64 value) -> Int64 ? String!\n"
+      "    if value < 0\n"
+      "        \"negative\"\n"
+      "    else\n"
+      "        value\n"
+      "    end\n"
+      "end\n"
+      "\n";
+
+  // CERT-L10 (D0 base): case-body uninitialized local + later
+  // assignment, three iterations. Before the traversal fix, iteration
+  // 1 faulted with "declaration into an occupied slot".
+  {
+    auto run = runProgram(
+        std::string(kProduce) +
+        "function main() -> Unit\n"
+        "    while Int64 i = 0; i < 3\n"
+        "        handle produce(i)\n"
+        "        case Int64 value\n"
+        "            Int64 doubled\n"
+        "            doubled = value * 2\n"
+        "            println($\"iter {i} doubled = {doubled}\")\n"
+        "        case String! error\n"
+        "            println(error)\n"
+        "        end\n"
+        "        i += 1\n"
+        "    end\n"
+        "end\n");
+    ok &= expect(run.analysis.unitStatus() ==
+                 CompilationUnitCheckStatus::Valid);
+    ok &= expect(run.readiness.ready());
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output ==
+                 "iter 0 doubled = 0\n"
+                 "iter 1 doubled = 2\n"
+                 "iter 2 doubled = 4\n");
+  }
+
+  // CERT-L11 (D0): MULTIPLE uninitialized locals in one case body; all
+  // must start fresh on every iteration.
+  {
+    auto run = runProgram(
+        std::string(kProduce) +
+        "function main() -> Unit\n"
+        "    while Int64 i = 0; i < 3\n"
+        "        handle produce(i)\n"
+        "        case Int64 value\n"
+        "            Int64 a\n"
+        "            Int64 b\n"
+        "            a = value + 1\n"
+        "            b = a * 10\n"
+        "            println($\"{a},{b}\")\n"
+        "        case String! error\n"
+        "            println(error)\n"
+        "        end\n"
+        "        i += 1\n"
+        "    end\n"
+        "end\n");
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output == "1,10\n2,20\n3,30\n");
+  }
+
+  // CERT-L12 (D0): ALTERNATING cases across iterations. Iterations 0/2
+  // enter case A, iteration 1 enters case B; the second entry into case
+  // A must not see stale occupancy from the first.
+  {
+    auto run = runProgram(
+        "function pick(Int64 i) -> Int64 ? String!\n"
+        "    if i == 1\n"
+        "        \"odd\"\n"
+        "    else\n"
+        "        i * 10\n"
+        "    end\n"
+        "end\n"
+        "\n"
+        "function main() -> Unit\n"
+        "    while Int64 i = 0; i < 3\n"
+        "        handle pick(i)\n"
+        "        case Int64 value\n"
+        "            Int64 localA\n"
+        "            localA = value + 1\n"
+        "            println($\"A {localA}\")\n"
+        "        case String! error\n"
+        "            String localB\n"
+        "            localB = error\n"
+        "            println($\"B {localB}\")\n"
+        "        end\n"
+        "        i += 1\n"
+        "    end\n"
+        "end\n");
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output == "A 1\nB odd\nA 21\n");
+  }
+
+  // CERT-L13 (D0): `continue` from inside a case body discharges the
+  // iteration's case-body locals through the loop's continue edge.
+  // The induction variable advances BEFORE the continue so the loop
+  // still terminates (continue must not skip the only i update).
+  {
+    auto run = runProgram(
+        std::string(kProduce) +
+        "function main() -> Unit\n"
+        "    while Int64 i = 0; i < 4\n"
+        "        handle produce(i)\n"
+        "        case Int64 value\n"
+        "            Int64 x\n"
+        "            x = value\n"
+        "            if x == 2\n"
+        "                i += 1\n"
+        "                continue\n"
+        "            end\n"
+        "            println($\"keep {x}\")\n"
+        "        case String! error\n"
+        "            println(error)\n"
+        "        end\n"
+        "        i += 1\n"
+        "    end\n"
+        "end\n");
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output == "keep 0\nkeep 1\nkeep 3\n");
+  }
+
+  // CERT-L14 (D0): `break` from inside a case body discharges the
+  // loop's locals through the break exit; nothing leaks afterwards.
+  {
+    auto run = runProgram(
+        std::string(kProduce) +
+        "function main() -> Unit\n"
+        "    while Int64 i = 0; i < 10\n"
+        "        handle produce(i)\n"
+        "        case Int64 value\n"
+        "            Int64 x\n"
+        "            x = value\n"
+        "            if x == 2\n"
+        "                break\n"
+        "            end\n"
+        "            println(x)\n"
+        "        case String! error\n"
+        "            println(error)\n"
+        "        end\n"
+        "        i += 1\n"
+        "    end\n"
+        "    println(\"done\")\n"
+        "end\n");
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output == "0\n1\ndone\n");
+    ok &= expect(run.final.sawFinal && run.final.activeDuties == 0);
+  }
+
+  // CERT-L15 (D0): NESTED handle inside a case body inside a loop. The
+  // inner case body's local is owned by the SAME loop iteration and
+  // must be fresh on every pass.
+  {
+    auto run = runProgram(
+        std::string(kProduce) +
+        "function main() -> Unit\n"
+        "    while Int64 i = 0; i < 2\n"
+        "        handle produce(i)\n"
+        "        case Int64 value\n"
+        "            handle produce(value)\n"
+        "            case Int64 inner\n"
+        "                Int64 local\n"
+        "                local = inner + 1\n"
+        "                println($\"inner {local}\")\n"
+        "            case String! error2\n"
+        "                println(error2)\n"
+        "            end\n"
+        "        case String! error\n"
+        "            println(error)\n"
+        "        end\n"
+        "        i += 1\n"
+        "    end\n"
+        "end\n");
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output == "inner 1\ninner 2\n");
+  }
+
+  // CERT-L16 (D0): nested loop inside a case body manages its OWN
+  // locals (ownership boundary); the case body's own local is the outer
+  // loop's responsibility.
+  {
+    auto run = runProgram(
+        std::string(kProduce) +
+        "function main() -> Unit\n"
+        "    while Int64 i = 0; i < 2\n"
+        "        handle produce(i)\n"
+        "        case Int64 value\n"
+        "            Int64 base\n"
+        "            base = value * 10\n"
+        "            while Int64 j = 0; j < 2\n"
+        "                Int64 inner\n"
+        "                inner = base + j\n"
+        "                println($\"i{i} j{j} = {inner}\")\n"
+        "                j += 1\n"
+        "            end\n"
+        "        case String! error\n"
+        "            println(error)\n"
+        "        end\n"
+        "        i += 1\n"
+        "    end\n"
+        "end\n");
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output ==
+                 "i0 j0 = 0\ni0 j1 = 1\ni1 j0 = 10\ni1 j1 = 11\n");
+  }
+
+  // CERT-L17 (D0): heap-backed String case-body local: one cleanup per
+  // back-edge, zero live payloads/duties at teardown (no leak, no
+  // double retirement).
+  {
+    auto run = runProgram(
+        std::string(kProduce) +
+        "function main() -> Unit\n"
+        "    while Int64 i = 0; i < 3\n"
+        "        handle produce(i)\n"
+        "        case Int64 value\n"
+        "            String s\n"
+        "            s = $\"v{value}\"\n"
+        "            println(s)\n"
+        "        case String! error\n"
+        "            println(error)\n"
+        "        end\n"
+        "        i += 1\n"
+        "    end\n"
+        "end\n");
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output == "v0\nv1\nv2\n");
+    ok &= expect(countTrace(run, ReferenceTraceEventKind::Cleanup) == 3);
+    ok &= expect(run.final.sawFinal);
+    ok &= expect(run.final.liveStrings == 0);
+    ok &= expect(run.final.activeDuties == 0);
+  }
+
+  // CERT-L18 (D0): `return` from inside a case body inside a loop: the
+  // Return outcome skips the loop back-edge discharge; frame teardown
+  // is the single cleanup authority for the String local.
+  {
+    auto run = runProgram(
+        std::string(kProduce) +
+        "function f() -> Unit\n"
+        "    while Int64 i = 0; i < 10\n"
+        "        handle produce(i)\n"
+        "        case Int64 value\n"
+        "            String s\n"
+        "            s = \"hello\"\n"
+        "            return\n"
+        "        case String! error\n"
+        "            println(error)\n"
+        "        end\n"
+        "        i += 1\n"
+        "    end\n"
+        "end\n"
+        "\n"
+        "function main() -> Unit\n"
+        "    f()\n"
+        "end\n");
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(countTrace(run, ReferenceTraceEventKind::Cleanup) == 1);
+    ok &= expect(run.final.sawFinal);
+    ok &= expect(run.final.liveStrings == 0);
+    ok &= expect(run.final.activeDuties == 0);
+  }
+
   if (!ok)
     return 1;
   std::cout << "LOOP_LOCAL_LIFETIME_EXECUTION_PASS assertions="
