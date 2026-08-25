@@ -570,6 +570,87 @@ end
   return true;
 }
 
+// Gate G1: dedicated stable-binding type observation syntax. The receiver
+// look is intentionally not a method call and Unclarified<...> is contextual
+// pattern syntax only.
+[[nodiscard]] bool typeObservationSyntaxTestsHold() {
+  auto fail = [](std::string_view point) {
+    std::cerr << "TYPE_OBSERVATION_SYNTAX_FAIL point=" << point << '\n';
+    return false;
+  };
+  const auto parsed = parseDualJSource(R"duj(function f() -> Unit
+    Rational ? Irrational x
+    println(x.type())
+    x.istype(Rational)
+    x.istype(Irrational)
+    x.istype(Unclarified)
+    x.istype(Unclarified<>)
+    x.istype(Unclarified<Rational, Irrational>)
+    x.istype(Unclarified<Irrational, Rational>)
+end
+)duj");
+  if (!parsed.complete() || parsed.roots.size() != 1)
+    return fail("positive-parse");
+  const auto &body = *parsed.roots.front()->children.front();
+  if (body.children.size() != 8 ||
+      body.children[1]->kind != SourceSyntaxKind::Call ||
+      body.children[1]->children.size() != 1 ||
+      body.children[1]->children.front()->kind !=
+          SourceSyntaxKind::TypeObservation)
+    return fail("positive-shape");
+  for (std::size_t index = 2; index < body.children.size(); ++index) {
+    const auto &predicate = *body.children[index];
+    if (predicate.kind != SourceSyntaxKind::TypePredicate ||
+        predicate.children.size() != 1 ||
+        predicate.children.front()->kind != SourceSyntaxKind::Identifier ||
+        !predicate.typePattern.has_value())
+      return fail("predicate-shape");
+  }
+  if (body.children[2]->typePattern->kind !=
+          SourceTypePatternKind::Concrete ||
+      body.children[4]->typePattern->kind !=
+          SourceTypePatternKind::UnclarifiedFamily ||
+      body.children[5]->typePattern->kind !=
+          SourceTypePatternKind::UnclarifiedFamily ||
+      body.children[6]->typePattern->kind !=
+          SourceTypePatternKind::UnclarifiedExactDomain ||
+      body.children[6]->typePattern->domainMembers.size() != 2 ||
+      body.children[7]->typePattern->domainMembers.front().spelling !=
+          "Irrational")
+    return fail("pattern-shape");
+
+  struct Negative {
+    std::string_view source;
+    SourceSyntaxDiagnosticKind diagnostic;
+  };
+  constexpr Negative negatives[] = {
+      {"function f() -> Unit\n  foo().type()\nend\n",
+       SourceSyntaxDiagnosticKind::InvalidTypeObservationReceiver},
+      {"function f() -> Unit\n  Int64 x = 1\n  x.type(1)\nend\n",
+       SourceSyntaxDiagnosticKind::InvalidTypeObservationArity},
+      {"function f() -> Unit\n  Int64 x = 1\n  x.istype()\nend\n",
+       SourceSyntaxDiagnosticKind::InvalidTypeObservationPattern},
+      {"function f() -> Unit\n  Int64 x = 1\n  x.istype(Unclarified<Rational)\nend\n",
+       SourceSyntaxDiagnosticKind::InvalidTypeObservationPattern},
+  };
+  for (const auto &test : negatives) {
+    const auto negative = parseDualJSource(test.source);
+    bool found = false;
+    for (const auto &diagnostic : negative.diagnostics)
+      found = found || diagnostic.kind == test.diagnostic;
+    if (negative.complete() || !found)
+      return fail("negative-diagnostic");
+  }
+
+  // No general method system and no generic TypeExpr/declaration syntax.
+  for (const auto source : {
+           "function f() -> Unit\n  Int64 x = 1\n  x.foo()\nend\n",
+           "function f() -> Unit\n  Unclarified<Rational, Irrational> x\nend\n"})
+    if (parseDualJSource(source).complete())
+      return fail("surface-boundary");
+  return true;
+}
+
 [[nodiscard]] bool structDeclarationTestsHold() {
   const auto parsed = parseDualJSource(R"duj(struct Position
   Float64 x, y, z
@@ -1145,6 +1226,7 @@ int main() {
       !typedDeclarationTestsHold() || !structDeclarationTestsHold() ||
       !colonDeclarationRemovalTestsHold() || !mutationSugarTestsHold() ||
       !exactClassDeclarationTestsHold() ||
+      !typeObservationSyntaxTestsHold() ||
       !parameterGrammarTestsHold() || !multilineDelimitedLayoutTestsHold() ||
       !numericErgonomicsSyntaxTestsHold() || !elseifSyntaxTestsHold())
     return 1;

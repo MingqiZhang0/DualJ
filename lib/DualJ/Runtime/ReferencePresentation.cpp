@@ -106,6 +106,21 @@ presentRuntimeValue(const RuntimeValueStore &store,
     return std::nullopt;
 #endif
   }
+  case semantics::BuiltinTypeKind::TypeInfo: {
+    const auto *descriptor = store.typeInfo(value);
+    if (descriptor == nullptr ||
+        !semantics::isObservedTypeWellFormed(descriptor->observed))
+      return std::nullopt;
+    if (descriptor->observed.kind ==
+        semantics::ObservedType::Kind::Unclarified)
+      return std::string("Unclarified<Rational,Irrational>");
+    const auto builtin = descriptor->observed.concrete->asBuiltin();
+    if (builtin == semantics::BuiltinTypeKind::Rational)
+      return std::string("Rational");
+    if (builtin == semantics::BuiltinTypeKind::Irrational)
+      return std::string("Irrational");
+    return std::nullopt;
+  }
   case semantics::BuiltinTypeKind::VectorFloat64:
     // Not printable in v0.
     return std::nullopt;

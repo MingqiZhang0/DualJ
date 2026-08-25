@@ -69,6 +69,25 @@ RuntimeValueStore::string(RuntimeValueInstanceId value) const {
   return stored == nullptr ? nullptr : stored->get();
 }
 
+RuntimeValueInstanceId
+RuntimeValueStore::mintTypeInfo(semantics::ObservedType observed) {
+  const RuntimeValueInstanceId id{nextId_++};
+  values_.emplace(
+      id.value(),
+      StoredValue{semantics::SemanticType::builtin(
+                      semantics::BuiltinTypeKind::TypeInfo),
+                  RuntimeTypeInfoPayload{observed}});
+  return id;
+}
+
+const RuntimeTypeInfoPayload *
+RuntimeValueStore::typeInfo(RuntimeValueInstanceId value) const {
+  const auto found = values_.find(value.value());
+  if (found == values_.end())
+    return nullptr;
+  return std::get_if<RuntimeTypeInfoPayload>(&found->second.payload);
+}
+
 std::optional<RuntimeValueInstanceId> RuntimeValueStore::mintExactReal(
     semantics::SemanticType type,
     std::shared_ptr<const RuntimeExactRealPayload> payload) {
@@ -174,6 +193,10 @@ RuntimeValueStore::copyValueRecursive(RuntimeValueInstanceId source) {
   if (const auto *scalarPayload =
           std::get_if<RuntimeScalarPayload>(&stored.payload)) {
     return mintScalar(stored.type, *scalarPayload);
+  }
+  if (const auto *typeInfoPayload =
+          std::get_if<RuntimeTypeInfoPayload>(&stored.payload)) {
+    return mintTypeInfo(typeInfoPayload->observed);
   }
   // String v0 is a MOVE value: the frozen Copy law has no String copy,
   // and a Copy of a String source fails closed instead of fabricating

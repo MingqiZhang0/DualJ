@@ -35,6 +35,11 @@ enum class BuiltinTypeKind : std::uint8_t {
   // over them.
   Rational,
   Irrational,
+  // Gate G: compiler-created immutable observation descriptor. There is no
+  // source TypeExpr spelling for this builtin in Gate G; only x.type() can
+  // produce a value. The descriptor carries structured ObservedType identity,
+  // never presentation text.
+  TypeInfo,
   // Approximation Gate (0.0.2): IEEE-754 binary32. A genuine scalar
   // semantic type — NOT a DualJ Rational (a finite binary float is
   // mathematically rational, but semantic type identity is not
@@ -93,6 +98,7 @@ builtinTypeSemantics(BuiltinTypeKind type) {
   case BuiltinTypeKind::Float32:
   case BuiltinTypeKind::Int64:
   case BuiltinTypeKind::Bool:
+  case BuiltinTypeKind::TypeInfo:
     return TypeSemantics{AssignmentMode::Copy, false};
 
   case BuiltinTypeKind::VectorFloat64:

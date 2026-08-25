@@ -1551,6 +1551,99 @@ private:
         continue;
       }
       const auto field = take();
+      const bool observationName =
+          field.text == "type" || field.text == "istype";
+      if (observationName && accept(SourceTokenKind::LeftParen)) {
+        const bool stableBinding =
+            base->kind == SourceSyntaxKind::Identifier ||
+            base->kind == SourceSyntaxKind::MathematicalVariable;
+        if (!stableBinding)
+          error(SourceSyntaxDiagnosticKind::InvalidTypeObservationReceiver,
+                base->span,
+                "type()/istype() require a stable lexical binding receiver");
+
+        auto observation = node(
+            field.text == "type" ? SourceSyntaxKind::TypeObservation
+                                 : SourceSyntaxKind::TypePredicate,
+            joined(base->span.begin, field.span.end), field.text);
+        observation->nameSpan = field.span;
+        observation->children.push_back(std::move(base));
+
+        if (field.text == "type") {
+          if (!is(SourceTokenKind::RightParen)) {
+            error(SourceSyntaxDiagnosticKind::InvalidTypeObservationArity,
+                  here().span, "type() accepts no arguments");
+            while (!is(SourceTokenKind::RightParen) &&
+                   !is(SourceTokenKind::EndOfFile) && !lineBoundary())
+              take();
+          }
+        } else {
+          SourceTypePatternSyntax pattern;
+          pattern.span = here().span;
+          if (!is(SourceTokenKind::Identifier)) {
+            error(SourceSyntaxDiagnosticKind::InvalidTypeObservationPattern,
+                  here().span,
+                  "istype() requires one static type-observation pattern");
+            while (!is(SourceTokenKind::RightParen) &&
+                   !is(SourceTokenKind::EndOfFile) && !lineBoundary())
+              take();
+          } else {
+            const auto head = take();
+            pattern.span = head.span;
+            if (head.text != "Unclarified") {
+              pattern.kind = SourceTypePatternKind::Concrete;
+              pattern.concrete =
+                  SourceTypeReferenceSyntax{head.text, head.span};
+            } else if (!accept(SourceTokenKind::Less)) {
+              pattern.kind = SourceTypePatternKind::UnclarifiedFamily;
+            } else if (accept(SourceTokenKind::Greater)) {
+              pattern.kind = SourceTypePatternKind::UnclarifiedFamily;
+              pattern.span.end = before().span.end;
+            } else {
+              pattern.kind = SourceTypePatternKind::UnclarifiedExactDomain;
+              while (true) {
+                if (!is(SourceTokenKind::Identifier)) {
+                  error(SourceSyntaxDiagnosticKind::InvalidTypeObservationPattern,
+                        here().span,
+                        "expected a type name in Unclarified<...>");
+                  break;
+                }
+                const auto member = take();
+                pattern.domainMembers.push_back(
+                    SourceTypeReferenceSyntax{member.text, member.span});
+                pattern.span.end = member.span.end;
+                if (!accept(SourceTokenKind::Comma))
+                  break;
+              }
+              if (accept(SourceTokenKind::Greater))
+                pattern.span.end = before().span.end;
+              else
+                error(SourceSyntaxDiagnosticKind::InvalidTypeObservationPattern,
+                      here().span,
+                      "Unclarified<...> is missing its closing '>'");
+            }
+            observation->typePattern = std::move(pattern);
+            if (accept(SourceTokenKind::Comma)) {
+              error(SourceSyntaxDiagnosticKind::InvalidTypeObservationArity,
+                    before().span,
+                    "istype() accepts exactly one static pattern");
+              while (!is(SourceTokenKind::RightParen) &&
+                     !is(SourceTokenKind::EndOfFile) && !lineBoundary())
+                take();
+            }
+          }
+        }
+
+        if (accept(SourceTokenKind::RightParen))
+          observation->span.end = before().span.end;
+        else
+          error(SourceSyntaxDiagnosticKind::InvalidTypeObservationArity,
+                here().span, "expected ')' after type observation");
+        base = stableBinding
+                   ? std::move(observation)
+                   : node(SourceSyntaxKind::Error, observation->span);
+        continue;
+      }
       auto access = node(SourceSyntaxKind::FieldAccess,
                          joined(base->span.begin, field.span.end), field.text);
       access->nameSpan = field.span;

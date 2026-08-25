@@ -1,0 +1,16 @@
+function main() -> Unit
+    Rational ? Irrational x
+    println(x.type())
+    println(x.istype(Unclarified))
+    println(x.istype(Unclarified<>))
+    println(x.istype(Unclarified<Rational, Irrational>))
+    println(x.istype(Unclarified<Irrational, Rational>))
+    println(x.istype(Rational))
+    x = sqrt(4)
+    println(x.type())
+    println(x.istype(Rational))
+    println(x.istype(Unclarified))
+    x = sqrt(2)
+    println(x.type())
+    println(x.istype(Irrational))
+end

@@ -130,6 +130,10 @@ struct ReferencePreparedExpression {
     Print,
     InterpolatedString,
     Approx,
+    // Gate G dedicated stable-binding typestate intrinsics. These observe a
+    // slot without executing a Read expression.
+    TypeObservation,
+    TypePredicate,
   };
   Kind kind = Kind::Unit;
 
@@ -143,6 +147,11 @@ struct ReferencePreparedExpression {
 
   // Read
   std::size_t readSlot = 0;
+
+  // TypeObservation / TypePredicate
+  std::size_t observeSlot = 0;
+  std::optional<semantics::DeclaredExactClassDomain> observationDomain;
+  std::optional<semantics::TypePattern> typePattern;
 
   // Unary
   std::unique_ptr<ReferencePreparedExpression> unaryOperand;

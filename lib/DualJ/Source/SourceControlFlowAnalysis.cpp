@@ -18,6 +18,7 @@
 #include "DualJ/Source/SourceFieldRead.h"
 #include "DualJ/Source/SourceNominalConstruction.h"
 #include "DualJ/Source/SourceProgramTypeContext.h"
+#include "DualJ/Source/TypeObservation.h"
 
 namespace dualj::source {
 using namespace semantics;
@@ -1289,6 +1290,10 @@ private:
       if (demanded && result.normal.reachable())
         result.value = Value{SourceFlowValueType::unit(), std::nullopt};
       break;
+    case SourceSyntaxKind::TypeObservation:
+    case SourceSyntaxKind::TypePredicate:
+      result = analyzeTypeObservation(node, std::move(incoming));
+      break;
     case SourceSyntaxKind::CompoundAssignment:
       result = analyzeCompoundAssignment(node, std::move(incoming));
       if (demanded && result.normal.reachable())
@@ -1478,6 +1483,57 @@ private:
                          fact->ownership == SourceOwnershipFlowState::Owned,
                          false, fact->capabilityValidity,
                          std::move(witness)};
+    return result;
+  }
+
+  [[nodiscard]] Effect analyzeTypeObservation(const SourceSyntaxNode &node,
+                                              SourceNormalFlow incoming) {
+    Effect result;
+    result.normal = std::move(incoming);
+    if (node.children.size() != 1 ||
+        (node.children.front()->kind != SourceSyntaxKind::Identifier &&
+         node.children.front()->kind !=
+             SourceSyntaxKind::MathematicalVariable)) {
+      diagnose(SourceControlFlowDiagnosticKind::InvalidTypeObservation,
+               node.span,
+               "type observation requires one stable lexical binding");
+      result.completeness = SourceFlowCompleteness::Invalid;
+      return result;
+    }
+    const auto &root = *node.children.front();
+    const auto *use = resolution(root, SourceLexicalUseKind::Identifier);
+    if (use == nullptr || !use->binding.has_value()) {
+      diagnose(SourceControlFlowDiagnosticKind::InvalidTypeObservation,
+               root.span, "type observation binding is unresolved");
+      result.completeness = SourceFlowCompleteness::Invalid;
+      return result;
+    }
+    const auto fact = find(*result.normal.environment, *use->binding);
+    if (!fact.has_value() || !fact->core.declaredDomain.has_value()) {
+      diagnose(SourceControlFlowDiagnosticKind::InvalidTypeObservation,
+               root.span,
+               "type observation requires a persistent exact-classification binding",
+               *use->binding);
+      result.completeness = SourceFlowCompleteness::Invalid;
+      return result;
+    }
+    if (node.kind == SourceSyntaxKind::TypePredicate) {
+      if (!node.typePattern.has_value() ||
+          !resolveTypeObservationPattern(*node.typePattern).has_value()) {
+        diagnose(SourceControlFlowDiagnosticKind::InvalidTypeObservation,
+                 node.typePattern.has_value() ? node.typePattern->span
+                                              : node.span,
+                 "istype() pattern is not a supported static type pattern",
+                 *use->binding);
+        result.completeness = SourceFlowCompleteness::Invalid;
+        return result;
+      }
+      result.value = Value{SourceFlowValueType::mvm(MvmTypeKind::Bool),
+                           std::nullopt};
+      return result;
+    }
+    result.value = Value{SourceFlowValueType::mvm(MvmTypeKind::TypeInfo),
+                         std::nullopt};
     return result;
   }
 

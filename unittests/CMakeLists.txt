@@ -1320,3 +1320,23 @@ if(DUALJ_EXACT_ALGEBRAIC_BACKEND)
     USES_TERMINAL
   )
 endif()
+
+# Gate G1+: typestate observation is backend-independent source semantics.
+# Backend-ON additionally executes the exact payload states; backend-OFF
+# certifies the unchanged fail-closed readiness boundary.
+add_executable(DualJTypeObservationExecutionTests EXCLUDE_FROM_ALL
+  DualJ/Runtime/TypeObservationExecutionTest.cpp
+)
+
+target_link_libraries(DualJTypeObservationExecutionTests
+  PRIVATE
+    DualJReferenceRuntime
+)
+
+target_compile_features(DualJTypeObservationExecutionTests PRIVATE cxx_std_20)
+
+add_custom_target(check-dualj-type-observation
+  COMMAND $<TARGET_FILE:DualJTypeObservationExecutionTests>
+  DEPENDS DualJTypeObservationExecutionTests
+  USES_TERMINAL
+)

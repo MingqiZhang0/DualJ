@@ -55,6 +55,7 @@ isPrintableV0(semantics::SemanticType type) {
   case semantics::BuiltinTypeKind::Float32:
   case semantics::BuiltinTypeKind::Rational:
   case semantics::BuiltinTypeKind::Irrational:
+  case semantics::BuiltinTypeKind::TypeInfo:
     return true;
   case semantics::BuiltinTypeKind::VectorFloat64:
     return false;

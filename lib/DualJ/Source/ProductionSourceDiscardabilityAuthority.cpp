@@ -22,9 +22,14 @@ SourceDiscardabilityDecision ProductionSourceDiscardabilityAuthority::query(
     return SourceDiscardabilityDecision::Allowed;
   case semantics::BuiltinTypeKind::Rational:
   case semantics::BuiltinTypeKind::Irrational:
-    // Numeric classification classes are Copy scalars with no cleanup
-    // obligation: discardability follows the Int64/Float64 precedent.
+  case semantics::BuiltinTypeKind::TypeInfo:
+    // Exact classes and compiler-created TypeInfo descriptors are Copy values
+    // with no cleanup obligation, so discarding their independent results is
+    // mechanically complete.
     return SourceDiscardabilityDecision::Allowed;
+  case semantics::BuiltinTypeKind::Float32:
+    // Preserve the pre-Gate-G fail-closed approximation boundary.
+    return SourceDiscardabilityDecision::Unknown;
   case semantics::BuiltinTypeKind::VectorFloat64:
     // A vector result is not a scalar result; outside the deferred gap.
     return SourceDiscardabilityDecision::Unknown;

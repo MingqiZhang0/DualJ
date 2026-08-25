@@ -288,6 +288,7 @@ enum class SourceControlFlowDiagnosticKind : std::uint8_t {
   // flow owns these canonical diagnostics; the result producer never
   // re-emits them.
   FieldProjectionUnavailable,
+  InvalidTypeObservation,
   AnalysisIncomplete,
   // DualJ PARAM-BOUNDARY-SURFACE: the call site consumes a caller-
   // visible named source without the required `consuming`

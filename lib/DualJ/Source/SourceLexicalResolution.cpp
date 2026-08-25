@@ -741,6 +741,8 @@ private:
     case SourceSyntaxKind::Unary:
     case SourceSyntaxKind::Binary:
     case SourceSyntaxKind::FieldAccess:
+    case SourceSyntaxKind::TypeObservation:
+    case SourceSyntaxKind::TypePredicate:
       // FieldAccess: only the BASE expression is a source expression;
       // the field name is a field designator (never a lexical binding).
       for (const auto& child : node.children)

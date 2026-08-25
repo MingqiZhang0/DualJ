@@ -5,6 +5,7 @@
 #include "DualJ/Source/NumericLiteral.h"
 #include "DualJ/Source/OutputIntrinsics.h"
 #include "DualJ/Source/SourceFieldRead.h"
+#include "DualJ/Source/TypeObservation.h"
 
 #include <algorithm>
 
@@ -179,6 +180,7 @@ public:
       case semantics::BuiltinTypeKind::Float64:
       case semantics::BuiltinTypeKind::Float32:
       case semantics::BuiltinTypeKind::Bool:
+      case semantics::BuiltinTypeKind::TypeInfo:
         return semantics::builtinTypeSemantics(*builtin);
       case semantics::BuiltinTypeKind::VectorFloat64:
         return std::nullopt;
@@ -272,6 +274,9 @@ public:
         case semantics::BuiltinTypeKind::Float32:
         case semantics::BuiltinTypeKind::Bool:
           continue;
+        case semantics::BuiltinTypeKind::TypeInfo:
+          supported = false;
+          break;
         case semantics::BuiltinTypeKind::VectorFloat64:
           supported = false;
           break;
@@ -1181,6 +1186,7 @@ private:
       case semantics::BuiltinTypeKind::String:
       case semantics::BuiltinTypeKind::Rational:
       case semantics::BuiltinTypeKind::Irrational:
+      case semantics::BuiltinTypeKind::TypeInfo:
         failPreparation(
             ReferenceUnsupportedReasonKind::UnsupportedPrimitiveOperation,
             "compound assignment has no authorized arithmetic for this type");
@@ -1402,6 +1408,9 @@ private:
     case SourceSyntaxKind::Identifier:
     case SourceSyntaxKind::MathematicalVariable:
       return prepareRead(node);
+    case SourceSyntaxKind::TypeObservation:
+    case SourceSyntaxKind::TypePredicate:
+      return prepareTypeObservation(node);
     case SourceSyntaxKind::Unary:
       return prepareUnary(node);
     case SourceSyntaxKind::Binary:
@@ -1464,6 +1473,45 @@ private:
                       "expression TypeSemantics unavailable");
     expression->semantics = *semantics;
     return expression;
+  }
+
+  [[nodiscard]] std::unique_ptr<ReferencePreparedExpression>
+  prepareTypeObservation(const SourceSyntaxNode &node) {
+    if (node.children.size() != 1)
+      failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
+                      "type observation lacks its stable binding root");
+    const auto &root = *node.children.front();
+    const auto *use = resolution(root.span, SourceLexicalUseKind::Identifier);
+    if (use == nullptr || !use->binding.has_value())
+      failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
+                      "type observation binding resolution is unavailable");
+    const auto slot = slotOfBinding(*use->binding);
+    if (!domain_[slot].declaredDomain.has_value())
+      failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
+                      "type observation receiver has no declared domain");
+    auto expression = std::make_unique<ReferencePreparedExpression>();
+    expression->observeSlot = slot;
+    expression->observationDomain = domain_[slot].declaredDomain;
+    if (node.kind == SourceSyntaxKind::TypePredicate) {
+      if (!node.typePattern.has_value())
+        failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
+                        "istype() has no static pattern");
+      expression->typePattern =
+          resolveTypeObservationPattern(*node.typePattern);
+      if (!expression->typePattern.has_value())
+        failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
+                        "istype() static pattern is invalid");
+      expression->kind = ReferencePreparedExpression::Kind::TypePredicate;
+      expression->type = semantics::FunctionResultValueType::mvm(
+          semantics::BuiltinTypeKind::Bool);
+      return finish(std::move(expression),
+                    semantics::BuiltinTypeKind::Bool);
+    }
+    expression->kind = ReferencePreparedExpression::Kind::TypeObservation;
+    expression->type = semantics::FunctionResultValueType::mvm(
+        semantics::BuiltinTypeKind::TypeInfo);
+    return finish(std::move(expression),
+                  semantics::BuiltinTypeKind::TypeInfo);
   }
 
   [[nodiscard]] std::unique_ptr<ReferencePreparedExpression>
@@ -1677,6 +1725,7 @@ private:
     // operand ever escapes BOTH gates; keep preparation total if so.
     case semantics::BuiltinTypeKind::Rational:
     case semantics::BuiltinTypeKind::Irrational:
+    case semantics::BuiltinTypeKind::TypeInfo:
       failPreparation(ReferenceUnsupportedReasonKind::UnsupportedPrimitiveOperation,
                       "classification-class arithmetic is not executable in v0");
     // Defensive: the flow authority already rejects String operators as

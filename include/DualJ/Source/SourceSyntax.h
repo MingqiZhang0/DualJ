@@ -157,6 +157,12 @@ enum class SourceSyntaxDiagnosticKind : std::uint8_t {
   // duplicated classes or non-classification types - is rejected here;
   // `?` never becomes a general union/expression grammar.
   InvalidExactClassDomain,
+  // Gate G: receiver-looking type()/istype() are dedicated stable-binding
+  // intrinsics. These diagnostics never authorize a general method or generic
+  // TypeExpr grammar.
+  InvalidTypeObservationReceiver,
+  InvalidTypeObservationArity,
+  InvalidTypeObservationPattern,
 };
 
 struct SourceSyntaxDiagnostic {
@@ -173,6 +179,22 @@ struct SourceLexResult {
 struct SourceTypeReferenceSyntax {
   std::string spelling;
   SourceSpan span;
+};
+
+enum class SourceTypePatternKind : std::uint8_t {
+  Concrete,
+  UnclarifiedFamily,
+  UnclarifiedExactDomain,
+};
+
+// Gate G contextual istype() pattern syntax. This is deliberately separate
+// from SourceTypeReferenceSyntax/TypeExpr: angle brackets are accepted only
+// while parsing the Unclarified observation family inside istype().
+struct SourceTypePatternSyntax {
+  SourceTypePatternKind kind = SourceTypePatternKind::Concrete;
+  SourceSpan span;
+  std::optional<SourceTypeReferenceSyntax> concrete;
+  std::vector<SourceTypeReferenceSyntax> domainMembers;
 };
 
 enum class SourceResultAlternativeRole : std::uint8_t {
@@ -255,6 +277,11 @@ enum class SourceSyntaxKind : std::uint8_t {
   // It is NOT a general union TypeExpr and never enters expression
   // position.
   ExactClassDeclaration,
+  // Gate G dedicated stable-binding intrinsics. children[0] is the binding
+  // root syntax; TypePredicate additionally carries typePattern. Neither is a
+  // FieldAccess or Call and neither enables general receiver dispatch.
+  TypeObservation,
+  TypePredicate,
   // TYPE-FIRST 0.0.1 mutation sugar. Statement-only forms whose outward
   // result is Unit: one existing initialized assignable binding target,
   // one underlying frozen operator, one assignment-back.
@@ -349,6 +376,9 @@ struct SourceSyntaxNode {
   // canonical declared domain {Rational, Irrational} is established by
   // the semantic layer, never re-derived from spelling downstream.
   std::optional<SourceTypeReferenceSyntax> domainType;
+  // TypePredicate only: contextual static pattern syntax. It is never an
+  // expression child and therefore can never resolve to a runtime binding.
+  std::optional<SourceTypePatternSyntax> typePattern;
   // Function: the complete dedicated result contract.  The legacy
   // resultType projection is populated only for a one-alternative NORMAL
   // contract so existing single-result consumers remain exact.

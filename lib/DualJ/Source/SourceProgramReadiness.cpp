@@ -73,6 +73,9 @@ classifySourceProgramDiagnostic(SourceSyntaxDiagnosticKind kind) {
   // source error: the spelling contradicts the dedicated declaration
   // grammar (the only domain is Rational ? Irrational).
   case SourceSyntaxDiagnosticKind::InvalidExactClassDomain:
+  case SourceSyntaxDiagnosticKind::InvalidTypeObservationReceiver:
+  case SourceSyntaxDiagnosticKind::InvalidTypeObservationArity:
+  case SourceSyntaxDiagnosticKind::InvalidTypeObservationPattern:
     return SourceProgramDiagnosticDisposition::SourceInvalid;
   }
   // TD-02 closure: every classifier switch is intentionally exhaustive with
@@ -155,6 +158,7 @@ classifySourceProgramDiagnostic(SourceDiagnosticKind kind) {
   // Struct v0 Closure S2: unknown field / invalid projection — a source
   // defect, not a capability gap.
   case SourceDiagnosticKind::FieldProjectionUnavailable:
+  case SourceDiagnosticKind::InvalidTypeObservation:
   case SourceDiagnosticKind::DuplicateResultAlternative:
   case SourceDiagnosticKind::ResultAlternativeTypeMismatch:
   case SourceDiagnosticKind::UnresolvedResultAlternatives:

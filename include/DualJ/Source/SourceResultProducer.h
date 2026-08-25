@@ -95,6 +95,7 @@ enum class SourceDiagnosticKind : std::uint8_t {
   // non-nominal root, unknown field, invalid nested projection). The
   // flow owns this diagnostic; the evaluator never duplicates it.
   FieldProjectionUnavailable,
+  InvalidTypeObservation,
   AnalysisIncomplete,
   // DualJ PARAM-BOUNDARY-SURFACE: the call site consumes a caller-
   // visible named source without the required `consuming`

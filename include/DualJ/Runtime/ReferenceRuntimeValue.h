@@ -2,6 +2,7 @@
 #define DUALJ_RUNTIME_REFERENCERUNTIMEVALUE_H
 
 #include "DualJ/Semantics/SemanticTypes.h"
+#include "DualJ/Semantics/TypeObservation.h"
 #include "DualJ/Runtime/ExactAlgebraicValue.h"
 
 #include <cstdint>
@@ -133,6 +134,10 @@ public:
 struct ExactValueConstructionResult;
 struct ExactForkCommitResult;
 
+struct RuntimeTypeInfoPayload {
+  semantics::ObservedType observed;
+};
+
 class RuntimeValueStore {
 public:
   RuntimeValueStore() = default;
@@ -152,6 +157,11 @@ public:
   [[nodiscard]] RuntimeValueInstanceId
   mintString(semantics::SemanticType type, std::string bytes);
 
+  // Gate G: compiler-owned immutable TypeInfo descriptor. The observed
+  // binding remains untouched; this mints only the result of x.type().
+  [[nodiscard]] RuntimeValueInstanceId
+  mintTypeInfo(semantics::ObservedType observed);
+
   [[nodiscard]] bool contains(RuntimeValueInstanceId value) const;
 
   // Returns nullptr when the value is unknown or is not a scalar.
@@ -165,6 +175,9 @@ public:
   // Returns nullptr when the value is unknown or is not a String.
   [[nodiscard]] const RuntimeStringPayload *
   string(RuntimeValueInstanceId value) const;
+
+  [[nodiscard]] const RuntimeTypeInfoPayload *
+  typeInfo(RuntimeValueInstanceId value) const;
 
   // Returns nullptr when the value is unknown or is not an exact real.
   [[nodiscard]] const RuntimeExactRealPayload *
@@ -265,6 +278,7 @@ private:
     std::variant<std::monostate, RuntimeScalarPayload,
                  std::shared_ptr<const RuntimeAggregateValue>,
                  std::shared_ptr<const RuntimeStringPayload>,
+                 RuntimeTypeInfoPayload,
                  std::shared_ptr<const RuntimeExactRealPayload>>
         payload;
   };

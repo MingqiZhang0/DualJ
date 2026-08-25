@@ -60,6 +60,7 @@ isApproximableExactV0(semantics::SemanticType type) {
   case semantics::BuiltinTypeKind::Float32:
   case semantics::BuiltinTypeKind::Bool:
   case semantics::BuiltinTypeKind::String:
+  case semantics::BuiltinTypeKind::TypeInfo:
   case semantics::BuiltinTypeKind::VectorFloat64:
     return false;
   }

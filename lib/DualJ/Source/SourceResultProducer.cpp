@@ -19,6 +19,7 @@
 #include "DualJ/Source/SourceResultInstantiation.h"
 #include "DualJ/Source/SourceNominalConstruction.h"
 #include "DualJ/Source/StructuredControlAssignmentSummary.h"
+#include "DualJ/Source/TypeObservation.h"
 
 namespace dualj::source {
 using namespace semantics;
@@ -684,6 +685,9 @@ private:
         break;
       case SourceControlFlowDiagnosticKind::FieldProjectionUnavailable:
         kind = SourceDiagnosticKind::FieldProjectionUnavailable;
+        break;
+      case SourceControlFlowDiagnosticKind::InvalidTypeObservation:
+        kind = SourceDiagnosticKind::InvalidTypeObservation;
         break;
       case SourceControlFlowDiagnosticKind::EnvironmentDomainMismatch:
       case SourceControlFlowDiagnosticKind::EnvironmentTypeMismatch:
@@ -2768,6 +2772,9 @@ private:
       return analyzeVariableDeclaration(node, demanded, reachable, frame);
     case SourceSyntaxKind::ExactClassDeclaration:
       return analyzeExactClassDeclaration(node, demanded, reachable, frame);
+    case SourceSyntaxKind::TypeObservation:
+    case SourceSyntaxKind::TypePredicate:
+      return analyzeTypeObservation(node, demanded, reachable, frame);
     case SourceSyntaxKind::CompoundAssignment:
       return analyzeCompoundAssignment(node, demanded, reachable, frame);
     case SourceSyntaxKind::IncrementStatement:
@@ -4801,6 +4808,68 @@ private:
       return effect;
     }
     return valueEffect(*concrete, demanded, reachable);
+  }
+
+  [[nodiscard]] Effect analyzeTypeObservation(const SourceSyntaxNode &node,
+                                              bool demanded, bool reachable,
+                                              Frame &frame) {
+    if (!reachable)
+      return Effect{};
+    if (node.children.size() != 1 ||
+        (node.children.front()->kind != SourceSyntaxKind::Identifier &&
+         node.children.front()->kind !=
+             SourceSyntaxKind::MathematicalVariable)) {
+      addDiagnostic(frame, SourceDiagnosticKind::InvalidTypeObservation,
+                    node.span,
+                    "type observation requires one stable lexical binding");
+      Effect effect;
+      effect.incomplete = true;
+      return effect;
+    }
+    const auto &root = *node.children.front();
+    const auto *use = lexicalResolution(root, SourceLexicalUseKind::Identifier);
+    if (use == nullptr || !use->binding.has_value()) {
+      addDiagnostic(frame, SourceDiagnosticKind::InvalidTypeObservation,
+                    root.span, "type observation binding is unresolved");
+      Effect effect;
+      effect.incomplete = true;
+      return effect;
+    }
+    bool classificationBinding = false;
+    if (const auto *found = findNamedBindingById(frame, *use->binding))
+      classificationBinding = found->fact.declaredDomain.has_value();
+    if (frame.abstractFlowMode) {
+      const auto flow = flowFactBefore(node, *use->binding, frame);
+      classificationBinding =
+          classificationBinding ||
+          (flow.has_value() && flow->core.declaredDomain.has_value());
+    }
+    if (!classificationBinding) {
+      addDiagnostic(
+          frame, SourceDiagnosticKind::InvalidTypeObservation, root.span,
+          "type observation requires a persistent exact-classification binding");
+      Effect effect;
+      effect.incomplete = true;
+      return effect;
+    }
+    SemanticType resultType = MvmTypeKind::TypeInfo;
+    if (node.kind == SourceSyntaxKind::TypePredicate) {
+      if (!node.typePattern.has_value() ||
+          !resolveTypeObservationPattern(*node.typePattern).has_value()) {
+        addDiagnostic(frame, SourceDiagnosticKind::InvalidTypeObservation,
+                      node.typePattern.has_value() ? node.typePattern->span
+                                                   : node.span,
+                      "istype() pattern is not a supported static type pattern");
+        Effect effect;
+        effect.incomplete = true;
+        return effect;
+      }
+      resultType = MvmTypeKind::Bool;
+    }
+    return valueEffect(registerOwnedValue(
+                           frame, FunctionResultValueType::mvm(resultType),
+                           node.span, TransferKind::Copy),
+                       demanded, reachable);
   }
 
   [[nodiscard]] Effect analyzeUnary(const SourceSyntaxNode &node,

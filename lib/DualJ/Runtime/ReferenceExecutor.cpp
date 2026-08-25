@@ -893,6 +893,19 @@ public:
       return executeInterpolation(expression, frame);
     case ReferencePreparedExpression::Kind::Approx:
       return executeApprox(expression, frame);
+    case ReferencePreparedExpression::Kind::TypeObservation: {
+      const auto observed = observeTypeState(expression, frame);
+      return ExecValue::value(store_.mintTypeInfo(observed));
+    }
+    case ReferencePreparedExpression::Kind::TypePredicate: {
+      const auto observed = observeTypeState(expression, frame);
+      if (!expression.typePattern.has_value())
+        fault("prepared istype() expression has no static pattern");
+      return ExecValue::value(store_.mintScalar(
+          semantics::BuiltinTypeKind::Bool,
+          RuntimeScalarPayload::boolean(semantics::matchesObservedType(
+              observed, *expression.typePattern))));
+    }
     case ReferencePreparedExpression::Kind::Call:
       return executeCall(expression, frame);
     case ReferencePreparedExpression::Kind::Try: {
@@ -911,6 +924,21 @@ public:
       return executeFieldRead(expression, frame);
     }
     fault("unknown prepared expression kind");
+  }
+
+  [[nodiscard]] semantics::ObservedType
+  observeTypeState(const ReferencePreparedExpression &expression,
+                   ReferenceFrame &frame) {
+    if (!expression.observationDomain.has_value())
+      fault("prepared type observation has no declared domain");
+    const auto &observedSlot = slot(frame, expression.observeSlot);
+    if (!observedSlot.present())
+      return semantics::ObservedType::unclarified(
+          *expression.observationDomain);
+    const auto *type = store_.typeOf(observedSlot.value);
+    if (type == nullptr || !semantics::isExactClassDomainMember(*type))
+      fault("type observation slot contradicts its declared domain");
+    return semantics::ObservedType::concreteType(*type);
   }
 
   // The ONE frozen scalar-arithmetic authority shared by Binary
@@ -1653,6 +1681,8 @@ public:
     // through prepared host bindings (println) and normal Move flows.
     case semantics::BuiltinTypeKind::String:
       fault("direct invocation String arguments are not supported in v0");
+    case semantics::BuiltinTypeKind::TypeInfo:
+      fault("direct invocation TypeInfo arguments are not supported in v0");
     case semantics::BuiltinTypeKind::VectorFloat64:
       fault("VectorFloat64 arguments are not runtime-supported");
     // Numeric classification classes (N1): an exact runtime

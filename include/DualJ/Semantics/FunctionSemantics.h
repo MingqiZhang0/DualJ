@@ -223,6 +223,7 @@ isWellFormed(SemanticType type) {
     case BuiltinTypeKind::String:
     case BuiltinTypeKind::Rational:
     case BuiltinTypeKind::Irrational:
+    case BuiltinTypeKind::TypeInfo:
       return true;
     }
 
