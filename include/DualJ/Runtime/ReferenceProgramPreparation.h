@@ -279,6 +279,12 @@ struct ReferencePreparedStatement {
   std::size_t slot = 0;
   bool introducesBinding = false;
   semantics::TypeSemantics slotSemantics{};
+  // Gate D (Assign only): present IFF the destination slot belongs to a
+  // persistent exact-classification binding. The declared domain is then
+  // the assignment-compatibility authority; slotType holds only the
+  // canonical first member as a preparation key and must not be
+  // consulted as the slot's value-type authority.
+  std::optional<semantics::DeclaredExactClassDomain> slotDeclaredDomain;
   // The authoritative fixed type of the mutated slot. A preparation
   // fact: the executor mints the write-back scalar from it and never
   // re-derives the type from the runtime payload.

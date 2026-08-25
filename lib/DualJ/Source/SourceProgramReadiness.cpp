@@ -189,10 +189,6 @@ classifySourceProgramDiagnostic(SourceDiagnosticKind kind) {
   // Recognized construction semantics the current compiler cannot yet
   // evaluate (Phase 5B.2): a capability gap, not a source defect.
   case SourceDiagnosticKind::ConstructionEvaluationUnavailable:
-  // Gate D staging: the exact-classification binding is recognized and
-  // its declared domain is authoritative, but its assignment execution
-  // lane is not yet implemented - a capability gap, not a source defect.
-  case SourceDiagnosticKind::ExactClassDomainAssignmentUnavailable:
   case SourceDiagnosticKind::AnalysisIncomplete:
     return SourceProgramDiagnosticDisposition::SemanticAnalysisUnavailable;
   }

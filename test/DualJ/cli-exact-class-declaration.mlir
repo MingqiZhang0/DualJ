@@ -18,3 +18,8 @@
 // authority.
 // RUN: not dualj check %S/Inputs/exact-class-read-uninitialized.duj 2>&1 | FileCheck %s --check-prefix=UNINITIALIZED
 // UNINITIALIZED: error: source binding has not been initialized
+
+// A value whose class is outside the declared domain is rejected
+// (Int64 is not a domain member).
+// RUN: not dualj check %S/Inputs/exact-class-domain-out-of-domain.duj 2>&1 | FileCheck %s --check-prefix=DOMAIN
+// DOMAIN: error: assigned value's class is outside the declared Rational ? Irrational domain

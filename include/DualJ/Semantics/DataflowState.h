@@ -169,11 +169,15 @@ joinDataflowBindingFacts(
                 lhs.identity,
                 rhs.identity);
 
+  // Gate D: the declared domain is binding-static metadata - one
+  // BindingId has exactly ONE declared-domain fact (or none) for its
+  // whole lexical lifetime, so the joined fact inherits it verbatim.
   const DataflowBindingFact result{
       lhs.binding,
       lhs.type,
       joinedInit,
       joinedIdentity,
+      lhs.declaredDomain,
   };
 
   if (!isDataflowBindingFactWellFormed(result))

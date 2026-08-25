@@ -319,6 +319,23 @@ public:
     if (selected->binderSlot.has_value()) {
       if (outcome.isUnit)
         fault("Unit result alternative reached a binder");
+      // Gate D: a binding-READ invocation (`handle x`) yields the source
+      // slot's OWN instance. The case binder must own a FRESH Copy
+      // instance (frozen exact immutable Copy semantics), never alias
+      // the source slot's value.
+      if (outcome.sourceSlot.has_value()) {
+        if (!selected->binderSemantics.has_value() ||
+            selected->binderSemantics->assignmentMode !=
+                semantics::AssignmentMode::Copy)
+          fault("handle read-invocation binder requires Copy semantics");
+        const auto copy = store_.copyValue(outcome.id);
+        if (!copy.has_value())
+          fault("handle case binder Copy of a binding read failed");
+        trace(ReferenceTraceEventKind::Copy, copy->value(),
+              outcome.id.value());
+        outcome.id = *copy;
+        outcome.sourceSlot.reset();
+      }
       auto &binder = slot(frame, *selected->binderSlot);
       if (binder.present())
         fault("handle case binder slot is already occupied");

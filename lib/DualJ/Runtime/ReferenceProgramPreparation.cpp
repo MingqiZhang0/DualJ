@@ -956,7 +956,28 @@ private:
       statement.slot = slotOfBinding(*use->binding);
       statement.introducesBinding = use->introducedImplicitBinding;
       statement.slotSemantics = domain_[statement.slot].semantics;
+      statement.slotDeclaredDomain = domain_[statement.slot].declaredDomain;
       statement.expression = prepareExpression(*node.children[0]);
+      if (statement.slotDeclaredDomain.has_value()) {
+        // Gate D: the declared domain is the assignment-compatibility
+        // authority. Unresolved forks still fail closed here (their
+        // target-domain absorption is a later gate); a resolved value
+        // must carry a domain-member class.
+        if (!statement.expression->type.has_value())
+          failPreparation(
+              ReferenceUnsupportedReasonKind::UnsupportedControlForm,
+              "assignment has unresolved result alternatives");
+        if (statement.expression->type->kind !=
+            semantics::FunctionResultValueTypeKind::Mvm ||
+            !statement.expression->type->mvmType.has_value() ||
+            !semantics::isExactClassDomainMember(
+                *statement.expression->type->mvmType))
+          failPreparation(
+              ReferenceUnsupportedReasonKind::UnsupportedControlForm,
+              "assignment value's class is outside the declared "
+              "Rational ? Irrational domain");
+        return statement;
+      }
       if (!statement.expression->type.has_value())
         failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
                         "assignment has unresolved result alternatives");
@@ -972,16 +993,70 @@ private:
             "assignment value type contradicts the binding type");
       return statement;
     }
-    case SourceSyntaxKind::ExactClassDeclaration:
-      // Gate D staging: the declared-domain metadata is built into the
-      // slot domain (buildBindingDomain); the execution lane for this
-      // statement lands with the persistent-slot runtime work. Fail
-      // closed until then: Valid source stays Valid, execution is
-      // reported NotExecutable through the ordinary unsupported-
-      // callable path.
-      failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
-                      "exact-classification declaration execution is a "
-                      "Gate D runtime lane");
+    case SourceSyntaxKind::ExactClassDeclaration: {
+      // Gate D: ONE prepared statement per declarator (a Sequence when
+      // several bindings are declared). Each is the frozen
+      // introducesBinding declaration shape: the slot begins Empty (U -
+      // no RuntimeValueInstance) and an optional resolved-class
+      // initializer commits through the SAME domain-assign execution
+      // path. The declared domain rides on the slot/statement metadata;
+      // no Q/I tag is ever stored beside a value.
+      std::vector<ReferencePreparedStatement> prepared;
+      const auto &declarations =
+          state_.analysis().analysis().program.lexical.declarations;
+      for (const auto &declarator : node.declarators) {
+        ReferencePreparedStatement statement;
+        statement.kind = ReferencePreparedStatement::Kind::Assign;
+        statement.introducesBinding = true;
+        bool found = false;
+        for (const auto &declaration : declarations) {
+          if (declaration.callableOwner == record_.callable &&
+              declaration.kind ==
+                  SourceLexicalDeclarationKind::ExplicitVariable &&
+              declaration.span == declarator.nameSpan &&
+              declaration.binding.has_value()) {
+            statement.slot = slotOfBinding(*declaration.binding);
+            found = true;
+            break;
+          }
+        }
+        if (!found)
+          failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
+                          "exact-classification declaration binding "
+                          "unavailable");
+        statement.slotSemantics = domain_[statement.slot].semantics;
+        statement.slotType = domain_[statement.slot].type;
+        statement.slotDeclaredDomain = domain_[statement.slot].declaredDomain;
+        if (!statement.slotDeclaredDomain.has_value())
+          failPreparation(
+              ReferenceUnsupportedReasonKind::UnsupportedControlForm,
+              "exact-classification declaration lost its declared domain");
+        if (declarator.initializer) {
+          statement.expression = prepareExpression(*declarator.initializer);
+          if (!statement.expression->type.has_value())
+            failPreparation(
+                ReferenceUnsupportedReasonKind::UnsupportedControlForm,
+                "declaration initializer has unresolved result alternatives");
+          if (statement.expression->type->kind !=
+              semantics::FunctionResultValueTypeKind::Mvm ||
+              !statement.expression->type->mvmType.has_value() ||
+              !semantics::isExactClassDomainMember(
+                  *statement.expression->type->mvmType))
+            failPreparation(
+                ReferenceUnsupportedReasonKind::UnsupportedControlForm,
+                "declaration initializer's class is outside the declared "
+                "Rational ? Irrational domain");
+        }
+        prepared.push_back(std::move(statement));
+      }
+      if (prepared.size() == 1) {
+        statement = std::move(prepared.front());
+      } else {
+        statement.kind = ReferencePreparedStatement::Kind::Sequence;
+        statement.statements = std::move(prepared);
+      }
+      return statement;
+    }
     case SourceSyntaxKind::VariableDeclaration: {
       // TYPE-FIRST 0.0.1 multi-declarator: ONE prepared statement per
       // declarator (a Sequence when the statement declares several

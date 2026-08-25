@@ -3388,17 +3388,53 @@ private:
     };
 
     if (destination.fact.declaredDomain.has_value()) {
-      // Gate D staging: the declared-domain metadata is authoritative,
-      // but the assignment execution lane lands with the runtime slot
-      // work. Never fall through to the single-type comparison below:
-      // the binding's `type` is only a path-invariant key for such a
-      // binding, never its assignment-compatibility authority.
-      addDiagnostic(
-          frame, SourceDiagnosticKind::ExactClassDomainAssignmentUnavailable,
-          span,
-          "assignment to an exact-classification binding awaits the "
-          "Gate D execution lane");
-      return false;
+      // Gate D: assignment to a persistent exact-classification binding.
+      // The DECLARED DOMAIN is the assignment-compatibility authority
+      // (never the binding's path-invariant key type): the source
+      // value's own class must be a domain member. Unresolved forks are
+      // still rejected by the ordinary unresolved-result authority
+      // before this point (target-domain absorption is a later gate).
+      if (!semantics::isExactClassDomainMember(source.type)) {
+        addDiagnostic(frame, SourceDiagnosticKind::AssignmentTypeMismatch, span,
+                      "assigned value's class is outside the declared "
+                      "Rational ? Irrational domain");
+        return false;
+      }
+      const auto sourceValue = source.identity.exactValue();
+      if (!sourceValue.has_value()) {
+        addDiagnostic(frame,
+                      SourceDiagnosticKind::AssignmentTransferUnavailable, span,
+                      "exact-classification assignment lacks an exact "
+                      "source value");
+        return false;
+      }
+      // Exact immutable Copy semantics: ONE fresh ValueInstance identity
+      // carrying the source's TRUE class (identity != authority: the
+      // value record is the class fact; the binding carries only the
+      // declared-domain metadata and its path-invariant key type).
+      // U->Q, U->I, Q->Q, Q->I, I->I, I->Q are the ONE transition
+      // shape; no Q->U / I->U transition exists. Both classes are
+      // {Copy, no-cleanup}, so the previous owned value leaves no
+      // semantic cleanup obligation on overwrite.
+      const auto fresh = newValue(frame);
+      destination.fact = BindingFact{
+          destination.fact.binding,
+          SemanticType::builtin(BuiltinTypeKind::Rational),
+          InitState::Initialized,
+          IdentityState::exact(fresh),
+          DeclaredExactClassDomain{},
+      };
+      destination.diagnostic.reset();
+      destination.borrowedParameter.reset();
+      destination.lastMovedValue.reset();
+      appendCopiedValue(frame,
+                        ValueRecord{fresh, source.type, std::nullopt});
+      establishInstalledCurrentCapability();
+      if (firstBinding)
+        appendNamedBinding(frame, std::move(destination));
+      else
+        *destinationPosition = destination;
+      return true;
     }
 
     if (destination.fact.type != source.type) {
@@ -4002,14 +4038,14 @@ private:
         if (declarator.initializer) {
           auto rhs = analyzeNode(*declarator.initializer, true, continuation,
                                  frame);
-          addDiagnostic(
-              frame,
-              SourceDiagnosticKind::ExactClassDomainAssignmentUnavailable,
-              declarator.nameSpan,
-              "exact-classification binding initialization awaits the "
-              "Gate D execution lane");
-          rhs.incomplete = true;
-          itemNormal = false;
+          if (rhs.unresolved.has_value()) {
+            addDiagnostic(frame,
+                          SourceDiagnosticKind::UnresolvedResultAlternatives,
+                          rhs.unresolved->span,
+                          "unresolved result computation cannot initialize an ordinary binding");
+            rhs.incomplete = true;
+          }
+          itemNormal = rhs.normalReachable;
           rhs.normals.clear();
           mergeAbrupt(item, std::move(rhs));
         }
@@ -4031,13 +4067,26 @@ private:
       if (declarator.initializer) {
         auto rhs =
             analyzeNode(*declarator.initializer, true, continuation, frame);
-        addDiagnostic(
-            frame, SourceDiagnosticKind::ExactClassDomainAssignmentUnavailable,
-            declarator.nameSpan,
-            "exact-classification binding initialization awaits the "
-            "Gate D execution lane");
-        rhs.incomplete = true;
-        initialized = false;
+        if (rhs.unresolved.has_value()) {
+          addDiagnostic(frame,
+                        SourceDiagnosticKind::UnresolvedResultAlternatives,
+                        rhs.unresolved->span,
+                        "unresolved result computation cannot initialize an ordinary binding");
+          rhs.incomplete = true;
+        }
+        const bool uniform = !rhs.unresolved.has_value() &&
+            requireUniform(rhs.normals, declarator.nameSpan, frame);
+        if (!rhs.unresolved.has_value() && rhs.normalReachable && uniform &&
+            rhs.normals.size() == 1) {
+          if (frame.abstractFlowMode &&
+              !rhs.normals.front().sourceValue.has_value())
+            initialized =
+                flowAssignmentAccepted(node, *declaration->binding, frame);
+          else
+            initialized = applyCanonicalAssignment(
+                *declaration->binding, declarator.name, declaration->scope,
+                rhs.normals.front(), declarator.nameSpan, frame);
+        }
         rhs.normals.clear();
         mergeAbrupt(item, std::move(rhs));
       }
@@ -4431,6 +4480,42 @@ private:
     return effect;
   }
 
+  // Gate D: reading a persistent exact-classification binding NEVER
+  // narrows to the binding's current class: the read denotes the
+  // persistent {Rational, Irrational} classification, produced through
+  // the SAME unresolved-outcome machinery as a numeric classification
+  // fork (frozen presentation order Rational, Irrational). Every
+  // downstream consumer - handle elimination, exact direct forwarding,
+  // the Gate D target-domain absorption, and every ordinary-context
+  // rejection - is producer-kind-agnostic and pattern-matches only the
+  // alternative set. Reachability/init validation runs BEFORE this
+  // effect is produced, so reading a still-U binding stays rejected
+  // through the ordinary uninitialized-binding authority.
+  [[nodiscard]] Effect exactClassReadEffect(const SourceSyntaxNode &node,
+                                            bool demanded, bool reachable,
+                                            Frame &frame) {
+    Effect result;
+    result.normalReachable = reachable;
+    result.unresolved = Effect::UnresolvedResult{
+        {FunctionResultAlternative{
+             FunctionResultValueType::mvm(MvmTypeKind::Rational),
+             FunctionResultAlternativeRole::Normal, 0},
+         FunctionResultAlternative{
+             FunctionResultValueType::mvm(MvmTypeKind::Irrational),
+             FunctionResultAlternativeRole::Normal, 1}},
+        node.span};
+    // The same canonical descriptor the handler adapter consumes; there
+    // is no second protocol representation.
+    result.declaredProtocol = result.unresolved;
+    if (!demanded) {
+      addDiagnostic(
+          frame, SourceDiagnosticKind::UnresolvedResultAlternatives, node.span,
+          "exact-classification binding read has unresolved result alternatives; use handle, discard, or exact direct forwarding");
+      result.incomplete = true;
+    }
+    return result;
+  }
+
   [[nodiscard]] Effect analyzeIdentifier(const SourceSyntaxNode &node,
                                          bool demanded, bool reachable,
                                          Frame &frame) {
@@ -4473,6 +4558,12 @@ private:
         effect.incomplete = true;
         return effect;
       }
+      // Gate D: a persistent exact-classification binding reads as the
+      // persistent {Rational, Irrational} classification - never
+      // narrowed to the current class, in EITHER lane.
+      if (flow->core.declaredDomain.has_value() ||
+          (found != nullptr && found->fact.declaredDomain.has_value()))
+        return exactClassReadEffect(node, demanded, reachable, frame);
       if (found != nullptr && found->fact.type != flow->core.type) {
         addDiagnostic(frame, SourceDiagnosticKind::AnalysisIncomplete,
                       node.span,
@@ -4560,6 +4651,11 @@ private:
       effect.incomplete = true;
       return effect;
     }
+    // Gate D: a persistent exact-classification binding reads as the
+    // persistent {Rational, Irrational} classification (see
+    // exactClassReadEffect); typedValueForBinding must never narrow it.
+    if (found->fact.declaredDomain.has_value())
+      return exactClassReadEffect(node, demanded, reachable, frame);
     const auto concrete = typedValueForBinding(*found, node.span);
     if (!concrete.has_value()) {
       addDiagnostic(frame, SourceDiagnosticKind::AnalysisIncomplete, node.span,

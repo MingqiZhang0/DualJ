@@ -1382,7 +1382,14 @@ private:
   resultHandlingStatement(const SourceToken &start) {
     auto result = node(SourceSyntaxKind::ResultHandler, start.span);
     auto invocation = expressionValue();
-    if (invocation->kind != SourceSyntaxKind::Call)
+    // Gate D: the invocation may also be ONE persistent
+    // exact-classification binding read (`handle x`): its persistent
+    // {Rational, Irrational} classification is a statically declared
+    // protocol the semantic layer validates like any other. Any other
+    // non-call operand keeps the frozen semantic rejection (no
+    // statically declared alternatives).
+    if (invocation->kind != SourceSyntaxKind::Call &&
+        invocation->kind != SourceSyntaxKind::Identifier)
       error(SourceSyntaxDiagnosticKind::UnexpectedToken, invocation->span,
             "handle requires one callable invocation");
     result->children.push_back(std::move(invocation));

@@ -243,6 +243,11 @@ private:
     BindingId binding;
     SemanticType type;
     SourceSpan declarationSpan;
+    // Gate D: the declared exact-classification domain is slot-STATIC
+    // binding metadata (exactly like the key type): it never varies
+    // between flow states of one binding, so it rides on the compacted
+    // static info, never on the dynamic fact.
+    bool exactClassDomain = false;
     friend bool operator==(const BindingStaticInfo &,
                            const BindingStaticInfo &) = default;
   };
@@ -371,7 +376,8 @@ private:
   [[nodiscard]] DynamicFlowFact compactFact(FlowSlot slot,
                                              const SourceBindingFlowFact &fact) {
     const BindingStaticInfo info{fact.core.binding, fact.core.type,
-                                 fact.declarationSpan};
+                                 fact.declarationSpan,
+                                 fact.core.declaredDomain.has_value()};
     auto &primary = primaryStatic_[slot.value()];
     if (!primary.has_value())
       primary = info;
@@ -404,7 +410,11 @@ private:
     return SourceBindingFlowFact{
         DataflowBindingFact{
             info.binding, info.type, dynamic.init,
-            expandIdentity(dynamic.identityKind, dynamic.identityValue)},
+            expandIdentity(dynamic.identityKind, dynamic.identityValue),
+            info.exactClassDomain
+                ? std::optional<semantics::DeclaredExactClassDomain>{
+                      semantics::DeclaredExactClassDomain{}}
+                : std::nullopt},
         SourceAbsentCauseSummary{dynamic.absentBits,
                                  expandWitness(dynamic.neverWitness),
                                  expandWitness(dynamic.movedWitness)},
@@ -2347,9 +2357,21 @@ private:
                                   SourceOwnershipFlowState::Owned)});
       destination = find(environment, *target->binding);
     }
-    if (destination->core.type != *rhs.value->type.mvmType) {
+    // Gate D: for a persistent exact-classification destination the
+    // DECLARED DOMAIN is the compatibility authority (the binding's key
+    // type is only a path-invariant representative, never its value-type
+    // authority). Ordinary destinations keep the frozen fixed-type law.
+    const bool domainDestination =
+        destination->core.declaredDomain.has_value();
+    if (domainDestination
+            ? !isExactClassDomainMember(*rhs.value->type.mvmType)
+            : destination->core.type != *rhs.value->type.mvmType) {
       diagnose(SourceControlFlowDiagnosticKind::AssignmentTypeMismatch,
-               node.span, "assignment changes the fixed BindingId type",
+               node.span,
+               domainDestination
+                   ? "assigned value's class is outside the declared "
+                         "Rational ? Irrational domain"
+                   : "assignment changes the fixed BindingId type",
                destination->core.binding);
       rhs.completeness = SourceFlowCompleteness::Invalid;
       return rhs;
@@ -2374,6 +2396,20 @@ private:
                           SourceCleanupFlowEdgeKind::Normal, *destination,
                           node.span);
     if (rhs.value->sourceBinding.has_value()) {
+      if (domainDestination) {
+        // Gate D Copy-only domain commit: both exact classes are
+        // {Copy, no-cleanup}, so the source keeps its value untouched
+        // and the destination becomes Initialized with an unknown
+        // (fresh, unaliased) identity. The destination's key type and
+        // declared-domain tag are metadata and never change.
+        auto changedDestination = *destination;
+        changedDestination.core.init = InitState::Initialized;
+        changedDestination.core.identity = IdentityState::unknown();
+        changedDestination.absentCauses = {};
+        environment.set(std::move(changedDestination));
+        rhs.value = Value{SourceFlowValueType::unit(), std::nullopt};
+        return rhs;
+      }
       // ONE canonical abstract transfer: authoritative TypeSemantics
       // (context-aware: builtin intrinsic + finalized nominal) routes
       // into the SAME DataflowTransfer state machine for every type
@@ -2599,11 +2635,37 @@ private:
         appendAbrupt(result.abrupt, std::move(init.abrupt));
         result.completeness =
             mergeCompleteness(result.completeness, init.completeness);
-        result.completeness =
-            mergeCompleteness(result.completeness,
-                              SourceFlowCompleteness::Incomplete);
         if (!result.normal.reachable())
           return result;
+        // Gate D: the declared domain is the compatibility authority.
+        // Both exact classes are {Copy, no-cleanup}, so initialization
+        // is the ONE domain commit: Initialized, unknown (fresh,
+        // unaliased) identity, metadata untouched.
+        const bool member =
+            init.value.has_value() &&
+            init.value->type.kind == SourceFlowValueTypeKind::Mvm &&
+            init.value->type.mvmType.has_value() &&
+            isExactClassDomainMember(*init.value->type.mvmType);
+        if (!init.value.has_value() || !member) {
+          diagnose(SourceControlFlowDiagnosticKind::AssignmentTypeMismatch,
+                   declarator.nameSpan,
+                   "initializer's class is outside the declared "
+                   "Rational ? Irrational domain",
+                   *declaration->binding);
+          result.completeness = SourceFlowCompleteness::Invalid;
+          return result;
+        }
+        SourceBindingFlowFact installedFact{
+            DataflowBindingFact{*declaration->binding,
+                                MvmTypeKind::Rational,
+                                InitState::Initialized,
+                                IdentityState::unknown(),
+                                DeclaredExactClassDomain{}},
+            {}, declaration->span,
+            cleanupOwnershipForType(MvmTypeKind::Rational,
+                                    SourceOwnershipFlowState::Owned)};
+        result.normal.environment->set(installedFact);
+        continue;
       }
       SourceBindingFlowFact fact{
           DataflowBindingFact{*declaration->binding,

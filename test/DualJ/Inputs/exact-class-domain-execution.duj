@@ -1,0 +1,24 @@
+function main() -> Unit
+    Rational ? Irrational x
+    x = sqrt(4)
+    handle x
+    case Rational r
+        println($"Q {r}")
+    case Irrational i
+        println($"I {i}")
+    end
+    x = sqrt(2)
+    handle x
+    case Rational r
+        println($"Q {r}")
+    case Irrational i
+        println($"I {i}")
+    end
+    x = sqrt(9)
+    handle x
+    case Rational r
+        println($"Q {r}")
+    case Irrational i
+        println($"I {i}")
+    end
+end

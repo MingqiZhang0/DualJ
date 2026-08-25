@@ -1295,3 +1295,28 @@ if(DUALJ_EXACT_ALGEBRAIC_BACKEND)
     USES_TERMINAL
   )
 endif()
+
+# Gate D (D2+): persistent exact-classification binding U/Q/I execution
+# tests: only with the backend (backend OFF keeps the same programs
+# Valid + NotExecutable; that boundary is lit-covered).
+if(DUALJ_EXACT_ALGEBRAIC_BACKEND)
+  add_executable(DualJExactClassDomainExecutionTests EXCLUDE_FROM_ALL
+    DualJ/Runtime/ExactClassDomainExecutionTest.cpp
+  )
+
+  target_link_libraries(DualJExactClassDomainExecutionTests
+    PRIVATE
+      DualJExactAlgebraicBackend
+  )
+
+  target_compile_features(DualJExactClassDomainExecutionTests
+    PRIVATE
+      cxx_std_20
+  )
+
+  add_custom_target(check-dualj-exact-class-domain-execution
+    COMMAND $<TARGET_FILE:DualJExactClassDomainExecutionTests>
+    DEPENDS DualJExactClassDomainExecutionTests
+    USES_TERMINAL
+  )
+endif()
