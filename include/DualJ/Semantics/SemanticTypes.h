@@ -445,6 +445,33 @@ intrinsicTypeSemantics(SemanticType type) {
   return builtinTypeSemantics(*builtin);
 }
 
+// Gate D: the ONE persistent exact-classification declared domain,
+// exactly { Rational, Irrational } (canonical presentation order:
+// Rational, Irrational). This is binding/slot METADATA, never a type:
+// no value, literal, or TypeExpr ever has this domain as its type, and
+// no general union representation is created. The domain is frozen, so
+// the fact needs no payload: presence of the tag IS the domain.
+struct DeclaredExactClassDomain {
+  friend constexpr bool
+  operator==(const DeclaredExactClassDomain &,
+             const DeclaredExactClassDomain &) = default;
+};
+
+// Membership in the Gate D declared domain is decided by the builtin
+// exact-classification class alone. Nominal types are never members.
+[[nodiscard]] constexpr bool
+isExactClassDomainMember(SemanticType type) {
+  const auto builtin = type.asBuiltin();
+  return builtin.has_value() &&
+         (*builtin == BuiltinTypeKind::Rational ||
+          *builtin == BuiltinTypeKind::Irrational);
+}
+
+// The active runtime class of a value held by a Gate D binding is
+// derived from the authoritative value type alone; the declared domain
+// is metadata and the current value state is Empty / PresentOwned(v)
+// with store.typeOf(v). No Q/I tag is ever stored beside a value.
+
 class IdentityState {
 public:
   enum class Kind : std::uint8_t {

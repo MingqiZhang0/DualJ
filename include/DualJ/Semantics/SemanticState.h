@@ -34,6 +34,14 @@ struct BindingFact {
   SemanticType type;
   InitState init;
   IdentityState identity;
+  // Gate D: present IFF this binding was introduced by the dedicated
+  // `Rational ? Irrational` declaration. The declared domain is binding
+  // metadata; `type` then holds the canonical first domain member
+  // (Rational) purely as a path-invariant join/equality key - every
+  // type-QUERY path (read, assignment compatibility) must consult
+  // declaredDomain first and never trust `type` alone for such a
+  // binding. Ordinary bindings always carry std::nullopt here.
+  std::optional<DeclaredExactClassDomain> declaredDomain = std::nullopt;
 
   friend constexpr bool operator==(const BindingFact&,
                                    const BindingFact&) = default;
@@ -64,6 +72,19 @@ declareUninitializedBinding(
           UninitializedCause::NeverInitialized,
       },
   };
+}
+
+// Gate D: declaration of ONE persistent exact-classification binding
+// (`Rational ? Irrational x`). The slot state begins Uninitialized -
+// there is NO value and U is not observable as one. `type` holds the
+// canonical first domain member (Rational) as the path-invariant key;
+// the declaredDomain tag is the authoritative domain fact.
+[[nodiscard]] constexpr UninitializedBindingResult
+declareUninitializedExactClassBinding(BindingId binding) {
+  auto result = declareUninitializedBinding(
+      binding, SemanticType::builtin(BuiltinTypeKind::Rational));
+  result.binding.declaredDomain = DeclaredExactClassDomain{};
+  return result;
 }
 
 [[nodiscard]] constexpr bool

@@ -621,12 +621,15 @@ private:
       }
       return;
     case SourceSyntaxKind::VariableDeclaration:
+    case SourceSyntaxKind::ExactClassDeclaration:
       // TYPE-FIRST 0.0.1 multi-declarator: every declarator is an
       // INDEPENDENT declaration event. Left-to-right order is frozen:
       // a declarator's initializer resolves BEFORE the declarator's own
       // name is declared, so earlier declarators are visible to later
       // initializers and a same-statement duplicate is a duplicate
-      // declaration (never a silent overwrite).
+      // declaration (never a silent overwrite). Gate D
+      // ExactClassDeclaration declarators follow the SAME law; the
+      // declared-domain fact lives in the semantic layer, not here.
       for (const auto& declarator : node.declarators) {
         if (declarator.initializer)
           visitNode(*declarator.initializer, scope);

@@ -1274,6 +1274,11 @@ private:
       if (demanded && result.normal.reachable())
         result.value = Value{SourceFlowValueType::unit(), std::nullopt};
       break;
+    case SourceSyntaxKind::ExactClassDeclaration:
+      result = analyzeExactClassDeclaration(node, std::move(incoming));
+      if (demanded && result.normal.reachable())
+        result.value = Value{SourceFlowValueType::unit(), std::nullopt};
+      break;
     case SourceSyntaxKind::CompoundAssignment:
       result = analyzeCompoundAssignment(node, std::move(incoming));
       if (demanded && result.normal.reachable())
@@ -2551,6 +2556,65 @@ private:
           result.normal.environment->set(std::move(installed));
         }
       }
+    }
+    result.value = Value{SourceFlowValueType::unit(), std::nullopt};
+    return result;
+  }
+
+  // Gate D: persistent exact-classification declaration in the abstract
+  // flow model. The declared domain {Rational, Irrational} is validated
+  // against the resolved types; every declarator installs an
+  // Uninitialized flow fact carrying the declared-domain metadata tag
+  // (U = Empty slot; there is NO value to track). Initialization of
+  // such a binding is diagnosed by the producer lane (the rejecting
+  // authority); here it only marks the flow incomplete.
+  [[nodiscard]] Effect analyzeExactClassDeclaration(const SourceSyntaxNode &node,
+                                                    SourceNormalFlow incoming) {
+    Effect result;
+    result.normal = std::move(incoming);
+    if (!node.resultType.has_value() || !node.domainType.has_value()) {
+      result.completeness = SourceFlowCompleteness::Incomplete;
+      return result;
+    }
+    const auto first = resolveType(*node.resultType, typeContext_);
+    const auto second = resolveType(*node.domainType, typeContext_);
+    if (!first.has_value() || !second.has_value() ||
+        !isExactClassDomainMember(*first) ||
+        !isExactClassDomainMember(*second) || *first == *second) {
+      result.completeness = SourceFlowCompleteness::Unavailable;
+      return result;
+    }
+    for (const auto &declarator : node.declarators) {
+      const auto *declaration =
+          declarationAt(declarator.nameSpan,
+                        SourceLexicalDeclarationKind::ExplicitVariable);
+      if (declaration == nullptr || !declaration->binding.has_value()) {
+        result.completeness = SourceFlowCompleteness::Incomplete;
+        return result;
+      }
+      if (declarator.initializer) {
+        auto init =
+            analyze(*declarator.initializer, std::move(result.normal), true);
+        result.normal = std::move(init.normal);
+        appendAbrupt(result.abrupt, std::move(init.abrupt));
+        result.completeness =
+            mergeCompleteness(result.completeness, init.completeness);
+        result.completeness =
+            mergeCompleteness(result.completeness,
+                              SourceFlowCompleteness::Incomplete);
+        if (!result.normal.reachable())
+          return result;
+      }
+      SourceBindingFlowFact fact{
+          DataflowBindingFact{*declaration->binding,
+                              MvmTypeKind::Rational,
+                              InitState::Uninitialized, IdentityState::none(),
+                              DeclaredExactClassDomain{}},
+          cause(SourceAbsentCause::NeverInitialized, declaration->span),
+          declaration->span,
+          cleanupOwnershipForType(MvmTypeKind::Rational,
+                                  SourceOwnershipFlowState::Owned)};
+      result.normal.environment->set(fact);
     }
     result.value = Value{SourceFlowValueType::unit(), std::nullopt};
     return result;

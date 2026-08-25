@@ -150,6 +150,13 @@ enum class SourceSyntaxDiagnosticKind : std::uint8_t {
   UnterminatedInterpolatedString,
   LoneClosingBraceInInterpolation,
   EmptyInterpolationHole,
+  // Gate D: the dedicated exact-classification declaration
+  // `Rational ? Irrational x` (either spelling order) declares ONE
+  // persistent binding whose declared domain is exactly
+  // {Rational, Irrational}. Any other `Type ? Type name` shape -
+  // duplicated classes or non-classification types - is rejected here;
+  // `?` never becomes a general union/expression grammar.
+  InvalidExactClassDomain,
 };
 
 struct SourceSyntaxDiagnostic {
@@ -239,6 +246,15 @@ enum class SourceSyntaxKind : std::uint8_t {
   ResultCase,
   Assignment,
   VariableDeclaration,
+  // Gate D: dedicated persistent exact-classification declaration
+  // `Rational ? Irrational x` (reverse spelling accepted, ONE canonical
+  // declared domain {Rational, Irrational}). This is a contextual
+  // declaration form ONLY: `resultType` carries the first class
+  // spelling, `domainType` the second, `declarators` the declarator
+  // list, and `text` the canonical "Rational ? Irrational" presentation.
+  // It is NOT a general union TypeExpr and never enters expression
+  // position.
+  ExactClassDeclaration,
   // TYPE-FIRST 0.0.1 mutation sugar. Statement-only forms whose outward
   // result is Unit: one existing initialized assignable binding target,
   // one underlying frozen operator, one assignment-back.
@@ -327,6 +343,12 @@ struct SourceSyntaxNode {
   std::optional<SourceQuantityOccurrenceSyntax> quantityOccurrence;
   std::vector<SourceParameterSyntax> parameters;
   std::optional<SourceTypeReferenceSyntax> resultType;
+  // ExactClassDeclaration only: the SECOND exact-class spelling of the
+  // dedicated `Rational ? Irrational` declaration (resultType carries
+  // the first). Both spellings keep their own source evidence; the
+  // canonical declared domain {Rational, Irrational} is established by
+  // the semantic layer, never re-derived from spelling downstream.
+  std::optional<SourceTypeReferenceSyntax> domainType;
   // Function: the complete dedicated result contract.  The legacy
   // resultType projection is populated only for a one-alternative NORMAL
   // contract so existing single-result consumers remain exact.

@@ -13,6 +13,14 @@ struct DataflowBindingFact {
   SemanticType type;
   InitState init;
   IdentityState identity;
+  // Gate D: present IFF this binding was introduced by the dedicated
+  // `Rational ? Irrational` declaration. The declared domain is binding
+  // metadata; `type` then holds the canonical first domain member
+  // (Rational) purely as a path-invariant join/equality key - every
+  // type-QUERY path (read, assignment compatibility) must consult
+  // declaredDomain first and never trust `type` alone for such a
+  // binding. Ordinary bindings always carry std::nullopt here.
+  std::optional<DeclaredExactClassDomain> declaredDomain = std::nullopt;
 
   friend constexpr bool operator==(
       const DataflowBindingFact&,

@@ -433,6 +433,7 @@ public:
       prepared.slotTypes.push_back(entry.type);
       prepared.slotSemantics.push_back(entry.semantics);
       prepared.slotNames.push_back(entry.name);
+      prepared.slotDeclaredDomains.push_back(entry.declaredDomain);
     }
     prepared.body = prepareStatement(*functionNode_.children.front());
 
@@ -537,6 +538,12 @@ private:
         semantics::BuiltinTypeKind::Int64);
     semantics::TypeSemantics semantics{};
     std::string name;
+    // Gate D: present IFF this slot belongs to a persistent
+    // exact-classification binding. The declared domain is slot
+    // metadata; `type`/`semantics` then hold the canonical first
+    // domain member (Rational) projection only (Rational and
+    // Irrational share {Copy, no-cleanup} semantics).
+    std::optional<semantics::DeclaredExactClassDomain> declaredDomain;
   };
 
   // The complete binding domain of this callable: every parameter /
@@ -626,6 +633,42 @@ private:
           type = flowTypeOfIntroducer(*found->second, *declaration->binding);
         }
       }
+      // Gate D: a declaration introduced by the dedicated
+      // `Rational ? Irrational` syntax carries the declared-domain fact
+      // as slot metadata. Both members must clear the SAME runtime
+      // support gate (backend OFF stays fail-closed NotExecutable);
+      // `type` keeps only the canonical first member as the
+      // preparation key, never a value-type authority for this slot.
+      std::optional<semantics::DeclaredExactClassDomain> declaredDomain;
+      const auto introducedBy = introducers.find(declaration->span.begin.offset);
+      if (declaration->kind == SourceLexicalDeclarationKind::ExplicitVariable &&
+          introducedBy != introducers.end() &&
+          introducedBy->second->kind == SourceSyntaxKind::ExactClassDeclaration) {
+        if (!introducedBy->second->domainType.has_value())
+          failPreparation(
+              ReferenceUnsupportedReasonKind::UnsupportedControlForm,
+              "exact-classification declaration lacks its domain evidence");
+        const auto firstMember = resolveSourceSemanticType(
+            *introducedBy->second->resultType, &state_.typeContext());
+        const auto secondMember = resolveSourceSemanticType(
+            *introducedBy->second->domainType, &state_.typeContext());
+        if (!firstMember.has_value() || !firstMember->mvmType.has_value() ||
+            !secondMember.has_value() || !secondMember->mvmType.has_value() ||
+            !semantics::isExactClassDomainMember(*firstMember->mvmType) ||
+            !semantics::isExactClassDomainMember(*secondMember->mvmType) ||
+            *firstMember->mvmType == *secondMember->mvmType)
+          failPreparation(
+              ReferenceUnsupportedReasonKind::UnsupportedRuntimeType,
+              "exact-classification declaration domain is not exactly "
+              "Rational ? Irrational");
+        declaredDomain = semantics::DeclaredExactClassDomain{};
+        state_.requireSupportedRuntimeType(*firstMember->mvmType);
+        state_.requireSupportedRuntimeType(*secondMember->mvmType);
+        // Canonical first member only - independent of source spelling
+        // order. Never a value-type authority for this slot.
+        type = semantics::SemanticType::builtin(
+            semantics::BuiltinTypeKind::Rational);
+      }
       state_.requireSupportedRuntimeType(type);
       const auto semantics = state_.supportedSemanticsOf(type);
       if (!semantics.has_value())
@@ -633,7 +676,7 @@ private:
                         "binding TypeSemantics unavailable");
       domain_.push_back(
           DomainEntry{*declaration->binding, type, *semantics,
-                      declaration->name});
+                      declaration->name, declaredDomain});
       slotOfBinding_.emplace(declaration->binding->value(), domain_.size() - 1);
     }
   }
@@ -687,7 +730,10 @@ private:
     // TYPE-FIRST multi-declarator: every declarator is an independent
     // introducer event; each declarator name span maps to the SAME
     // declaration node (its resultType is the one shared TypeExpr).
-    if (node.kind == SourceSyntaxKind::VariableDeclaration)
+    // Gate D ExactClassDeclaration follows the SAME mapping (its
+    // resultType/domainType carry the two class evidences).
+    if (node.kind == SourceSyntaxKind::VariableDeclaration ||
+        node.kind == SourceSyntaxKind::ExactClassDeclaration)
       for (const auto &declarator : node.declarators)
         introducers.emplace(declarator.nameSpan.begin.offset, &node);
     // The two-clause while header initializer is a binding introducer in
@@ -926,6 +972,16 @@ private:
             "assignment value type contradicts the binding type");
       return statement;
     }
+    case SourceSyntaxKind::ExactClassDeclaration:
+      // Gate D staging: the declared-domain metadata is built into the
+      // slot domain (buildBindingDomain); the execution lane for this
+      // statement lands with the persistent-slot runtime work. Fail
+      // closed until then: Valid source stays Valid, execution is
+      // reported NotExecutable through the ordinary unsupported-
+      // callable path.
+      failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
+                      "exact-classification declaration execution is a "
+                      "Gate D runtime lane");
     case SourceSyntaxKind::VariableDeclaration: {
       // TYPE-FIRST 0.0.1 multi-declarator: ONE prepared statement per
       // declarator (a Sequence when the statement declares several

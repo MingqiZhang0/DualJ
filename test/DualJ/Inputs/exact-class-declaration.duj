@@ -1,0 +1,5 @@
+function main() -> Unit
+    Rational ? Irrational x
+    Irrational ? Rational y
+    println("declared")
+end

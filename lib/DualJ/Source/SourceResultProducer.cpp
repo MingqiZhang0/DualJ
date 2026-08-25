@@ -2766,6 +2766,8 @@ private:
       return analyzeAssignment(node, demanded, reachable, frame);
     case SourceSyntaxKind::VariableDeclaration:
       return analyzeVariableDeclaration(node, demanded, reachable, frame);
+    case SourceSyntaxKind::ExactClassDeclaration:
+      return analyzeExactClassDeclaration(node, demanded, reachable, frame);
     case SourceSyntaxKind::CompoundAssignment:
       return analyzeCompoundAssignment(node, demanded, reachable, frame);
     case SourceSyntaxKind::IncrementStatement:
@@ -3385,6 +3387,20 @@ private:
         destination.capabilityValidity = CallCapabilityValidity::Valid;
     };
 
+    if (destination.fact.declaredDomain.has_value()) {
+      // Gate D staging: the declared-domain metadata is authoritative,
+      // but the assignment execution lane lands with the runtime slot
+      // work. Never fall through to the single-type comparison below:
+      // the binding's `type` is only a path-invariant key for such a
+      // binding, never its assignment-compatibility authority.
+      addDiagnostic(
+          frame, SourceDiagnosticKind::ExactClassDomainAssignmentUnavailable,
+          span,
+          "assignment to an exact-classification binding awaits the "
+          "Gate D execution lane");
+      return false;
+    }
+
     if (destination.fact.type != source.type) {
       addDiagnostic(frame, SourceDiagnosticKind::AssignmentTypeMismatch, span,
                     "assignment source and destination have different types");
@@ -3899,6 +3915,129 @@ private:
                 *declaration->binding, declarator.name, declaration->scope,
                 rhs.normals.front(), declarator.nameSpan, frame);
         }
+        rhs.normals.clear();
+        mergeAbrupt(item, std::move(rhs));
+      }
+      item.normalReachable = initialized;
+      if (!initialized)
+        item.incomplete = true;
+      continuation = initialized;
+      mergeAbrupt(result, std::move(item));
+    }
+    result.normalReachable = continuation;
+    if (result.normalReachable && demanded)
+      result.normals.push_back(unitValue(node.span));
+    return result;
+  }
+
+  // Gate D: dedicated persistent exact-classification declaration
+  // (`Rational ? Irrational x`, either spelling order). The declared
+  // domain {Rational, Irrational} is validated against the
+  // AUTHORITATIVE resolved types - spelling alone is never evidence.
+  // Every declarator begins Uninitialized: U is an Empty slot with NO
+  // RuntimeValueInstance, and the declared-domain fact rides on the
+  // binding fact as metadata (never a third type, never a union).
+  [[nodiscard]] Effect analyzeExactClassDeclaration(
+      const SourceSyntaxNode &node, bool demanded, bool reachable,
+      Frame &frame) {
+    const auto resolveDomainMember =
+        [&](const std::optional<SourceTypeReferenceSyntax> &spelling)
+        -> std::optional<FunctionResultValueType> {
+      if (!spelling.has_value())
+        return std::nullopt;
+      const auto type = resolveSourceSemanticType(*spelling, typeContext_);
+      if (!type.has_value() ||
+          type->kind != FunctionResultValueTypeKind::Mvm ||
+          !type->mvmType.has_value() ||
+          !semantics::isExactClassDomainMember(*type->mvmType))
+        return std::nullopt;
+      return type;
+    };
+    const auto first = resolveDomainMember(node.resultType);
+    const auto second = resolveDomainMember(node.domainType);
+    const bool domainValid = first.has_value() && second.has_value() &&
+                             *first->mvmType != *second->mvmType;
+    // The parser already rejects every non-canonical spelling pair with
+    // its own structural diagnostic; this layer reports only the case
+    // spelling cannot see (a canonical spelling resolving to something
+    // other than the builtin exact classes, e.g. nominal shadowing).
+    const bool canonicalSpellingPair =
+        node.resultType.has_value() && node.domainType.has_value() &&
+        ((node.resultType->spelling == "Rational" &&
+          node.domainType->spelling == "Irrational") ||
+         (node.resultType->spelling == "Irrational" &&
+          node.domainType->spelling == "Rational"));
+    if (!domainValid && canonicalSpellingPair)
+      addDiagnostic(
+          frame, SourceDiagnosticKind::UnsupportedSourceType,
+          node.domainType.has_value() ? node.domainType->span : node.span,
+          "exact-classification declaration domain is not exactly "
+          "Rational ? Irrational");
+
+    Effect result;
+    bool continuation = reachable;
+    for (const auto &declarator : node.declarators) {
+      Effect item;
+      const auto *declaration = lexicalDeclarationAt(
+          declarator.nameSpan, SourceLexicalDeclarationKind::ExplicitVariable,
+          frame.lexicalCallable);
+      if (!continuation) {
+        if (declarator.initializer) {
+          auto initializer =
+              analyzeNode(*declarator.initializer, true, false, frame);
+          initializer.normals.clear();
+          mergeAbrupt(item, std::move(initializer));
+        }
+        mergeAbrupt(result, std::move(item));
+        continue;
+      }
+      if (declaration == nullptr || !declaration->valid ||
+          !declaration->binding.has_value() || !domainValid) {
+        item.normalReachable = true;
+        mergeAbrupt(result, std::move(item));
+        continue;
+      }
+      if (frame.abstractFlowMode && frame.structuredControlDepth != 0) {
+        bool itemNormal = true;
+        if (declarator.initializer) {
+          auto rhs = analyzeNode(*declarator.initializer, true, continuation,
+                                 frame);
+          addDiagnostic(
+              frame,
+              SourceDiagnosticKind::ExactClassDomainAssignmentUnavailable,
+              declarator.nameSpan,
+              "exact-classification binding initialization awaits the "
+              "Gate D execution lane");
+          rhs.incomplete = true;
+          itemNormal = false;
+          rhs.normals.clear();
+          mergeAbrupt(item, std::move(rhs));
+        }
+        item.normalReachable = itemNormal;
+        continuation = itemNormal;
+        mergeAbrupt(result, std::move(item));
+        continue;
+      }
+      if (findNamedBindingById(frame, *declaration->binding) == nullptr) {
+        const auto declared =
+            semantics::declareUninitializedExactClassBinding(
+                *declaration->binding);
+        appendNamedBinding(
+            frame, Binding{declarator.name, declaration->scope,
+                           declared.binding, declared.diagnostic, std::nullopt,
+                           std::nullopt});
+      }
+      bool initialized = declarator.initializer == nullptr;
+      if (declarator.initializer) {
+        auto rhs =
+            analyzeNode(*declarator.initializer, true, continuation, frame);
+        addDiagnostic(
+            frame, SourceDiagnosticKind::ExactClassDomainAssignmentUnavailable,
+            declarator.nameSpan,
+            "exact-classification binding initialization awaits the "
+            "Gate D execution lane");
+        rhs.incomplete = true;
+        initialized = false;
         rhs.normals.clear();
         mergeAbrupt(item, std::move(rhs));
       }

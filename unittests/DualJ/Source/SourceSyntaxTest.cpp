@@ -470,6 +470,106 @@ end
   return true;
 }
 
+// Gate D: the dedicated persistent exact-classification declaration
+// `Rational ? Irrational x`. ONE canonical declared domain
+// {Rational, Irrational} (either spelling order accepted), dedicated
+// contextual declaration form only - never a general union grammar.
+[[nodiscard]] bool exactClassDeclarationTestsHold() {
+  // Positive: canonical spelling, node shape, spans, declarators.
+  const auto parsed = parseDualJSource(
+      "function f() -> Unit\n  Rational ? Irrational x\nend\n");
+  if (!parsed.complete() || parsed.roots.size() != 1) return false;
+  const auto& decl = *parsed.roots[0]->children[0]->children[0];
+  if (decl.kind != SourceSyntaxKind::ExactClassDeclaration) return false;
+  if (decl.text != "Rational ? Irrational") return false;
+  if (!decl.resultType.has_value() || decl.resultType->spelling != "Rational")
+    return false;
+  if (!decl.domainType.has_value() || decl.domainType->spelling != "Irrational")
+    return false;
+  if (decl.declarators.size() != 1 || decl.declarators[0].name != "x" ||
+      decl.declarators[0].initializer != nullptr)
+    return false;
+  // Span evidence: the node begins at the first class spelling; each
+  // class spelling keeps its own source span.
+  if (decl.span.begin != decl.resultType->span.begin) return false;
+  if (decl.resultType->span.end == decl.domainType->span.begin) return false;
+
+  // Reverse spelling: accepted, SAME canonical domain presentation,
+  // source-order spelling evidence preserved.
+  const auto reversed = parseDualJSource(
+      "function f() -> Unit\n  Irrational ? Rational y\nend\n");
+  if (!reversed.complete() || reversed.roots.size() != 1) return false;
+  const auto& rev = *reversed.roots[0]->children[0]->children[0];
+  if (rev.kind != SourceSyntaxKind::ExactClassDeclaration) return false;
+  if (rev.text != "Rational ? Irrational") return false;
+  if (!rev.resultType.has_value() || rev.resultType->spelling != "Irrational" ||
+      !rev.domainType.has_value() || rev.domainType->spelling != "Rational")
+    return false;
+  if (rev.declarators.size() != 1 || rev.declarators[0].name != "y")
+    return false;
+
+  // Initializer and multi-declarator forms reuse the ordinary
+  // declarator-list grammar.
+  const auto initialized = parseDualJSource(
+      "function f() -> Unit\n  Rational ? Irrational a = sqrt(4), b\nend\n");
+  if (!initialized.complete()) return false;
+  const auto& init = *initialized.roots[0]->children[0]->children[0];
+  if (init.kind != SourceSyntaxKind::ExactClassDeclaration ||
+      init.declarators.size() != 2 ||
+      init.declarators[0].initializer == nullptr ||
+      init.declarators[0].initializer->kind != SourceSyntaxKind::Call ||
+      init.declarators[1].initializer != nullptr)
+    return false;
+
+  // Duplicate-class domains are rejected (both orders).
+  for (const auto* source : {
+           "function f() -> Unit\n  Rational ? Rational x\nend\n",
+           "function f() -> Unit\n  Irrational ? Irrational x\nend\n"}) {
+    const auto duplicate = parseDualJSource(source);
+    if (duplicate.complete()) return false;
+    bool found = false;
+    for (const auto& diagnostic : duplicate.diagnostics)
+      found = found ||
+              diagnostic.kind == SourceSyntaxDiagnosticKind::InvalidExactClassDomain;
+    if (!found) return false;
+  }
+
+  // Arbitrary TypeExpr ? TypeExpr domains are rejected: this is not a
+  // general union form.
+  const auto arbitrary =
+      parseDualJSource("function f() -> Unit\n  Int64 ? Float64 x\nend\n");
+  if (arbitrary.complete()) return false;
+  bool arbitraryFound = false;
+  for (const auto& diagnostic : arbitrary.diagnostics)
+    arbitraryFound = arbitraryFound ||
+                     diagnostic.kind ==
+                         SourceSyntaxDiagnosticKind::InvalidExactClassDomain;
+  if (!arbitraryFound) return false;
+
+  // `A ? B` never becomes an expression: the statement-level form
+  // requires a declarator name, and expression position stays illegal.
+  const auto noName =
+      parseDualJSource("function f() -> Unit\n  Rational ? Irrational\nend\n");
+  if (noName.complete()) return false;
+  bool noNameFound = false;
+  for (const auto& diagnostic : noName.diagnostics)
+    noNameFound = noNameFound ||
+                  diagnostic.kind == SourceSyntaxDiagnosticKind::ExpectedIdentifier;
+  if (!noNameFound) return false;
+  const auto expression =
+      parseDualJSource("function f() -> Unit\n  x = Rational ? Irrational\nend\n");
+  if (expression.complete()) return false;
+
+  // The result-contract `?` (Int64 ? String!) is untouched: it still
+  // parses as a contract, not as an ExactClassDeclaration.
+  const auto contract = parseDualJSource(
+      "function f() -> Int64 ? String!\n  1\nend\n"
+      "function main() -> Unit\n  println(f())\nend\n");
+  if (!contract.complete()) return false;
+
+  return true;
+}
+
 [[nodiscard]] bool structDeclarationTestsHold() {
   const auto parsed = parseDualJSource(R"duj(struct Position
   Float64 x, y, z
@@ -1044,6 +1144,7 @@ int main() {
       !frozenFunctionHeaderNegativesHold() ||
       !typedDeclarationTestsHold() || !structDeclarationTestsHold() ||
       !colonDeclarationRemovalTestsHold() || !mutationSugarTestsHold() ||
+      !exactClassDeclarationTestsHold() ||
       !parameterGrammarTestsHold() || !multilineDelimitedLayoutTestsHold() ||
       !numericErgonomicsSyntaxTestsHold() || !elseifSyntaxTestsHold())
     return 1;

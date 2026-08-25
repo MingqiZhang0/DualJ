@@ -853,6 +853,20 @@ private:
                SourceTokenKind::QuantitySymbolCandidate;
   }
 
+  // Gate D: the dedicated exact-classification declaration begins with
+  // `Identifier ? Identifier` at statement position (e.g.
+  // `Rational ? Irrational x`). This lookahead only ENTERS the
+  // dedicated declaration routine; the routine itself validates that
+  // the pair is exactly {Rational, Irrational}. `?` remains illegal in
+  // every expression position - this is a contextual declaration form,
+  // never a general TypeExpr ? TypeExpr grammar.
+  [[nodiscard]] bool exactClassDeclarationAhead() const {
+    if (!is(SourceTokenKind::Identifier) || cursor_ + 2 >= tokens_.size())
+      return false;
+    return tokens_[cursor_ + 1].kind == SourceTokenKind::Question &&
+           tokens_[cursor_ + 2].kind == SourceTokenKind::Identifier;
+  }
+
   [[nodiscard]] std::unique_ptr<SourceSyntaxNode> statement() {
     if (accept(SourceTokenKind::KwFunction))
       return functionDeclaration(before());
@@ -885,6 +899,8 @@ private:
             "case has no matching handle statement");
       return node(SourceSyntaxKind::Error, before().span);
     }
+    if (exactClassDeclarationAhead())
+      return exactClassDeclaration();
     if (typedDeclarationAhead())
       return variableDeclaration();
 
@@ -946,14 +962,11 @@ private:
     return expression;
   }
 
-  [[nodiscard]] std::unique_ptr<SourceSyntaxNode> variableDeclaration() {
-    auto result = node(SourceSyntaxKind::VariableDeclaration, here().span);
-    result->resultType = typeReference();
-    if (!result->resultType)
-      return result;
-    result->text = result->resultType->spelling;
-    result->span = result->resultType->span;
-
+  // Shared declarator-list tail of the typed declaration forms
+  // (`Type a = 0, b` and Gate D `Rational ? Irrational x`): every
+  // declarator is an INDEPENDENT declaration event with its own name
+  // span and its own optional initializer expression.
+  void declaratorList(SourceSyntaxNode &result) {
     do {
       SourceDeclaratorSyntax declarator;
       if (is(SourceTokenKind::Identifier)) {
@@ -977,12 +990,67 @@ private:
 
       if (accept(SourceTokenKind::Equal)) {
         declarator.initializer = expressionValue();
-        result->span.end = declarator.initializer->span.end;
+        result.span.end = declarator.initializer->span.end;
       } else {
-        result->span.end = declarator.nameSpan.end;
+        result.span.end = declarator.nameSpan.end;
       }
-      result->declarators.push_back(std::move(declarator));
+      result.declarators.push_back(std::move(declarator));
     } while (accept(SourceTokenKind::Comma));
+  }
+
+  // Gate D: dedicated persistent exact-classification declaration.
+  // `<class> ? <class> declarator (, ...)` where the two class
+  // spellings must be exactly Rational and Irrational (either source
+  // order accepted). The canonical node text is
+  // "Rational ? Irrational" regardless of source order; both spelling
+  // evidences keep their own spans. This routine is the ONLY consumer
+  // of statement-level `?`: it never enters TypeExpr or expression
+  // position, so no general union grammar is created.
+  [[nodiscard]] std::unique_ptr<SourceSyntaxNode> exactClassDeclaration() {
+    auto result = node(SourceSyntaxKind::ExactClassDeclaration, here().span);
+    result->resultType = typeReference();
+    if (!result->resultType)
+      return result;
+    result->span = result->resultType->span;
+    if (!accept(SourceTokenKind::Question)) {
+      // Unreachable through exactClassDeclarationAhead; fail closed.
+      error(SourceSyntaxDiagnosticKind::UnexpectedToken, here().span,
+            "expected '?' in an exact-classification declaration");
+      return result;
+    }
+    result->domainType = typeReference();
+    if (!result->domainType)
+      return result;
+    const auto &first = result->resultType->spelling;
+    const auto &second = result->domainType->spelling;
+    const auto domainSpan =
+        joined(result->resultType->span.begin, result->domainType->span.end);
+    if (first == second) {
+      error(SourceSyntaxDiagnosticKind::InvalidExactClassDomain, domainSpan,
+            "exact-classification declaration duplicates class '" + first +
+                "'; the declared domain is exactly Rational ? Irrational");
+    } else if (!((first == "Rational" && second == "Irrational") ||
+                 (first == "Irrational" && second == "Rational"))) {
+      error(SourceSyntaxDiagnosticKind::InvalidExactClassDomain, domainSpan,
+            "'" + first + " ? " + second +
+                "' is not an exact-classification domain; the only "
+                "declared domain is Rational ? Irrational");
+    }
+    // Canonical presentation order: Rational, Irrational - independent
+    // of the accepted source spelling order.
+    result->text = "Rational ? Irrational";
+    declaratorList(*result);
+    return result;
+  }
+
+  [[nodiscard]] std::unique_ptr<SourceSyntaxNode> variableDeclaration() {
+    auto result = node(SourceSyntaxKind::VariableDeclaration, here().span);
+    result->resultType = typeReference();
+    if (!result->resultType)
+      return result;
+    result->text = result->resultType->spelling;
+    result->span = result->resultType->span;
+    declaratorList(*result);
     return result;
   }
 

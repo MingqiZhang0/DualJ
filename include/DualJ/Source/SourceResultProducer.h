@@ -115,6 +115,11 @@ enum class SourceDiagnosticKind : std::uint8_t {
   ResultHandlerTrivialOrdinaryCall,
   UnitResultBinder,
   DirectResultForwardingMismatch,
+  // Gate D: assignment/initialization of a persistent
+  // exact-classification binding that the current gate does not
+  // authorize (the value's class is outside the declared domain, or
+  // the assignment lane is not yet implemented).
+  ExactClassDomainAssignmentUnavailable,
 };
 
 struct SourceDiagnostic {

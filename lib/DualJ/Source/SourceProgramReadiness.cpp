@@ -69,6 +69,10 @@ classifySourceProgramDiagnostic(SourceSyntaxDiagnosticKind kind) {
   case SourceSyntaxDiagnosticKind::UnterminatedInterpolatedString:
   case SourceSyntaxDiagnosticKind::LoneClosingBraceInInterpolation:
   case SourceSyntaxDiagnosticKind::EmptyInterpolationHole:
+  // Gate D: an invalid `Type ? Type` declaration domain is a structural
+  // source error: the spelling contradicts the dedicated declaration
+  // grammar (the only domain is Rational ? Irrational).
+  case SourceSyntaxDiagnosticKind::InvalidExactClassDomain:
     return SourceProgramDiagnosticDisposition::SourceInvalid;
   }
   // TD-02 closure: every classifier switch is intentionally exhaustive with
@@ -185,6 +189,10 @@ classifySourceProgramDiagnostic(SourceDiagnosticKind kind) {
   // Recognized construction semantics the current compiler cannot yet
   // evaluate (Phase 5B.2): a capability gap, not a source defect.
   case SourceDiagnosticKind::ConstructionEvaluationUnavailable:
+  // Gate D staging: the exact-classification binding is recognized and
+  // its declared domain is authoritative, but its assignment execution
+  // lane is not yet implemented - a capability gap, not a source defect.
+  case SourceDiagnosticKind::ExactClassDomainAssignmentUnavailable:
   case SourceDiagnosticKind::AnalysisIncomplete:
     return SourceProgramDiagnosticDisposition::SemanticAnalysisUnavailable;
   }

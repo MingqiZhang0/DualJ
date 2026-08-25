@@ -337,6 +337,15 @@ struct ReferencePreparedCallable {
   std::vector<semantics::SemanticType> slotTypes;
   std::vector<semantics::TypeSemantics> slotSemantics;
   std::vector<std::string> slotNames;
+  // Gate D: parallel to slotTypes. slotDeclaredDomains[i] is present IFF
+  // slot i belongs to a persistent exact-classification binding
+  // (`Rational ? Irrational x`). This is the ONE authoritative
+  // declared-domain fact of the slot; slotTypes[i] then holds only the
+  // canonical first domain member (Rational) as a preparation key and
+  // must never be consulted as the slot's value-type authority. The
+  // active runtime class is always store.typeOf(current value).
+  std::vector<std::optional<semantics::DeclaredExactClassDomain>>
+      slotDeclaredDomains;
   ReferencePreparedStatement body;
   // Ordinary-result projection only. Both are nullopt for a nontrivial
   // result contract; resultAlternatives and resultAlternativeSemantics are
