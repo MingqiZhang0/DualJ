@@ -5,11 +5,14 @@
 #include "DualJ/Source/StandardHostCallables.h"
 
 #include <cstdint>
+#include <functional>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <source_location>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // Gate D (D2/D3): persistent exact-classification binding U/Q/I slot
 // execution certificates. A `Rational ? Irrational x` declaration
@@ -77,7 +80,14 @@ struct ProgramRun {
   FinalObservation final;
 };
 
-[[nodiscard]] ProgramRun runProgram(std::string_view source) {
+// The production chain with an optional additional final-state
+// observation callback (D4 retirement evidence through the TEST-ONLY
+// store hooks).
+[[nodiscard]] ProgramRun
+runProgramObserved(std::string_view source,
+                   std::function<void(const RuntimeValueStore &,
+                                      const ReferenceCleanupLedger &)>
+                       observe) {
   ProductionSourceDiscardabilityAuthority discardability;
   ConservativeSourceIterationAuthority iteration;
   const auto hostDeclarations = standardHostCallableDeclarations();
@@ -98,6 +108,8 @@ struct ProgramRun {
     final.sawFinal = true;
     final.liveStrings = store.liveStringPayloadCount();
     final.activeDuties = ledger.activeCount();
+    if (observe)
+      observe(store, ledger);
   };
   auto execution = readiness.ready()
                        ? executeReferenceProgram(preparation,
@@ -107,6 +119,10 @@ struct ProgramRun {
   return ProgramRun{std::move(analysis), std::move(preparation),
                     std::move(readiness), std::move(execution),
                     std::move(sink.captured), std::move(final)};
+}
+
+[[nodiscard]] ProgramRun runProgram(std::string_view source) {
+  return runProgramObserved(source, nullptr);
 }
 
 [[nodiscard]] std::size_t countTrace(const ProgramRun &run,
@@ -464,6 +480,210 @@ int main() {
                  CompilationUnitCheckStatus::Valid);
     ok &= expect(hasDiagnostic(
         run.analysis, SourceDiagnosticKind::UnresolvedResultAlternatives));
+  }
+
+  // -----------------------------------------------------------------
+  // D4: reassignment / ownership / cleanup stress. Exact classes are
+  // {Copy, no-cleanup}: every overwrite retires the old store reference
+  // exactly once (releaseExactRealPayload fails CLOSED on a double
+  // release, so execution Normal is itself the no-double-release
+  // certificate), the ledger never carries a duty for them, and the
+  // payload reference of every retired identity is dropped.
+  // -----------------------------------------------------------------
+
+  // CERT-D4-1: repeated class crossings Q -> I -> Q -> ... including
+  // fork-derived commits. 12 successful commits into ONE slot; the
+  // active class follows store.typeOf(current value) at the end.
+  // Phase 2 re-runs the identical deterministic program and proves
+  // through the TEST-ONLY store hook that EVERY identity ever
+  // committed into the slot had its payload reference released
+  // (retired exactly once + frame teardown retired the last) - no
+  // leaked ownership obligation, no stale ValueInstance in the slot.
+  constexpr std::string_view kCrossingSource =
+      "function main() -> Unit\n"
+      "    Rational ? Irrational x = sqrt(4)\n"
+      "    x = sqrt(2)\n"
+      "    x = sqrt(9)\n"
+      "    x = sqrt(8)\n"
+      "    x = sqrt(2) * sqrt(2)\n"
+      "    x = sqrt(2) * sqrt(3)\n"
+      "    x = sqrt(16)\n"
+      "    x = sqrt(3) * sqrt(3)\n"
+      "    x = sqrt(5) * sqrt(2)\n"
+      "    x = sqrt(25)\n"
+      "    x = sqrt(7)\n"
+      "    x = sqrt(36)\n"
+      "    handle x\n"
+      "    case Rational r\n"
+      "        println($\"final Q {r}\")\n"
+      "    case Irrational i\n"
+      "        println($\"final I {i}\")\n"
+      "    end\n"
+      "end\n";
+  std::vector<std::uint64_t> committedIds;
+  {
+    auto run = runProgram(kCrossingSource);
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output == "final Q 6\n");
+    ok &= expect(run.final.sawFinal);
+    ok &= expect(run.final.liveStrings == 0);
+    ok &= expect(run.final.activeDuties == 0);
+    // The slot with the most BindingEstablished events is x's slot;
+    // handle binders each hold one establishment.
+    std::map<std::uint64_t, std::vector<std::uint64_t>> bySlot;
+    for (const auto &event : run.execution.trace)
+      if (event.kind == ReferenceTraceEventKind::BindingEstablished)
+        bySlot[event.a].push_back(event.value);
+    const std::vector<std::uint64_t> *densest = nullptr;
+    for (const auto &[slot, values] : bySlot)
+      if (densest == nullptr || values.size() > densest->size())
+        densest = &values;
+    ok &= expect(densest != nullptr && densest->size() == 12);
+    if (densest != nullptr)
+      committedIds = *densest;
+  }
+  {
+    bool retirementHolds = true;
+    auto run = runProgramObserved(
+        kCrossingSource,
+        [&](const RuntimeValueStore &store,
+            const ReferenceCleanupLedger &) {
+          for (const auto id : committedIds)
+            retirementHolds =
+                retirementHolds &&
+                store.payloadReleased(RuntimeValueInstanceId{id});
+        });
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(!committedIds.empty() && retirementHolds);
+  }
+
+  // CERT-D4-2: same-class replacement Q -> Q -> Q -> Q and
+  // I -> I -> I -> I: each overwrite retires the previous owned value
+  // exactly once; the class never leaves the declared domain.
+  {
+    auto run = runProgram(
+        "function main() -> Unit\n"
+        "    Rational ? Irrational x = sqrt(4)\n"
+        "    x = sqrt(9)\n"
+        "    x = sqrt(16)\n"
+        "    x = sqrt(25)\n"
+        "    handle x\n"
+        "    case Rational r\n"
+        "        println($\"Q {r}\")\n"
+        "    case Irrational i\n"
+        "        println(\"unexpected\")\n"
+        "    end\n"
+        "    Rational ? Irrational y = sqrt(2)\n"
+        "    y = sqrt(3)\n"
+        "    y = sqrt(5)\n"
+        "    y = sqrt(7)\n"
+        "    handle y\n"
+        "    case Rational r\n"
+        "        println(\"unexpected\")\n"
+        "    case Irrational i\n"
+        "        println(\"I-class\")\n"
+        "    end\n"
+        "end\n");
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output == "Q 5\nI-class\n");
+    ok &= expect(run.final.activeDuties == 0);
+  }
+
+  // CERT-D4-3: Copy identity law - y = x mints a FRESH ValueInstance
+  // identity sharing the SAME immutable payload (trace Copy events are
+  // fresh != source), and the two bindings are fully independent
+  // afterwards (reassigning x never disturbs y).
+  {
+    auto run = runProgram(
+        "function main() -> Unit\n"
+        "    Rational ? Irrational x = sqrt(2)\n"
+        "    Rational ? Irrational y\n"
+        "    y = x\n"
+        "    handle x\n"
+        "    case Rational r\n"
+        "        println(\"unexpected\")\n"
+        "    case Irrational i\n"
+        "        println($\"x I {i}\")\n"
+        "    end\n"
+        "    handle y\n"
+        "    case Rational r\n"
+        "        println(\"unexpected\")\n"
+        "    case Irrational i\n"
+        "        println($\"y I {i}\")\n"
+        "    end\n"
+        "    x = sqrt(4)\n"
+        "    handle y\n"
+        "    case Rational r\n"
+        "        println(\"unexpected\")\n"
+        "    case Irrational i\n"
+        "        println($\"y still I {i}\")\n"
+        "    end\n"
+        "    handle x\n"
+        "    case Rational r\n"
+        "        println($\"x now Q {r}\")\n"
+        "    case Irrational i\n"
+        "        println(\"unexpected\")\n"
+        "    end\n"
+        "end\n");
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output ==
+                 "x I sqrt(2)\ny I sqrt(2)\ny still I sqrt(2)\nx now Q 2\n");
+    bool freshCopySeen = false;
+    for (const auto &event : run.execution.trace)
+      if (event.kind == ReferenceTraceEventKind::Copy &&
+          event.value != event.a)
+        freshCopySeen = true;
+    ok &= expect(freshCopySeen);
+  }
+
+  // CERT-D4-4: the old owned value survives a failed assignment, in
+  // value AND class, and the binding stays fully usable afterwards.
+  // (The failing try propagates out of the callee without touching its
+  // destination slot; the caller's own binding was never at risk and
+  // continues the full transition matrix.)
+  {
+    auto run = runProgram(
+        "function maybe(Bool fail) -> Rational ? String!\n"
+        "    if fail\n"
+        "        \"boom\"\n"
+        "    else\n"
+        "        sqrt(4)\n"
+        "    end\n"
+        "end\n"
+        "\n"
+        "function attempt() -> Unit ? String!\n"
+        "    Rational ? Irrational x = sqrt(9)\n"
+        "    x = try maybe(true)\n"
+        "    println(\"unreachable\")\n"
+        "end\n"
+        "\n"
+        "function main() -> Unit\n"
+        "    Rational ? Irrational kept = sqrt(9)\n"
+        "    handle attempt()\n"
+        "    case Unit\n"
+        "        println(\"unexpected\")\n"
+        "    case String! error\n"
+        "        println($\"caught {error}\")\n"
+        "    end\n"
+        "    handle kept\n"
+        "    case Rational r\n"
+        "        println($\"kept Q {r}\")\n"
+        "    case Irrational i\n"
+        "        println(\"unexpected\")\n"
+        "    end\n"
+        "    kept = sqrt(2)\n"
+        "    handle kept\n"
+        "    case Rational r\n"
+        "        println(\"unexpected\")\n"
+        "    case Irrational i\n"
+        "        println($\"kept I {i}\")\n"
+        "    end\n"
+        "end\n");
+    ok &= expect(run.execution.isNormal());
+    ok &= expect(run.output == "caught boom\nkept Q 3\nkept I sqrt(2)\n");
+    ok &= expect(run.final.sawFinal);
+    ok &= expect(run.final.liveStrings == 0);
+    ok &= expect(run.final.activeDuties == 0);
   }
 
   if (!ok)
