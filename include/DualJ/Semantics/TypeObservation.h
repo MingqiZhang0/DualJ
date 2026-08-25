@@ -257,6 +257,61 @@ struct TypePattern {
   return false;
 }
 
+[[nodiscard]] constexpr ClassificationConcreteStates
+classificationStatesMatchingPattern(DeclaredExactClassDomain domain,
+                                    TypePattern pattern) {
+  if (!isTypePatternWellFormed(pattern))
+    return ClassificationConcreteStates::None;
+  switch (pattern.kind) {
+  case TypePattern::Kind::Concrete:
+    if (pattern.concrete == SemanticType::builtin(BuiltinTypeKind::Rational))
+      return ClassificationConcreteStates::Rational;
+    if (pattern.concrete ==
+        SemanticType::builtin(BuiltinTypeKind::Irrational))
+      return ClassificationConcreteStates::Irrational;
+    return ClassificationConcreteStates::None;
+  case TypePattern::Kind::UnclarifiedFamily:
+    return ClassificationConcreteStates::Unclarified;
+  case TypePattern::Kind::UnclarifiedExactDomain:
+    return pattern.unclarifiedDomain == domain
+               ? ClassificationConcreteStates::Unclarified
+               : ClassificationConcreteStates::None;
+  }
+  return ClassificationConcreteStates::None;
+}
+
+struct ClassificationTypestateRefinement {
+  // nullopt is the empty concrete set: that control-flow edge is unreachable.
+  std::optional<ClassificationTypestate> whenTrue;
+  std::optional<ClassificationTypestate> whenFalse;
+
+  friend constexpr bool operator==(
+      const ClassificationTypestateRefinement &,
+      const ClassificationTypestateRefinement &) = default;
+};
+
+// The ONE Gate G refinement law: alpha(gamma(A) intersect [[P]]) and
+// alpha(gamma(A) minus [[P]]). No caller may infer a complement class by
+// special case; U participates in the same finite set arithmetic.
+[[nodiscard]] constexpr ClassificationTypestateRefinement
+refineClassificationTypestate(ClassificationTypestate incoming,
+                              DeclaredExactClassDomain domain,
+                              TypePattern pattern) {
+  if (!isClassificationTypestateWellFormed(incoming) ||
+      !isTypePatternWellFormed(pattern))
+    return {};
+  const auto incomingBits = static_cast<std::uint8_t>(
+      concretizeClassificationTypestate(incoming));
+  const auto patternBits = static_cast<std::uint8_t>(
+      classificationStatesMatchingPattern(domain, pattern));
+  const auto trueBits = static_cast<ClassificationConcreteStates>(
+      incomingBits & patternBits);
+  const auto falseBits = static_cast<ClassificationConcreteStates>(
+      incomingBits & static_cast<std::uint8_t>(~patternBits));
+  return {abstractClassificationStates(trueBits),
+          abstractClassificationStates(falseBits)};
+}
+
 static_assert(isObservedTypeWellFormed(
     ObservedType::concreteType(BuiltinTypeKind::Rational)));
 static_assert(isObservedTypeWellFormed(ObservedType::unclarified()));
@@ -267,6 +322,15 @@ static_assert(matchesObservedType(
 static_assert(!matchesObservedType(
     ObservedType::unclarified(),
     TypePattern::concreteType(BuiltinTypeKind::Rational)));
+static_assert(
+    refineClassificationTypestate(
+        {InitState::Initialized, ExactClassPossibilities::Both}, {},
+        TypePattern::concreteType(BuiltinTypeKind::Rational)) ==
+    ClassificationTypestateRefinement{
+        ClassificationTypestate{InitState::Initialized,
+                                ExactClassPossibilities::Rational},
+        ClassificationTypestate{InitState::Initialized,
+                                ExactClassPossibilities::Irrational}});
 
 } // namespace dualj::semantics
 

@@ -152,6 +152,34 @@ function(const Analysis &analysis, std::string_view name) {
   return nullptr;
 }
 
+[[nodiscard]] const SourceSyntaxNode *syntaxFunction(const Analysis &analysis,
+                                                     std::string_view name) {
+  for (const auto &root : analysis.syntax.roots)
+    if (root->kind == SourceSyntaxKind::Function && root->text == name)
+      return root.get();
+  return nullptr;
+}
+
+void collectSyntaxNodes(const SourceSyntaxNode &node, SourceSyntaxKind kind,
+                        std::vector<const SourceSyntaxNode *> &result) {
+  if (node.kind == kind)
+    result.push_back(&node);
+  for (const auto &child : node.children)
+    collectSyntaxNodes(*child, kind, result);
+  for (const auto &declarator : node.declarators)
+    if (declarator.initializer)
+      collectSyntaxNodes(*declarator.initializer, kind, result);
+}
+
+[[nodiscard]] std::optional<BindingId>
+bindingId(const SourceLexicalResolutionResult &lexical,
+          std::string_view name) {
+  for (const auto &declaration : lexical.declarations)
+    if (declaration.name == name && declaration.binding.has_value())
+      return declaration.binding;
+  return std::nullopt;
+}
+
 [[nodiscard]] std::optional<SourceBindingFlowFact>
 binding(const SourceFlowEnvironment &environment,
         const SourceLexicalResolutionResult &lexical, std::string_view name) {
@@ -1517,6 +1545,163 @@ end
   return true;
 }
 
+[[nodiscard]] bool gateGDirectIfNarrowingCasesHold() {
+  constexpr std::string_view source = R"duj(
+function narrow_qi() -> Unit
+  Rational ? Irrational g3_qi
+  g3_qi = sqrt(2) * sqrt(2)
+  if g3_qi.istype(Rational)
+    g3_qi.type()
+  else
+    g3_qi.type()
+  end
+  ()
+end
+function narrow_uqi(Bool first, Bool second) -> Unit
+  Rational ? Irrational g3_uqi
+  if first
+    g3_uqi = sqrt(4)
+  end
+  if second
+    g3_uqi = sqrt(2)
+  end
+  if g3_uqi.istype(Rational)
+    g3_uqi.type()
+  else
+    g3_uqi.type()
+  end
+  ()
+end
+function narrow_unclarified(Bool first, Bool second) -> Unit
+  Rational ? Irrational g3_u
+  if first
+    g3_u = sqrt(4)
+  end
+  if second
+    g3_u = sqrt(2)
+  end
+  if g3_u.istype(Unclarified)
+    g3_u.type()
+  else
+    g3_u.type()
+  end
+  ()
+end
+function narrow_open(Bool flag) -> Unit
+  Rational ? Irrational g3_open
+  if flag
+    g3_open = sqrt(4)
+  end
+  if g3_open.istype(Unclarified<>)
+    g3_open.type()
+  else
+    g3_open.type()
+  end
+  ()
+end
+function narrow_exact_reverse(Bool flag) -> Unit
+  Rational ? Irrational g3_exact
+  if flag
+    g3_exact = sqrt(2)
+  end
+  if g3_exact.istype(Unclarified<Irrational, Rational>)
+    g3_exact.type()
+  else
+    g3_exact.type()
+  end
+  ()
+end
+function impossible_edge() -> Unit
+  Rational ? Irrational g3_impossible = sqrt(4)
+  if g3_impossible.istype(Irrational)
+    g3_impossible.type()
+  else
+    g3_impossible.type()
+  end
+  ()
+end
+function no_bool_provenance() -> Unit
+  Rational ? Irrational g3_bool
+  g3_bool = sqrt(2) * sqrt(2)
+  Bool remembered = g3_bool.istype(Rational)
+  if remembered
+    g3_bool.type()
+  else
+    g3_bool.type()
+  end
+  ()
+end
+)duj";
+  const auto analysis = analyze(source);
+  if (!expect(analysis.syntax.complete()))
+    return false;
+
+  const auto verify = [&](std::string_view functionName,
+                          std::string_view bindingName,
+                          std::span<const ClassificationTypestate> expected,
+                          std::size_t missingPrefix = 0) {
+    const auto *syntax = syntaxFunction(analysis, functionName);
+    const auto *flow = function(analysis, functionName);
+    const auto id = bindingId(analysis.lexical, bindingName);
+    if (!expect(syntax != nullptr) || !expect(flow != nullptr) ||
+        !expect(id.has_value()) || !expect(flow->diagnostics.empty()))
+      return false;
+    std::vector<const SourceSyntaxNode *> observations;
+    collectSyntaxNodes(*syntax, SourceSyntaxKind::TypeObservation,
+                       observations);
+    if (!expect(observations.size() == expected.size() + missingPrefix))
+      return false;
+    for (std::size_t index = 0; index < observations.size(); ++index) {
+      const auto *point = flow->findFlowPoint(
+          observations[index]->span, SourceSyntaxKind::TypeObservation);
+      if (index < missingPrefix) {
+        if (!expect(point == nullptr))
+          return false;
+        continue;
+      }
+      if (!expect(point != nullptr))
+        return false;
+      const auto fact = flow->findBefore(*point, *id);
+      const auto wanted = expected[index - missingPrefix];
+      if (!expect(fact.has_value()) ||
+          !expect(fact->core.init == wanted.init) ||
+          !expect(fact->core.exactClassPossibilities == wanted.active) ||
+          !expect(fact->core.declaredDomain.has_value()))
+        return false;
+    }
+    return true;
+  };
+
+  constexpr ClassificationTypestate qi[] = {
+      {InitState::Initialized, ExactClassPossibilities::Rational},
+      {InitState::Initialized, ExactClassPossibilities::Irrational}};
+  constexpr ClassificationTypestate q_ui[] = {
+      {InitState::Initialized, ExactClassPossibilities::Rational},
+      {InitState::MaybeInitialized, ExactClassPossibilities::Irrational}};
+  constexpr ClassificationTypestate u_qi[] = {
+      {InitState::Uninitialized, ExactClassPossibilities::None},
+      {InitState::Initialized, ExactClassPossibilities::Both}};
+  constexpr ClassificationTypestate u_q[] = {
+      {InitState::Uninitialized, ExactClassPossibilities::None},
+      {InitState::Initialized, ExactClassPossibilities::Rational}};
+  constexpr ClassificationTypestate u_i[] = {
+      {InitState::Uninitialized, ExactClassPossibilities::None},
+      {InitState::Initialized, ExactClassPossibilities::Irrational}};
+  constexpr ClassificationTypestate both[] = {
+      {InitState::Initialized, ExactClassPossibilities::Both},
+      {InitState::Initialized, ExactClassPossibilities::Both}};
+  constexpr ClassificationTypestate onlyQ[] = {
+      {InitState::Initialized, ExactClassPossibilities::Rational}};
+
+  return verify("narrow_qi", "g3_qi", qi) &&
+         verify("narrow_uqi", "g3_uqi", q_ui) &&
+         verify("narrow_unclarified", "g3_u", u_qi) &&
+         verify("narrow_open", "g3_open", u_q) &&
+         verify("narrow_exact_reverse", "g3_exact", u_i) &&
+         verify("impossible_edge", "g3_impossible", onlyQ, 1) &&
+         verify("no_bool_provenance", "g3_bool", both);
+}
+
 [[nodiscard]] bool largeStressHolds(double &elapsedMs, std::size_t &sourceBytes,
                                     std::size_t &maximumLoopIterations) {
   std::string source = "function stress(Bool flag, Bool cond) -> Int64\n  x = 0\n";
@@ -1562,6 +1747,7 @@ int main() {
       !nominalDeclarationInitializerAuthorityCasesHold() ||
       !conditionAndIterableCasesHold() || !quantityCasesHold() ||
       !gateGClassificationPossibilityCasesHold() ||
+      !gateGDirectIfNarrowingCasesHold() ||
       !generatedCasesHold() ||
       !largeStressHolds(largeMs, largeSourceBytes, largeMaximumLoopIterations))
     return 1;

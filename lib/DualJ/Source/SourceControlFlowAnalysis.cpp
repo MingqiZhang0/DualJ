@@ -2953,19 +2953,25 @@ private:
       return result;
     }
     const auto branchEntry = *condition.normal.environment;
-    auto thenEffect = analyze(
-        *node.children[1], SourceNormalFlow::reachable(branchEntry), demanded);
+    auto trueEntry = SourceNormalFlow::reachable(branchEntry);
+    auto falseEntry = SourceNormalFlow::reachable(branchEntry);
+    refineDirectTypePredicateEdges(*node.children[0], branchEntry, trueEntry,
+                                   falseEntry);
+    Effect thenEffect;
+    if (trueEntry.reachable())
+      thenEffect =
+          analyze(*node.children[1], std::move(trueEntry), demanded);
     if (thenEffect.normal.reachable())
       thenEffect.normal.environment =
           project(*thenEffect.normal.environment, branchEntry, node.span);
-    SourceNormalFlow elseNormal = SourceNormalFlow::reachable(branchEntry);
+    SourceNormalFlow elseNormal = std::move(falseEntry);
     std::optional<Value> elseValue;
     std::vector<SourceAbruptFlow> elseAbrupt;
     SourceFlowCompleteness elseCompleteness = SourceFlowCompleteness::Complete;
     if (node.children.size() == 3) {
-      auto elseEffect =
-          analyze(*node.children[2], SourceNormalFlow::reachable(branchEntry),
-                  demanded);
+      Effect elseEffect;
+      if (elseNormal.reachable())
+        elseEffect = analyze(*node.children[2], std::move(elseNormal), demanded);
       if (elseEffect.normal.reachable())
         elseEffect.normal.environment =
             project(*elseEffect.normal.environment, branchEntry, node.span);
@@ -2992,6 +2998,48 @@ private:
         result.completeness = SourceFlowCompleteness::Invalid;
     }
     return result;
+  }
+
+  void refineDirectTypePredicateEdges(const SourceSyntaxNode &condition,
+                                      const SourceFlowEnvironment &incoming,
+                                      SourceNormalFlow &whenTrue,
+                                      SourceNormalFlow &whenFalse) {
+    // Gate G v0 deliberately recognizes only the predicate AST itself. A Bool
+    // variable carrying its result has no relational provenance.
+    if (condition.kind != SourceSyntaxKind::TypePredicate ||
+        condition.children.size() != 1 || !condition.typePattern.has_value())
+      return;
+    const auto &root = *condition.children.front();
+    const auto *use = resolution(root, SourceLexicalUseKind::Identifier);
+    const auto pattern = resolveTypeObservationPattern(*condition.typePattern);
+    if (use == nullptr || !use->binding.has_value() || !pattern.has_value())
+      return;
+    const auto fact = find(incoming, *use->binding);
+    if (!fact.has_value() || !fact->core.declaredDomain.has_value())
+      return;
+    const auto refinement = refineClassificationTypestate(
+        ClassificationTypestate{fact->core.init,
+                                fact->core.exactClassPossibilities},
+        *fact->core.declaredDomain, *pattern);
+    const auto materializeEdge = [&](
+                                     std::optional<ClassificationTypestate>
+                                         state) -> SourceNormalFlow {
+      if (!state.has_value())
+        return SourceNormalFlow::noNormalFlow();
+      auto environment = incoming;
+      auto refined = *fact;
+      refined.core.init = state->init;
+      refined.core.exactClassPossibilities = state->active;
+      if (state->init == InitState::Uninitialized) {
+        refined.core.identity = IdentityState::none();
+      } else if (state->init == InitState::Initialized) {
+        refined.absentCauses = {};
+      }
+      environment.set(std::move(refined));
+      return SourceNormalFlow::reachable(std::move(environment));
+    };
+    whenTrue = materializeEdge(refinement.whenTrue);
+    whenFalse = materializeEdge(refinement.whenFalse);
   }
 
   [[nodiscard]] Effect analyzeReturn(const SourceSyntaxNode &node,

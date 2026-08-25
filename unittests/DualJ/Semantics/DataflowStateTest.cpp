@@ -1598,6 +1598,77 @@ static_assert(
 
 static_assert(gateGClassificationStateLawsHold());
 
+[[nodiscard]] constexpr bool gateGRefinementSetLawsHold() {
+  constexpr std::array<ClassificationTypestate, 7> states{{
+      {InitState::Uninitialized, ExactClassPossibilities::None},
+      {InitState::Initialized, ExactClassPossibilities::Rational},
+      {InitState::Initialized, ExactClassPossibilities::Irrational},
+      {InitState::Initialized, ExactClassPossibilities::Both},
+      {InitState::MaybeInitialized, ExactClassPossibilities::Rational},
+      {InitState::MaybeInitialized, ExactClassPossibilities::Irrational},
+      {InitState::MaybeInitialized, ExactClassPossibilities::Both},
+  }};
+  constexpr std::array<TypePattern, 5> patterns{{
+      TypePattern::concreteType(BuiltinTypeKind::Rational),
+      TypePattern::concreteType(BuiltinTypeKind::Irrational),
+      TypePattern::unclarifiedFamily(),
+      TypePattern::unclarifiedExact(),
+      TypePattern::unclarifiedExact(DeclaredExactClassDomain{}),
+  }};
+  for (const auto state : states) {
+    const auto incoming = static_cast<std::uint8_t>(
+        concretizeClassificationTypestate(state));
+    for (const auto pattern : patterns) {
+      const auto refined =
+          refineClassificationTypestate(state, {}, pattern);
+      const auto trueBits = refined.whenTrue.has_value()
+                                ? static_cast<std::uint8_t>(
+                                      concretizeClassificationTypestate(
+                                          *refined.whenTrue))
+                                : 0;
+      const auto falseBits = refined.whenFalse.has_value()
+                                 ? static_cast<std::uint8_t>(
+                                       concretizeClassificationTypestate(
+                                           *refined.whenFalse))
+                                 : 0;
+      if ((trueBits & falseBits) != 0 ||
+          (trueBits | falseBits) != incoming)
+        return false;
+    }
+  }
+
+  const auto all = ClassificationTypestate{
+      InitState::MaybeInitialized, ExactClassPossibilities::Both};
+  const auto rational = refineClassificationTypestate(
+      all, {}, TypePattern::concreteType(BuiltinTypeKind::Rational));
+  if (rational.whenTrue !=
+          ClassificationTypestate{InitState::Initialized,
+                                  ExactClassPossibilities::Rational} ||
+      rational.whenFalse !=
+          ClassificationTypestate{InitState::MaybeInitialized,
+                                  ExactClassPossibilities::Irrational})
+    return false;
+  const auto unclarified = refineClassificationTypestate(
+      all, {}, TypePattern::unclarifiedFamily());
+  if (unclarified.whenTrue !=
+          ClassificationTypestate{InitState::Uninitialized,
+                                  ExactClassPossibilities::None} ||
+      unclarified.whenFalse !=
+          ClassificationTypestate{InitState::Initialized,
+                                  ExactClassPossibilities::Both})
+    return false;
+  return refineClassificationTypestate(
+             all, {}, TypePattern::unclarifiedFamily()) ==
+             refineClassificationTypestate(
+                 all, {}, TypePattern::unclarifiedExact()) &&
+         classificationStatesMatchingPattern(
+             {}, TypePattern::unclarifiedFamily()) ==
+             classificationStatesMatchingPattern(
+                 {}, TypePattern::unclarifiedExact());
+}
+
+static_assert(gateGRefinementSetLawsHold());
+
 
 [[nodiscard]] constexpr bool
 finiteHeightConvergenceCertificateTestsHold() {
