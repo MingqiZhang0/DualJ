@@ -318,6 +318,70 @@ static_assert(
     dataflowAssignmentTransferTestsHold());
 
 [[nodiscard]] constexpr bool
+gateGNarrowedExactClassReadCopyTestsHold() {
+  constexpr BindingId sourceId{3242};
+  constexpr BindingId destinationId{3243};
+  constexpr DataflowBindingFact rationalSource{
+      sourceId, MvmTypeKind::Rational, InitState::Initialized,
+      IdentityState::unknown(), DeclaredExactClassDomain{},
+      ExactClassPossibilities::Rational};
+  constexpr DataflowBindingFact rationalDestination{
+      destinationId, MvmTypeKind::Rational, InitState::Uninitialized,
+      IdentityState::none()};
+  constexpr auto rationalCopy = transferNarrowedExactClassReadCopy(
+      rationalSource, rationalDestination, MvmTypeKind::Rational);
+  if (!rationalCopy.has_value() || rationalCopy->source != rationalSource ||
+      rationalCopy->destination !=
+          DataflowBindingFact{destinationId, MvmTypeKind::Rational,
+                              InitState::Initialized,
+                              IdentityState::unknown()})
+    return false;
+
+  constexpr DataflowBindingFact irrationalSource{
+      sourceId, MvmTypeKind::Rational, InitState::Initialized,
+      IdentityState::unknown(), DeclaredExactClassDomain{},
+      ExactClassPossibilities::Irrational};
+  constexpr DataflowBindingFact irrationalDestination{
+      destinationId, MvmTypeKind::Irrational, InitState::Uninitialized,
+      IdentityState::none()};
+  constexpr auto irrationalCopy = transferNarrowedExactClassReadCopy(
+      irrationalSource, irrationalDestination, MvmTypeKind::Irrational);
+  if (!irrationalCopy.has_value() ||
+      irrationalCopy->source != irrationalSource ||
+      irrationalCopy->destination !=
+          DataflowBindingFact{destinationId, MvmTypeKind::Irrational,
+                              InitState::Initialized,
+                              IdentityState::unknown()})
+    return false;
+
+  auto bothSource = rationalSource;
+  bothSource.exactClassPossibilities = ExactClassPossibilities::Both;
+  auto maybeSource = rationalSource;
+  maybeSource.init = InitState::MaybeInitialized;
+  auto classificationDestination = rationalDestination;
+  classificationDestination.declaredDomain = DeclaredExactClassDomain{};
+  classificationDestination.exactClassPossibilities =
+      ExactClassPossibilities::None;
+
+  return !transferNarrowedExactClassReadCopy(
+              bothSource, rationalDestination, MvmTypeKind::Rational)
+              .has_value() &&
+         !transferNarrowedExactClassReadCopy(
+              maybeSource, rationalDestination, MvmTypeKind::Rational)
+              .has_value() &&
+         !transferNarrowedExactClassReadCopy(
+              rationalSource, irrationalDestination,
+              MvmTypeKind::Irrational)
+              .has_value() &&
+         !transferNarrowedExactClassReadCopy(
+              rationalSource, classificationDestination,
+              MvmTypeKind::Rational)
+              .has_value();
+}
+
+static_assert(gateGNarrowedExactClassReadCopyTestsHold());
+
+[[nodiscard]] constexpr bool
 sparseAssignmentFactTransferTestsHold() {
   const BindingId sourceId{3250};
   const BindingId destinationId{3251};

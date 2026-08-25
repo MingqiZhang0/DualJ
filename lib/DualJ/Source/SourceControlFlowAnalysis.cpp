@@ -1464,6 +1464,20 @@ private:
       result.completeness = SourceFlowCompleteness::Invalid;
       return result;
     }
+    if (fact->core.declaredDomain.has_value() &&
+        fact->core.exactClassPossibilities == ExactClassPossibilities::Both) {
+      // Gate G: a definitely-present but class-unresolved ordinary read reuses
+      // the existing Gate D classification-result representation. This is not
+      // a union value and the declared protocol remains unchanged.
+      result.resultAlternatives = {
+          FunctionResultAlternative{
+              FunctionResultValueType::mvm(MvmTypeKind::Rational),
+              FunctionResultAlternativeRole::Normal, 0},
+          FunctionResultAlternative{
+              FunctionResultValueType::mvm(MvmTypeKind::Irrational),
+              FunctionResultAlternativeRole::Normal, 1}};
+      return result;
+    }
     const auto ownership =
         fact->ownership == SourceOwnershipFlowState::Borrowed
             ? CallArgumentOwnership::Borrowed
@@ -1481,7 +1495,16 @@ private:
           ArgumentAuthorityWitness::directSource(fact->core.binding));
       witness = ArgumentAuthorityWitness::borrowed(std::move(root));
     }
-    result.value = Value{SourceFlowValueType::mvm(fact->core.type),
+    auto readType = fact->core.type;
+    if (fact->core.declaredDomain.has_value()) {
+      if (fact->core.exactClassPossibilities ==
+          ExactClassPossibilities::Rational)
+        readType = MvmTypeKind::Rational;
+      else if (fact->core.exactClassPossibilities ==
+               ExactClassPossibilities::Irrational)
+        readType = MvmTypeKind::Irrational;
+    }
+    result.value = Value{SourceFlowValueType::mvm(readType),
                          fact->core.binding, fact->core.identity,
                          fact->lifetimeRoot, ownership,
                          fact->ownership == SourceOwnershipFlowState::Owned,
@@ -2340,6 +2363,26 @@ private:
                                             SourceNormalFlow incoming,
                                             bool demanded) {
     auto invocation = analyze(*node.children.front(), std::move(incoming), true);
+    if (invocation.normal.reachable() &&
+        invocation.resultAlternatives.empty() &&
+        (node.children.front()->kind == SourceSyntaxKind::Identifier ||
+         node.children.front()->kind ==
+             SourceSyntaxKind::MathematicalVariable)) {
+      const auto *use = resolution(*node.children.front(),
+                                   SourceLexicalUseKind::Identifier);
+      const auto fact =
+          use != nullptr && use->binding.has_value()
+              ? find(*invocation.normal.environment, *use->binding)
+              : std::optional<SourceBindingFlowFact>{};
+      if (fact.has_value() && fact->core.declaredDomain.has_value())
+        invocation.resultAlternatives = {
+            FunctionResultAlternative{
+                FunctionResultValueType::mvm(MvmTypeKind::Rational),
+                FunctionResultAlternativeRole::Normal, 0},
+            FunctionResultAlternative{
+                FunctionResultValueType::mvm(MvmTypeKind::Irrational),
+                FunctionResultAlternativeRole::Normal, 1}};
+    }
     Effect result;
     appendAbrupt(result.abrupt, std::move(invocation.abrupt));
     result.completeness = invocation.completeness;
@@ -2528,12 +2571,17 @@ private:
       const auto sourceBinding = *rhs.value->sourceBinding;
       const auto source = find(environment, sourceBinding);
       const auto sourceSemantics = typeSemantics(destination->core.type);
-      const auto transferred =
-          source.has_value() && sourceSemantics.has_value()
-              ? transferDataflowAssignmentFacts(source->core,
-                                                destination->core,
-                                                *sourceSemantics)
-              : std::nullopt;
+      std::optional<DataflowAssignmentFactTransfer> transferred;
+      if (source.has_value() && sourceSemantics.has_value()) {
+        if (source->core.declaredDomain.has_value() &&
+            !destination->core.declaredDomain.has_value())
+          transferred = transferNarrowedExactClassReadCopy(
+              source->core, destination->core,
+              *rhs.value->type.mvmType);
+        else
+          transferred = transferDataflowAssignmentFacts(
+              source->core, destination->core, *sourceSemantics);
+      }
       if (!transferred.has_value()) {
         diagnose(SourceControlFlowDiagnosticKind::AssignmentTransferUnavailable,
                  node.span,
@@ -2656,12 +2704,17 @@ private:
               find(*result.normal.environment, *initializer->sourceBinding);
           const auto destination =
               find(*result.normal.environment, *declaration->binding);
-          const auto transferred =
-              source.has_value() && destination.has_value() &&
-                      initializerSemantics.has_value()
-                  ? transferDataflowAssignmentFacts(
-                        source->core, destination->core, *initializerSemantics)
-                  : std::nullopt;
+          std::optional<DataflowAssignmentFactTransfer> transferred;
+          if (source.has_value() && destination.has_value() &&
+              initializerSemantics.has_value()) {
+            if (source->core.declaredDomain.has_value() &&
+                !destination->core.declaredDomain.has_value())
+              transferred = transferNarrowedExactClassReadCopy(
+                  source->core, destination->core, *type);
+            else
+              transferred = transferDataflowAssignmentFacts(
+                  source->core, destination->core, *initializerSemantics);
+          }
 
           if (!transferred.has_value()) {
             diagnose(

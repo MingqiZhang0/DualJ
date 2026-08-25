@@ -736,6 +736,20 @@ private:
     return point != nullptr && point->beforeReachable();
   }
 
+  [[nodiscard]] std::optional<SourceBindingFlowFact>
+  flowFactBefore(const SourceSyntaxNode &node,
+                 semantics::BindingId binding) const {
+    const auto *flow = state_.analysis()
+                           .analysis().program.controlFlow.findFunction(
+                               record_.callable);
+    if (flow == nullptr)
+      return std::nullopt;
+    const auto *point = flow->findFlowPoint(node.span, node.kind);
+    if (point == nullptr || !point->beforeReachable())
+      return std::nullopt;
+    return flow->findBefore(*point, binding);
+  }
+
   void collectIntroducers(
       const SourceSyntaxNode &node,
       std::map<std::uint32_t, const SourceSyntaxNode *> &introducers) {
@@ -1537,9 +1551,25 @@ private:
     auto expression = std::make_unique<ReferencePreparedExpression>();
     expression->kind = ReferencePreparedExpression::Kind::Read;
     expression->readSlot = slotOfBinding(*use->binding);
-    expression->type = semantics::FunctionResultValueType::mvm(
-        domain_[expression->readSlot].type);
-    const auto type = domain_[expression->readSlot].type;
+    auto type = domain_[expression->readSlot].type;
+    if (domain_[expression->readSlot].declaredDomain.has_value()) {
+      const auto fact = flowFactBefore(node, *use->binding);
+      if (!fact.has_value() ||
+          fact->core.init != semantics::InitState::Initialized)
+        failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
+                        "classification read is not definitely initialized");
+      if (fact->core.exactClassPossibilities ==
+          semantics::ExactClassPossibilities::Rational)
+        type = semantics::BuiltinTypeKind::Rational;
+      else if (fact->core.exactClassPossibilities ==
+               semantics::ExactClassPossibilities::Irrational)
+        type = semantics::BuiltinTypeKind::Irrational;
+      else if (fact->core.exactClassPossibilities !=
+               semantics::ExactClassPossibilities::Both)
+        failPreparation(ReferenceUnsupportedReasonKind::UnsupportedControlForm,
+                        "classification read has an impossible flow mask");
+    }
+    expression->type = semantics::FunctionResultValueType::mvm(type);
     return finish(std::move(expression), type);
   }
 

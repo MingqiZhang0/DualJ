@@ -1834,6 +1834,114 @@ end
          verify("return_pruned", "g4_return", afterReturn);
 }
 
+[[nodiscard]] bool gateGNarrowedReadAndAssignmentCasesHold() {
+  constexpr std::string_view source = R"duj(
+function assignment_matrix() -> Unit
+  Rational ? Irrational g5_qq = sqrt(4)
+  g5_qq = sqrt(9)
+  Rational ? Irrational g5_qi = sqrt(4)
+  g5_qi = sqrt(2)
+  Rational ? Irrational g5_ii = sqrt(2)
+  g5_ii = sqrt(3)
+  Rational ? Irrational g5_iq = sqrt(2)
+  g5_iq = sqrt(4)
+  ()
+end
+function copy_independence() -> Unit
+  Rational ? Irrational g5_source = sqrt(4)
+  Rational ? Irrational g5_copy
+  g5_copy = g5_source
+  g5_source = sqrt(2)
+  ()
+end
+function stale_guard_killed() -> Unit
+  Rational ? Irrational g5_stale
+  g5_stale = sqrt(2) * sqrt(2)
+  if g5_stale.istype(Rational)
+    g5_stale = sqrt(2)
+  end
+  g5_stale.type()
+  ()
+end
+function failed_rhs_preserves() -> Unit
+  Rational ? Irrational g5_failed = sqrt(4)
+  g5_failed = unavailable_rhs()
+  g5_failed.type()
+  ()
+end
+function narrowed_consumers() -> Unit
+  Rational ? Irrational g5_read
+  g5_read = sqrt(2) * sqrt(2)
+  if g5_read.istype(Rational)
+    Rational g5_r = g5_read
+  else
+    Irrational g5_i = g5_read
+  end
+  ()
+end
+)duj";
+  const auto analysis = analyze(source);
+  if (!expect(analysis.syntax.complete()))
+    return false;
+  const struct {
+    std::string_view functionName;
+    std::string_view bindingName;
+    ExactClassPossibilities expected;
+  } finals[] = {
+      {"assignment_matrix", "g5_qq", ExactClassPossibilities::Rational},
+      {"assignment_matrix", "g5_qi", ExactClassPossibilities::Irrational},
+      {"assignment_matrix", "g5_ii", ExactClassPossibilities::Irrational},
+      {"assignment_matrix", "g5_iq", ExactClassPossibilities::Rational},
+      {"copy_independence", "g5_source",
+       ExactClassPossibilities::Irrational},
+      {"copy_independence", "g5_copy",
+       ExactClassPossibilities::Rational},
+      {"stale_guard_killed", "g5_stale",
+       ExactClassPossibilities::Irrational},
+      {"failed_rhs_preserves", "g5_failed",
+       ExactClassPossibilities::Rational},
+  };
+  for (const auto &test : finals) {
+    const auto *result = function(analysis, test.functionName);
+    if (!expect(result != nullptr) || !expect(result->normal.reachable()))
+      return false;
+    const auto fact = binding(*result->normal.environment, analysis.lexical,
+                              test.bindingName);
+    if (!expect(fact.has_value()) ||
+        !expect(fact->core.init == InitState::Initialized) ||
+        !expect(fact->core.exactClassPossibilities == test.expected) ||
+        !expect(fact->core.declaredDomain.has_value()))
+      return false;
+  }
+  const auto *consumers = function(analysis, "narrowed_consumers");
+  if (!expect(consumers != nullptr) ||
+      !expect(consumers->completeness == SourceFlowCompleteness::Complete) ||
+      !expect(consumers->diagnostics.empty()))
+    return false;
+  const auto *failed = function(analysis, "failed_rhs_preserves");
+  const auto *failedSyntax = syntaxFunction(analysis, "failed_rhs_preserves");
+  const auto failedId = bindingId(analysis.lexical, "g5_failed");
+  if (!expect(failed != nullptr) || !expect(failedSyntax != nullptr) ||
+      !expect(failedId.has_value()) ||
+      !expect(failed->completeness == SourceFlowCompleteness::Invalid) ||
+      !expect(!failed->diagnostics.empty()))
+    return false;
+  std::vector<const SourceSyntaxNode *> assignments;
+  collectSyntaxNodes(*failedSyntax, SourceSyntaxKind::Assignment, assignments);
+  if (!expect(assignments.size() == 1))
+    return false;
+  const auto *point = failed->findFlowPoint(assignments.front()->span,
+                                            SourceSyntaxKind::Assignment);
+  if (!expect(point != nullptr))
+    return false;
+  const auto before = failed->findBefore(*point, *failedId);
+  const auto after = failed->findAfter(*point, *failedId);
+  return expect(before.has_value()) && expect(after.has_value()) &&
+         expect(*before == *after) &&
+         expect(before->core.exactClassPossibilities ==
+                ExactClassPossibilities::Rational);
+}
+
 [[nodiscard]] bool largeStressHolds(double &elapsedMs, std::size_t &sourceBytes,
                                     std::size_t &maximumLoopIterations) {
   std::string source = "function stress(Bool flag, Bool cond) -> Int64\n  x = 0\n";
@@ -1881,6 +1989,7 @@ int main() {
       !gateGClassificationPossibilityCasesHold() ||
       !gateGDirectIfNarrowingCasesHold() ||
       !gateGResidualBranchNarrowingCasesHold() ||
+      !gateGNarrowedReadAndAssignmentCasesHold() ||
       !generatedCasesHold() ||
       !largeStressHolds(largeMs, largeSourceBytes, largeMaximumLoopIterations))
     return 1;

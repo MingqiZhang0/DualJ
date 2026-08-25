@@ -136,6 +136,63 @@ end
          SourceProgramReadinessDiagnosticKind::ReachableExecutionBindingMissing);
 #endif
 
+  constexpr std::string_view narrowedReadProgram = R"duj(
+function main() -> Unit
+    Rational ? Irrational direct
+    direct = sqrt(4)
+    Rational direct_q = direct
+    direct = sqrt(2)
+    Irrational direct_i = direct
+
+    Rational ? Irrational x
+    x = sqrt(2) * sqrt(2)
+    if x.istype(Rational)
+        Rational saved = x
+        println(saved)
+        x = sqrt(2)
+        Irrational changed = x
+        println(saved)
+        println(changed)
+    else
+        Irrational saved_i = x
+        println(saved_i)
+        x = sqrt(4)
+        Rational changed_q = x
+        println(saved_i)
+        println(changed_q)
+    end
+    Rational ? Irrational y = sqrt(2)
+    if y.istype(Irrational)
+        Irrational observed_i = y
+        println(observed_i)
+    end
+end
+)duj";
+  auto narrowedReads = runProgram(narrowedReadProgram);
+  expect(narrowedReads.analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
+#if defined(DUALJ_EXACT_ALGEBRAIC_BACKEND)
+  expect(narrowedReads.readiness.ready());
+  expect(narrowedReads.execution.isNormal());
+  expect(narrowedReads.output == "2\n2\nsqrt(2)\nsqrt(2)\n");
+#else
+  expect(!narrowedReads.readiness.ready());
+#endif
+
+  constexpr std::string_view invalidReads[] = {
+      // U remains unreadable.
+      "function main() -> Unit\n  Rational ? Irrational x\n  Rational r = x\nend\n",
+      // MaybeInitialized remains unreadable even with a one-class mask.
+      "function main(Bool flag) -> Unit\n  Rational ? Irrational x\n  "
+      "if flag\n    x = sqrt(4)\n  end\n  Rational r = x\nend\n",
+      // Q|I reuses the unresolved classification outcome, not a union read.
+      "function main() -> Unit\n  Rational ? Irrational x\n  "
+      "x = sqrt(2) * sqrt(2)\n  Rational r = x\nend\n",
+  };
+  for (const auto source : invalidReads) {
+    auto invalid = runProgram(source);
+    expect(invalid.analysis.unitStatus() != CompilationUnitCheckStatus::Valid);
+  }
+
   constexpr std::string_view invalidPrograms[] = {
       "function main() -> Unit\n  Int64 x = 1\n  x.type()\nend\n",
       "function main() -> Unit\n  Rational ? Irrational x\n  "

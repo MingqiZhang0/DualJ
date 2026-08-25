@@ -3391,7 +3391,12 @@ private:
                       "assignment source binding is not readable");
         return false;
       }
-      source = namedSource->fact;
+      // A Gate G singleton read projects the current class while the source
+      // binding fact intentionally retains Rational as its path-invariant
+      // declared-domain key. Preserve the TypedValue's observed concrete type
+      // and identity for this Copy; ordinary bindings keep the canonical fact.
+      if (!namedSource->fact.declaredDomain.has_value())
+        source = namedSource->fact;
     }
 
     auto *destinationPosition = findNamedBindingById(frame, destinationBinding);
@@ -4653,23 +4658,20 @@ private:
     return effect;
   }
 
-  // Gate D: reading a persistent exact-classification binding NEVER
-  // narrows to the binding's current class: the read denotes the
-  // persistent {Rational, Irrational} classification, produced through
-  // the SAME unresolved-outcome machinery as a numeric classification
-  // fork (frozen presentation order Rational, Irrational). Every
-  // downstream consumer - handle elimination, exact direct forwarding,
-  // the Gate D target-domain absorption, and every ordinary-context
-  // rejection - is producer-kind-agnostic and pattern-matches only the
-  // alternative set. Reachability/init validation runs BEFORE this
-  // effect is produced, so reading a still-U binding stays rejected
-  // through the ordinary uninitialized-binding authority.
+  // Gate G ordinary-read projection. The full Gate D declaration protocol is
+  // always attached as declaredProtocol. A singleton flow set produces one
+  // ordinary Copy value; Q|I keeps the pre-Gate-G unresolved-outcome shape.
+  // U/Maybe are rejected before this function. Thus flow knowledge changes
+  // value reading but never changes handle/direct-forwarding authority.
   [[nodiscard]] Effect exactClassReadEffect(const SourceSyntaxNode &node,
                                             bool demanded, bool reachable,
-                                            Frame &frame) {
+                                            Frame &frame, BindingId binding,
+                                            ExactClassPossibilities
+                                                possibilities,
+                                            const Binding *concreteBinding) {
     Effect result;
     result.normalReachable = reachable;
-    result.unresolved = Effect::UnresolvedResult{
+    const Effect::UnresolvedResult protocol{
         {FunctionResultAlternative{
              FunctionResultValueType::mvm(MvmTypeKind::Rational),
              FunctionResultAlternativeRole::Normal, 0},
@@ -4677,9 +4679,40 @@ private:
              FunctionResultValueType::mvm(MvmTypeKind::Irrational),
              FunctionResultAlternativeRole::Normal, 1}},
         node.span};
-    // The same canonical descriptor the handler adapter consumes; there
-    // is no second protocol representation.
-    result.declaredProtocol = result.unresolved;
+    result.declaredProtocol = protocol;
+    std::optional<SemanticType> narrowedType;
+    if (possibilities == ExactClassPossibilities::Rational)
+      narrowedType = MvmTypeKind::Rational;
+    else if (possibilities == ExactClassPossibilities::Irrational)
+      narrowedType = MvmTypeKind::Irrational;
+    if (narrowedType.has_value()) {
+      if (!demanded)
+        return result;
+      std::optional<ValueInstanceId> concreteIdentity;
+      if (concreteBinding != nullptr) {
+        const auto candidate = concreteBinding->fact.identity.exactValue();
+        if (candidate.has_value())
+          for (const auto &record : frame.values)
+            if (record.value == *candidate && record.type == *narrowedType) {
+              concreteIdentity = candidate;
+              break;
+            }
+      }
+      result.normals.push_back(TypedValue{
+          FunctionResultValueType::mvm(*narrowedType),
+          FunctionResultOwnership::Owned,
+          FunctionResultRelation::semanticallyIndependent(), std::nullopt,
+          TransferKind::Copy, binding, concreteIdentity, node.span,
+          ArgumentAuthorityWitness::directSource(binding, concreteIdentity)});
+      return result;
+    }
+    if (possibilities != ExactClassPossibilities::Both) {
+      addDiagnostic(frame, SourceDiagnosticKind::AnalysisIncomplete, node.span,
+                    "classification read has an impossible active-class mask");
+      result.incomplete = true;
+      return result;
+    }
+    result.unresolved = protocol;
     if (!demanded) {
       addDiagnostic(
           frame, SourceDiagnosticKind::UnresolvedResultAlternatives, node.span,
@@ -4731,12 +4764,11 @@ private:
         effect.incomplete = true;
         return effect;
       }
-      // Gate D: a persistent exact-classification binding reads as the
-      // persistent {Rational, Irrational} classification - never
-      // narrowed to the current class, in EITHER lane.
       if (flow->core.declaredDomain.has_value() ||
           (found != nullptr && found->fact.declaredDomain.has_value()))
-        return exactClassReadEffect(node, demanded, reachable, frame);
+        return exactClassReadEffect(
+            node, demanded, reachable, frame, *resolution->binding,
+            flow->core.exactClassPossibilities, found);
       if (found != nullptr && found->fact.type != flow->core.type) {
         addDiagnostic(frame, SourceDiagnosticKind::AnalysisIncomplete,
                       node.span,
@@ -4824,11 +4856,14 @@ private:
       effect.incomplete = true;
       return effect;
     }
-    // Gate D: a persistent exact-classification binding reads as the
-    // persistent {Rational, Irrational} classification (see
-    // exactClassReadEffect); typedValueForBinding must never narrow it.
-    if (found->fact.declaredDomain.has_value())
-      return exactClassReadEffect(node, demanded, reachable, frame);
+    if (found->fact.declaredDomain.has_value()) {
+      const auto flow = flowFactBefore(node, *resolution->binding, frame);
+      return exactClassReadEffect(
+          node, demanded, reachable, frame, *resolution->binding,
+          flow.has_value() ? flow->core.exactClassPossibilities
+                           : ExactClassPossibilities::Both,
+          found);
+    }
     const auto concrete = typedValueForBinding(*found, node.span);
     if (!concrete.has_value()) {
       addDiagnostic(frame, SourceDiagnosticKind::AnalysisIncomplete, node.span,

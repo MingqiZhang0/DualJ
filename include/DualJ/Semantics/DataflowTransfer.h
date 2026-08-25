@@ -16,6 +16,33 @@ struct DataflowAssignmentFactTransfer {
       default;
 };
 
+// Gate G: Copy an ordinary value read from a singleton-narrowed persistent
+// classification binding into an ordinary exact-class binding. The source's
+// declared domain stays intact and its current identity/state are unchanged;
+// the destination receives fresh Copy identity abstraction. Q|I and every
+// U-bearing state fail closed and continue through unresolved/read rejection.
+[[nodiscard]] constexpr std::optional<DataflowAssignmentFactTransfer>
+transferNarrowedExactClassReadCopy(const DataflowBindingFact &source,
+                                  const DataflowBindingFact &destination,
+                                  SemanticType observedType) {
+  if (!isDataflowBindingFactWellFormed(source) ||
+      !isDataflowBindingFactWellFormed(destination) ||
+      source.binding == destination.binding ||
+      !source.declaredDomain.has_value() ||
+      destination.declaredDomain.has_value() ||
+      source.init != InitState::Initialized ||
+      destination.type != observedType ||
+      !isExactClassDomainMember(observedType) ||
+      source.exactClassPossibilities != exactClassPossibility(observedType))
+    return std::nullopt;
+  auto after = DataflowAssignmentFactTransfer{source, destination};
+  after.destination.init = InitState::Initialized;
+  after.destination.identity = IdentityState::unknown();
+  if (!isDataflowBindingFactWellFormed(after.destination))
+    return std::nullopt;
+  return after;
+}
+
 // The sparse form of the ONE canonical Copy/Move assignment state machine.
 // The surrounding environment owns domain/uniqueness validation; this kernel
 // validates and transforms exactly the two affected semantic facts. The
