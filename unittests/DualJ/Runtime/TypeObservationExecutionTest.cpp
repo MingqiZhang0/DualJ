@@ -171,6 +171,35 @@ end
     expect(invalid.analysis.unitStatus() != CompilationUnitCheckStatus::Valid);
   }
 
+  // G4: Q|I is exhausted by Rational/Irrational elseif guards. The residual
+  // else has an empty concrete set, so the canonical reachability authority
+  // suppresses diagnostics from its syntactically present body.
+  constexpr std::string_view unreachableResidualProgram = R"duj(
+function main() -> Unit
+    Rational ? Irrational x
+    x = sqrt(2) * sqrt(2)
+    if x.istype(Rational)
+        ()
+    elseif x.istype(Irrational)
+        ()
+    else
+        unreachable_name
+    end
+    ()
+end
+)duj";
+  auto unreachableResidual = runProgram(unreachableResidualProgram);
+  expect(unreachableResidual.analysis.unitStatus() ==
+         CompilationUnitCheckStatus::Valid);
+  expect(!hasDiagnostic(unreachableResidual.analysis,
+                        SourceDiagnosticKind::UnknownIdentifier));
+#if defined(DUALJ_EXACT_ALGEBRAIC_BACKEND)
+  expect(unreachableResidual.readiness.ready());
+  expect(unreachableResidual.execution.isNormal());
+#else
+  expect(!unreachableResidual.readiness.ready());
+#endif
+
   std::cout << "TYPE_OBSERVATION_EXECUTION_TESTS_"
             << (failures == 0 ? "PASS" : "FAIL")
             << " assertions=" << assertions << " failures=" << failures

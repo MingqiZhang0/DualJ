@@ -712,6 +712,24 @@ private:
     return frame.flow->findBefore(*point, binding);
   }
 
+  [[nodiscard]] bool flowReachableBefore(const SourceSyntaxNode &node,
+                                         const Frame &frame,
+                                         bool fallback) const {
+    if (frame.flow == nullptr)
+      return fallback;
+    const auto *point = frame.flow->findFlowPoint(node.span, node.kind);
+    return point != nullptr && point->beforeReachable();
+  }
+
+  [[nodiscard]] bool flowReachableAfter(const SourceSyntaxNode &node,
+                                        const Frame &frame,
+                                        bool fallback) const {
+    if (frame.flow == nullptr)
+      return fallback;
+    const auto *point = frame.flow->findFlowPoint(node.span, node.kind);
+    return point != nullptr && point->afterReachable();
+  }
+
   [[nodiscard]] bool flowAssignmentAccepted(const SourceSyntaxNode &node,
                                             BindingId binding,
                                             const Frame &frame) const {
@@ -2900,19 +2918,29 @@ private:
     Effect result;
     mergeAbrupt(result, std::move(condition));
     const bool branchReachable = reachable && conditionValid;
-    ++frame.structuredControlDepth;
-    auto thenEffect =
-        analyzeNode(*node.children[1], demanded, branchReachable, frame);
-    --frame.structuredControlDepth;
+    const bool thenReachable =
+        branchReachable &&
+        flowReachableBefore(*node.children[1], frame, branchReachable);
+    Effect thenEffect;
+    if (thenReachable) {
+      ++frame.structuredControlDepth;
+      thenEffect = analyzeNode(*node.children[1], demanded, true, frame);
+      --frame.structuredControlDepth;
+    }
     const bool thenNormal = thenEffect.normalReachable;
     const auto thenNormals = thenEffect.normals;
     mergeAbrupt(result, std::move(thenEffect));
 
     if (node.children.size() == 3) {
-      ++frame.structuredControlDepth;
-      auto elseEffect =
-          analyzeNode(*node.children[2], demanded, branchReachable, frame);
-      --frame.structuredControlDepth;
+      const bool elseReachable =
+          branchReachable &&
+          flowReachableBefore(*node.children[2], frame, branchReachable);
+      Effect elseEffect;
+      if (elseReachable) {
+        ++frame.structuredControlDepth;
+        elseEffect = analyzeNode(*node.children[2], demanded, true, frame);
+        --frame.structuredControlDepth;
+      }
       const bool elseNormal = elseEffect.normalReachable;
       if (demanded) {
         result.normals.insert(result.normals.end(), thenNormals.begin(),
@@ -2921,7 +2949,9 @@ private:
                               elseEffect.normals.end());
       }
       mergeAbrupt(result, std::move(elseEffect));
-      result.normalReachable = branchReachable && (thenNormal || elseNormal);
+      result.normalReachable =
+          flowReachableAfter(node, frame,
+                             branchReachable && (thenNormal || elseNormal));
       return result;
     }
 
@@ -2938,7 +2968,7 @@ private:
                             thenNormals.end());
       result.normals.push_back(unitValue(node.span));
     }
-    result.normalReachable = branchReachable;
+    result.normalReachable = flowReachableAfter(node, frame, branchReachable);
     return result;
   }
 

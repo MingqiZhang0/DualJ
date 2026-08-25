@@ -1702,6 +1702,138 @@ end
          verify("no_bool_provenance", "g3_bool", both);
 }
 
+[[nodiscard]] bool gateGResidualBranchNarrowingCasesHold() {
+  constexpr std::string_view source = R"duj(
+function elseif_uqi(Bool first, Bool second) -> Unit
+  Rational ? Irrational g4_uqi
+  if first
+    g4_uqi = sqrt(4)
+  end
+  if second
+    g4_uqi = sqrt(2)
+  end
+  if g4_uqi.istype(Rational)
+    g4_uqi.type()
+  elseif g4_uqi.istype(Irrational)
+    g4_uqi.type()
+  else
+    g4_uqi.type()
+  end
+  ()
+end
+function elseif_qi() -> Unit
+  Rational ? Irrational g4_qi
+  g4_qi = sqrt(2) * sqrt(2)
+  if g4_qi.istype(Rational)
+    g4_qi.type()
+  elseif g4_qi.istype(Irrational)
+    g4_qi.type()
+  else
+    g4_qi.type()
+  end
+  ()
+end
+function nested_residual(Bool first, Bool second) -> Unit
+  Rational ? Irrational g4_nested
+  if first
+    g4_nested = sqrt(4)
+  end
+  if second
+    g4_nested = sqrt(2)
+  end
+  if g4_nested.istype(Rational)
+    if g4_nested.istype(Irrational)
+      g4_nested.type()
+    else
+      g4_nested.type()
+    end
+  else
+    g4_nested.type()
+  end
+  ()
+end
+function return_pruned(Bool first, Bool second) -> Unit
+  Rational ? Irrational g4_return
+  if first
+    g4_return = sqrt(4)
+  end
+  if second
+    g4_return = sqrt(2)
+  end
+  if g4_return.istype(Unclarified)
+    return
+  end
+  g4_return.type()
+  ()
+end
+)duj";
+  const auto analysis = analyze(source);
+  if (!expect(analysis.syntax.complete()))
+    return false;
+
+  using Expected = std::optional<ClassificationTypestate>;
+  const auto verify = [&](std::string_view functionName,
+                          std::string_view bindingName,
+                          std::span<const Expected> expected) {
+    const auto *syntax = syntaxFunction(analysis, functionName);
+    const auto *flow = function(analysis, functionName);
+    const auto id = bindingId(analysis.lexical, bindingName);
+    if (!expect(syntax != nullptr) || !expect(flow != nullptr) ||
+        !expect(id.has_value()) || !expect(flow->diagnostics.empty()))
+      return false;
+    std::vector<const SourceSyntaxNode *> observations;
+    collectSyntaxNodes(*syntax, SourceSyntaxKind::TypeObservation,
+                       observations);
+    if (!expect(observations.size() == expected.size()))
+      return false;
+    for (std::size_t index = 0; index < observations.size(); ++index) {
+      const auto *point = flow->findFlowPoint(
+          observations[index]->span, SourceSyntaxKind::TypeObservation);
+      if (!expected[index].has_value()) {
+        if (!expect(point == nullptr))
+          return false;
+        continue;
+      }
+      if (!expect(point != nullptr))
+        return false;
+      const auto fact = flow->findBefore(*point, *id);
+      if (!expect(fact.has_value()) ||
+          !expect(fact->core.init == expected[index]->init) ||
+          !expect(fact->core.exactClassPossibilities ==
+                  expected[index]->active))
+        return false;
+    }
+    return true;
+  };
+
+  constexpr Expected uqi[] = {
+      ClassificationTypestate{InitState::Initialized,
+                              ExactClassPossibilities::Rational},
+      ClassificationTypestate{InitState::Initialized,
+                              ExactClassPossibilities::Irrational},
+      ClassificationTypestate{InitState::Uninitialized,
+                              ExactClassPossibilities::None}};
+  constexpr Expected qi[] = {
+      ClassificationTypestate{InitState::Initialized,
+                              ExactClassPossibilities::Rational},
+      ClassificationTypestate{InitState::Initialized,
+                              ExactClassPossibilities::Irrational},
+      std::nullopt};
+  constexpr Expected nested[] = {
+      std::nullopt,
+      ClassificationTypestate{InitState::Initialized,
+                              ExactClassPossibilities::Rational},
+      ClassificationTypestate{InitState::MaybeInitialized,
+                              ExactClassPossibilities::Irrational}};
+  constexpr Expected afterReturn[] = {
+      ClassificationTypestate{InitState::Initialized,
+                              ExactClassPossibilities::Both}};
+  return verify("elseif_uqi", "g4_uqi", uqi) &&
+         verify("elseif_qi", "g4_qi", qi) &&
+         verify("nested_residual", "g4_nested", nested) &&
+         verify("return_pruned", "g4_return", afterReturn);
+}
+
 [[nodiscard]] bool largeStressHolds(double &elapsedMs, std::size_t &sourceBytes,
                                     std::size_t &maximumLoopIterations) {
   std::string source = "function stress(Bool flag, Bool cond) -> Int64\n  x = 0\n";
@@ -1748,6 +1880,7 @@ int main() {
       !conditionAndIterableCasesHold() || !quantityCasesHold() ||
       !gateGClassificationPossibilityCasesHold() ||
       !gateGDirectIfNarrowingCasesHold() ||
+      !gateGResidualBranchNarrowingCasesHold() ||
       !generatedCasesHold() ||
       !largeStressHolds(largeMs, largeSourceBytes, largeMaximumLoopIterations))
     return 1;

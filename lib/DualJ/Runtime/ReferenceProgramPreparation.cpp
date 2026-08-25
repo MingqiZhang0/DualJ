@@ -725,6 +725,17 @@ private:
                     "introduced binding absent from the introducing flow point");
   }
 
+  [[nodiscard]] bool
+  flowReachableBefore(const SourceSyntaxNode &node) const {
+    const auto *flow = state_.analysis()
+                           .analysis().program.controlFlow.findFunction(
+                               record_.callable);
+    if (flow == nullptr)
+      return true;
+    const auto *point = flow->findFlowPoint(node.span, node.kind);
+    return point != nullptr && point->beforeReachable();
+  }
+
   void collectIntroducers(
       const SourceSyntaxNode &node,
       std::map<std::uint32_t, const SourceSyntaxNode *> &introducers) {
@@ -837,8 +848,10 @@ private:
         failPreparation(
             ReferenceUnsupportedReasonKind::UnsupportedPrimitiveOperation,
             "if condition is not a Bool value");
-      statement.statements = prepareSequenceStatements(*node.children[1]);
-      if (node.children.size() == 3)
+      if (flowReachableBefore(*node.children[1]))
+        statement.statements = prepareSequenceStatements(*node.children[1]);
+      if (node.children.size() == 3 &&
+          flowReachableBefore(*node.children[2]))
         statement.elseStatements =
             prepareSequenceStatements(*node.children[2]);
       return statement;
