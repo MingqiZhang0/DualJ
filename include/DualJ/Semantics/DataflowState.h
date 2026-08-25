@@ -1,7 +1,7 @@
 #ifndef DUALJ_SEMANTICS_DATAFLOWSTATE_H
 #define DUALJ_SEMANTICS_DATAFLOWSTATE_H
 
-#include "DualJ/Semantics/SemanticTypes.h"
+#include "DualJ/Semantics/TypeObservation.h"
 
 #include <optional>
 #include <vector>
@@ -21,6 +21,10 @@ struct DataflowBindingFact {
   // declaredDomain first and never trust `type` alone for such a
   // binding. Ordinary bindings always carry std::nullopt here.
   std::optional<DeclaredExactClassDomain> declaredDomain = std::nullopt;
+  // Gate G: dynamic active-class possibilities for a classification binding.
+  // None for every ordinary binding. The domain identity stays above.
+  ExactClassPossibilities exactClassPossibilities =
+      ExactClassPossibilities::None;
 
   friend constexpr bool operator==(
       const DataflowBindingFact&,
@@ -30,6 +34,16 @@ struct DataflowBindingFact {
 [[nodiscard]] constexpr bool
 isDataflowBindingFactWellFormed(
     const DataflowBindingFact& fact) {
+  if (fact.declaredDomain.has_value()) {
+    if (fact.type != SemanticType::builtin(BuiltinTypeKind::Rational) ||
+        !isClassificationTypestateWellFormed(
+            ClassificationTypestate{fact.init,
+                                    fact.exactClassPossibilities}))
+      return false;
+  } else if (fact.exactClassPossibilities !=
+             ExactClassPossibilities::None) {
+    return false;
+  }
   switch (fact.init) {
   case InitState::Uninitialized:
     return fact.identity == IdentityState::none();
@@ -86,7 +100,16 @@ dataflowBindingFactSubsumes(
     return false;
 
   if (general.binding != specific.binding ||
-      general.type != specific.type)
+      general.type != specific.type ||
+      general.declaredDomain != specific.declaredDomain)
+    return false;
+
+  if (general.declaredDomain.has_value() &&
+      !classificationTypestateSubsumes(
+          ClassificationTypestate{general.init,
+                                  general.exactClassPossibilities},
+          ClassificationTypestate{specific.init,
+                                  specific.exactClassPossibilities}))
     return false;
 
   if (general.init == InitState::Uninitialized)
@@ -156,11 +179,21 @@ joinDataflowBindingFacts(
     return std::nullopt;
 
   if (lhs.binding != rhs.binding ||
-      lhs.type != rhs.type)
+      lhs.type != rhs.type ||
+      lhs.declaredDomain != rhs.declaredDomain)
     return std::nullopt;
 
-  const InitState joinedInit =
-      joinInitStates(lhs.init, rhs.init);
+  const auto joinedClassification = lhs.declaredDomain.has_value()
+      ? joinClassificationTypestates(
+            ClassificationTypestate{lhs.init, lhs.exactClassPossibilities},
+            ClassificationTypestate{rhs.init, rhs.exactClassPossibilities})
+      : std::optional<ClassificationTypestate>{};
+  if (lhs.declaredDomain.has_value() && !joinedClassification.has_value())
+    return std::nullopt;
+
+  const InitState joinedInit = joinedClassification.has_value()
+                                   ? joinedClassification->init
+                                   : joinInitStates(lhs.init, rhs.init);
 
   const IdentityState joinedIdentity =
       joinedInit == InitState::Uninitialized
@@ -178,6 +211,9 @@ joinDataflowBindingFacts(
       joinedInit,
       joinedIdentity,
       lhs.declaredDomain,
+      joinedClassification.has_value()
+          ? joinedClassification->active
+          : ExactClassPossibilities::None,
   };
 
   if (!isDataflowBindingFactWellFormed(result))
@@ -249,7 +285,8 @@ dataflowEnvironmentsHaveSameDomain(
     if (rhsFact == nullptr)
       return false;
 
-    if (rhsFact->type != lhsFact.type)
+    if (rhsFact->type != lhsFact.type ||
+        rhsFact->declaredDomain != lhsFact.declaredDomain)
       return false;
   }
 
@@ -415,7 +452,7 @@ accumulateDataflowEnvironment(
 }
 
 inline constexpr std::size_t
-kMaxStrictBindingWeakenings = 3;
+kMaxStrictBindingWeakenings = 4;
 
 [[nodiscard]] constexpr std::optional<std::size_t>
 guaranteedDataflowFixedPointIterationBudget(

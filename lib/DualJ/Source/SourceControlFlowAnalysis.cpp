@@ -263,6 +263,8 @@ private:
     std::uint32_t neverWitness = noSideId;
     std::uint32_t movedWitness = noSideId;
     InitState init = InitState::Uninitialized;
+    ExactClassPossibilities exactClassPossibilities =
+        ExactClassPossibilities::None;
     IdentityState::Kind identityKind = IdentityState::Kind::None;
     SourceOwnershipFlowState ownership =
         SourceOwnershipFlowState::NotApplicable;
@@ -389,6 +391,7 @@ private:
         staticOverride,
         internWitness(fact.absentCauses.neverInitializedWitness),
         internWitness(fact.absentCauses.movedFromWitness), fact.core.init,
+        fact.core.exactClassPossibilities,
         fact.core.identity.kind(), fact.ownership, fact.lifetimeRoot.kind(),
         fact.capabilityValidity, fact.absentCauses.bits};
   }
@@ -415,7 +418,8 @@ private:
             info.exactClassDomain
                 ? std::optional<semantics::DeclaredExactClassDomain>{
                       semantics::DeclaredExactClassDomain{}}
-                : std::nullopt},
+                : std::nullopt,
+            dynamic.exactClassPossibilities},
         SourceAbsentCauseSummary{dynamic.absentBits,
                                  expandWitness(dynamic.neverWitness),
                                  expandWitness(dynamic.movedWitness)},
@@ -2398,22 +2402,30 @@ private:
         auto &environment = *rhs.normal.environment;
         const auto destination = find(environment, *target->binding);
         bool covered = true;
-        for (const auto &alternative : rhs.resultAlternatives)
+        auto possibilities = ExactClassPossibilities::None;
+        for (const auto &alternative : rhs.resultAlternatives) {
           covered = covered &&
                     alternative.role == FunctionResultAlternativeRole::Normal &&
                     alternative.payloadType.kind ==
                         FunctionResultValueTypeKind::Mvm &&
                     alternative.payloadType.mvmType.has_value() &&
                     isExactClassDomainMember(*alternative.payloadType.mvmType);
+          if (alternative.payloadType.mvmType.has_value())
+            possibilities = joinExactClassPossibilities(
+                possibilities,
+                exactClassPossibility(*alternative.payloadType.mvmType));
+        }
         if (covered && destination.has_value() &&
-            destination->core.declaredDomain.has_value()) {
-          // ONE domain commit shape: Initialized with an unknown
-          // identity (the runtime commits the actual class; the flow
-          // NEVER narrows). Copy-only classes: no ownership/cleanup
-          // transfer. Metadata (key type, domain tag) never changes.
+            destination->core.declaredDomain.has_value() &&
+            possibilities != ExactClassPossibilities::None) {
+          // ONE domain commit shape: Initialized with an unknown identity and
+          // the exact alternative-set mask. G2 records possibilities but does
+          // not yet consume them for branch narrowing. Copy-only classes have
+          // no ownership/cleanup transfer; static metadata never changes.
           auto changedDestination = *destination;
           changedDestination.core.init = InitState::Initialized;
           changedDestination.core.identity = IdentityState::unknown();
+          changedDestination.core.exactClassPossibilities = possibilities;
           changedDestination.absentCauses = {};
           environment.set(std::move(changedDestination));
           rhs.value = Value{SourceFlowValueType::unit(), std::nullopt};
@@ -2496,6 +2508,12 @@ private:
         auto changedDestination = *destination;
         changedDestination.core.init = InitState::Initialized;
         changedDestination.core.identity = IdentityState::unknown();
+        auto possibilities =
+            exactClassPossibility(*rhs.value->type.mvmType);
+        const auto source = find(environment, *rhs.value->sourceBinding);
+        if (source.has_value() && source->core.declaredDomain.has_value())
+          possibilities = source->core.exactClassPossibilities;
+        changedDestination.core.exactClassPossibilities = possibilities;
         changedDestination.absentCauses = {};
         environment.set(std::move(changedDestination));
         rhs.value = Value{SourceFlowValueType::unit(), std::nullopt};
@@ -2549,6 +2567,9 @@ private:
       auto changedDestination = *destination;
       changedDestination.core.init = InitState::Initialized;
       changedDestination.core.identity = IdentityState::unknown();
+      if (domainDestination)
+        changedDestination.core.exactClassPossibilities =
+            exactClassPossibility(*rhs.value->type.mvmType);
       changedDestination.absentCauses = {};
       if (conservativelyRequiresCleanup(changedDestination.core.type))
         changedDestination.ownership = SourceOwnershipFlowState::Owned;
@@ -2734,22 +2755,39 @@ private:
         // unaliased) identity, metadata untouched. An unresolved fork
         // initializer (alternatives set, no value) is absorbed the same
         // way when the domain covers the set (D3).
+        auto possibilities = ExactClassPossibilities::None;
         bool member =
             init.value.has_value() &&
             init.value->type.kind == SourceFlowValueTypeKind::Mvm &&
             init.value->type.mvmType.has_value() &&
             isExactClassDomainMember(*init.value->type.mvmType);
+        if (member) {
+          possibilities =
+              exactClassPossibility(*init.value->type.mvmType);
+          if (init.value->sourceBinding.has_value()) {
+            const auto source = find(*result.normal.environment,
+                                     *init.value->sourceBinding);
+            if (source.has_value() &&
+                source->core.declaredDomain.has_value())
+              possibilities = source->core.exactClassPossibilities;
+          }
+        }
         if (!init.value.has_value() && !init.resultAlternatives.empty()) {
           member = true;
-          for (const auto &alternative : init.resultAlternatives)
+          for (const auto &alternative : init.resultAlternatives) {
             member = member &&
                      alternative.role == FunctionResultAlternativeRole::Normal &&
                      alternative.payloadType.kind ==
                          FunctionResultValueTypeKind::Mvm &&
                      alternative.payloadType.mvmType.has_value() &&
                      isExactClassDomainMember(*alternative.payloadType.mvmType);
+            if (alternative.payloadType.mvmType.has_value())
+              possibilities = joinExactClassPossibilities(
+                  possibilities,
+                  exactClassPossibility(*alternative.payloadType.mvmType));
+          }
         }
-        if (!member) {
+        if (!member || possibilities == ExactClassPossibilities::None) {
           diagnose(SourceControlFlowDiagnosticKind::AssignmentTypeMismatch,
                    declarator.nameSpan,
                    "initializer's class is outside the declared "
@@ -2763,7 +2801,7 @@ private:
                                 MvmTypeKind::Rational,
                                 InitState::Initialized,
                                 IdentityState::unknown(),
-                                DeclaredExactClassDomain{}},
+                                DeclaredExactClassDomain{}, possibilities},
             {}, declaration->span,
             cleanupOwnershipForType(MvmTypeKind::Rational,
                                     SourceOwnershipFlowState::Owned)};
@@ -2774,7 +2812,8 @@ private:
           DataflowBindingFact{*declaration->binding,
                               MvmTypeKind::Rational,
                               InitState::Uninitialized, IdentityState::none(),
-                              DeclaredExactClassDomain{}},
+                              DeclaredExactClassDomain{},
+                              ExactClassPossibilities::None},
           cause(SourceAbsentCause::NeverInitialized, declaration->span),
           declaration->span,
           cleanupOwnershipForType(MvmTypeKind::Rational,

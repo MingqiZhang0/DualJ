@@ -1469,10 +1469,139 @@ realStraightLineBranchJoinTestsHold() {
 static_assert(
     realStraightLineBranchJoinTestsHold());
 
+[[nodiscard]] constexpr DataflowBindingFact classificationFact(
+    InitState init, ExactClassPossibilities possibilities,
+    BindingId binding = BindingId{2990}) {
+  return DataflowBindingFact{
+      binding, MvmTypeKind::Rational, init,
+      init == InitState::Uninitialized ? IdentityState::none()
+                                       : IdentityState::unknown(),
+      DeclaredExactClassDomain{}, possibilities};
+}
+
+[[nodiscard]] constexpr bool gateGClassificationStateLawsHold() {
+  constexpr std::array<ClassificationTypestate, 7> states{{
+      {InitState::Uninitialized, ExactClassPossibilities::None},
+      {InitState::Initialized, ExactClassPossibilities::Rational},
+      {InitState::Initialized, ExactClassPossibilities::Irrational},
+      {InitState::Initialized, ExactClassPossibilities::Both},
+      {InitState::MaybeInitialized, ExactClassPossibilities::Rational},
+      {InitState::MaybeInitialized, ExactClassPossibilities::Irrational},
+      {InitState::MaybeInitialized, ExactClassPossibilities::Both},
+  }};
+  constexpr std::array<ClassificationConcreteStates, 7> concrete{{
+      ClassificationConcreteStates::Unclarified,
+      ClassificationConcreteStates::Rational,
+      ClassificationConcreteStates::Irrational,
+      static_cast<ClassificationConcreteStates>(6),
+      static_cast<ClassificationConcreteStates>(3),
+      static_cast<ClassificationConcreteStates>(5),
+      static_cast<ClassificationConcreteStates>(7),
+  }};
+
+  for (std::size_t index = 0; index < states.size(); ++index) {
+    if (!isClassificationTypestateWellFormed(states[index]) ||
+        concretizeClassificationTypestate(states[index]) != concrete[index])
+      return false;
+    const auto roundTrip = abstractClassificationStates(concrete[index]);
+    if (!roundTrip.has_value() || *roundTrip != states[index])
+      return false;
+    if (!isDataflowBindingFactWellFormed(
+            classificationFact(states[index].init, states[index].active)))
+      return false;
+  }
+
+  // The impossible InitState/mask combinations fail closed, and ordinary
+  // facts cannot silently acquire classification possibilities.
+  if (isClassificationTypestateWellFormed(
+          {InitState::Uninitialized, ExactClassPossibilities::Rational}) ||
+      isClassificationTypestateWellFormed(
+          {InitState::Initialized, ExactClassPossibilities::None}) ||
+      isClassificationTypestateWellFormed(
+          {InitState::MaybeInitialized, ExactClassPossibilities::None}) ||
+      abstractClassificationStates(ClassificationConcreteStates::None)
+          .has_value())
+    return false;
+  auto ordinaryWithMask = DataflowBindingFact{
+      BindingId{2991}, MvmTypeKind::Rational, InitState::Initialized,
+      IdentityState::unknown()};
+  ordinaryWithMask.exactClassPossibilities =
+      ExactClassPossibilities::Rational;
+  if (isDataflowBindingFactWellFormed(ordinaryWithMask))
+    return false;
+  const auto wrongRepresentative = DataflowBindingFact{
+      BindingId{2992}, MvmTypeKind::Irrational, InitState::Initialized,
+      IdentityState::unknown(), DeclaredExactClassDomain{},
+      ExactClassPossibilities::Irrational};
+  if (isDataflowBindingFactWellFormed(wrongRepresentative))
+    return false;
+
+  // Join is exactly alpha(gamma(a) union gamma(b)); this exhaustive finite
+  // certificate proves idempotence, commutativity, associativity, result
+  // well-formedness, and subsumption of both operands.
+  for (const auto a : states) {
+    const auto aFact = classificationFact(a.init, a.active);
+    const auto aa = joinDataflowBindingFacts(aFact, aFact);
+    if (!aa.has_value() || *aa != aFact)
+      return false;
+    for (const auto b : states) {
+      const auto bFact = classificationFact(b.init, b.active);
+      const auto ab = joinDataflowBindingFacts(aFact, bFact);
+      const auto ba = joinDataflowBindingFacts(bFact, aFact);
+      if (!ab.has_value() || !ba.has_value() || *ab != *ba ||
+          !isDataflowBindingFactWellFormed(*ab) ||
+          !dataflowBindingFactSubsumes(*ab, aFact) ||
+          !dataflowBindingFactSubsumes(*ab, bFact))
+        return false;
+      for (const auto c : states) {
+        const auto cFact = classificationFact(c.init, c.active);
+        const auto ab_c = joinDataflowBindingFacts(*ab, cFact);
+        const auto bc = joinDataflowBindingFacts(bFact, cFact);
+        if (!bc.has_value())
+          return false;
+        const auto a_bc = joinDataflowBindingFacts(aFact, *bc);
+        if (!ab_c.has_value() || !a_bc.has_value() || *ab_c != *a_bc)
+          return false;
+      }
+    }
+  }
+
+  // Static domain identity is part of compatibility, never borrowed from one
+  // input. The same BindingId/type with ordinary metadata cannot join.
+  const auto classification = classificationFact(
+      InitState::Initialized, ExactClassPossibilities::Rational);
+  const DataflowBindingFact ordinary{
+      classification.binding, classification.type, InitState::Initialized,
+      IdentityState::unknown()};
+  if (joinDataflowBindingFacts(classification, ordinary).has_value() ||
+      dataflowBindingFactSubsumes(classification, ordinary) ||
+      dataflowEnvironmentsHaveSameDomain({{classification}}, {{ordinary}}))
+    return false;
+
+  // Straight-line lifting preserves Gate D metadata. Its representation has
+  // no active-class analysis, so an initialized binding is conservatively
+  // materialized as Q|I, never as U.
+  const auto straightU = declareUninitializedExactClassBinding(BindingId{2993});
+  const auto liftedU = liftStraightLineBindingFactToDataflow(straightU.binding);
+  if (!liftedU.has_value() ||
+      liftedU->exactClassPossibilities != ExactClassPossibilities::None ||
+      !liftedU->declaredDomain.has_value())
+    return false;
+  BindingFact straightI{BindingId{2994}, MvmTypeKind::Rational,
+                        InitState::Initialized,
+                        IdentityState::exact(ValueInstanceId{8994}),
+                        DeclaredExactClassDomain{}};
+  const auto liftedI = liftStraightLineBindingFactToDataflow(straightI);
+  return liftedI.has_value() && liftedI->declaredDomain.has_value() &&
+         liftedI->exactClassPossibilities == ExactClassPossibilities::Both;
+}
+
+static_assert(gateGClassificationStateLawsHold());
+
 
 [[nodiscard]] constexpr bool
 finiteHeightConvergenceCertificateTestsHold() {
-  static_assert(kMaxStrictBindingWeakenings == 3);
+  static_assert(kMaxStrictBindingWeakenings == 4);
 
   const BindingId x{3000};
   const BindingId y{3001};
@@ -1496,7 +1625,7 @@ finiteHeightConvergenceCertificateTestsHold() {
       guaranteedDataflowFixedPointIterationBudget(entry);
 
   if (!budget.has_value() ||
-      *budget != 7)
+      *budget != 9)
     return false;
 
   const auto transfer =

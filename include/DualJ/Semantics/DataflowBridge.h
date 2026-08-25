@@ -20,6 +20,12 @@ liftStraightLineBindingFactToDataflow(
       fact.type,
       fact.init,
       fact.identity,
+      fact.declaredDomain,
+      fact.declaredDomain.has_value()
+          ? fact.init == InitState::Uninitialized
+                ? ExactClassPossibilities::None
+                : ExactClassPossibilities::Both
+          : ExactClassPossibilities::None,
   };
 
   if (!isDataflowBindingFactWellFormed(result))

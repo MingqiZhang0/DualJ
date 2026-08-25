@@ -1401,6 +1401,122 @@ end
   return true;
 }
 
+[[nodiscard]] bool gateGClassificationPossibilityCasesHold() {
+  const SourceSpan compactSpan{{9000, 90, 1}, {9010, 90, 11}};
+  SourceBindingFlowFact compactFact{
+      DataflowBindingFact{BindingId{9000}, MvmTypeKind::Rational,
+                          InitState::MaybeInitialized,
+                          IdentityState::unknown(),
+                          DeclaredExactClassDomain{},
+                          ExactClassPossibilities::Both},
+      SourceAbsentCauseSummary{
+          static_cast<std::uint8_t>(SourceAbsentCause::NeverInitialized),
+          compactSpan, std::nullopt},
+      compactSpan, SourceOwnershipFlowState::Owned,
+      IdentityState::unknown(), CallCapabilityValidity::Valid};
+  SourceFlowEnvironment compactEnvironment({compactFact});
+  const auto materialized = compactEnvironment.bindings();
+  if (!expect(materialized.size() == 1) ||
+      !expect(materialized.front() == compactFact))
+    return false;
+  compactFact.core.init = InitState::Initialized;
+  compactFact.core.exactClassPossibilities =
+      ExactClassPossibilities::Rational;
+  compactFact.absentCauses = {};
+  compactEnvironment.set(compactFact);
+  const auto rematerialized = compactEnvironment.find(BindingId{9000});
+  if (!expect(rematerialized.has_value()) ||
+      !expect(*rematerialized == compactFact) ||
+      !expect(rematerialized->core.declaredDomain.has_value()))
+    return false;
+
+  constexpr std::string_view source = R"duj(
+function bare_state() -> Unit
+  Rational ? Irrational x_u
+  ()
+end
+function rational_state() -> Unit
+  Rational ? Irrational x_q = sqrt(4)
+  ()
+end
+function irrational_state() -> Unit
+  Rational ? Irrational x_i
+  x_i = sqrt(2)
+  ()
+end
+function fork_state() -> Unit
+  Rational ? Irrational x_fork
+  x_fork = sqrt(2) * sqrt(2)
+  ()
+end
+function joined_state(Bool flag) -> Unit
+  Rational ? Irrational x_join
+  if flag
+    x_join = sqrt(4)
+  else
+    x_join = sqrt(2)
+  end
+  ()
+end
+function maybe_state(Bool flag) -> Unit
+  Rational ? Irrational x_maybe
+  if flag
+    x_maybe = sqrt(4)
+  end
+  ()
+end
+function copy_state() -> Unit
+  Rational ? Irrational x_source
+  Rational ? Irrational x_copy
+  x_source = sqrt(2)
+  x_copy = x_source
+  ()
+end
+)duj";
+  const auto analysis = analyze(source);
+  if (!expect(analysis.syntax.complete()))
+    return false;
+  const struct {
+    std::string_view functionName;
+    std::string_view bindingName;
+    InitState init;
+    ExactClassPossibilities possibilities;
+  } cases[] = {
+      {"bare_state", "x_u", InitState::Uninitialized,
+       ExactClassPossibilities::None},
+      {"rational_state", "x_q", InitState::Initialized,
+       ExactClassPossibilities::Rational},
+      {"irrational_state", "x_i", InitState::Initialized,
+       ExactClassPossibilities::Irrational},
+      {"fork_state", "x_fork", InitState::Initialized,
+       ExactClassPossibilities::Both},
+      {"joined_state", "x_join", InitState::Initialized,
+       ExactClassPossibilities::Both},
+      {"maybe_state", "x_maybe", InitState::MaybeInitialized,
+       ExactClassPossibilities::Rational},
+      {"copy_state", "x_source", InitState::Initialized,
+       ExactClassPossibilities::Irrational},
+      {"copy_state", "x_copy", InitState::Initialized,
+       ExactClassPossibilities::Irrational},
+  };
+  for (const auto &test : cases) {
+    const auto *result = function(analysis, test.functionName);
+    if (!expect(result != nullptr) ||
+        !expect(result->completeness == SourceFlowCompleteness::Complete) ||
+        !expect(result->normal.reachable()))
+      return false;
+    const auto fact = binding(*result->normal.environment, analysis.lexical,
+                              test.bindingName);
+    if (!expect(fact.has_value()) ||
+        !expect(fact->core.declaredDomain.has_value()) ||
+        !expect(fact->core.init == test.init) ||
+        !expect(fact->core.exactClassPossibilities == test.possibilities) ||
+        !expect(isDataflowBindingFactWellFormed(fact->core)))
+      return false;
+  }
+  return true;
+}
+
 [[nodiscard]] bool largeStressHolds(double &elapsedMs, std::size_t &sourceBytes,
                                     std::size_t &maximumLoopIterations) {
   std::string source = "function stress(Bool flag, Bool cond) -> Int64\n  x = 0\n";
@@ -1445,6 +1561,7 @@ int main() {
       !cleanupBearingNominalLoopCasesHold() ||
       !nominalDeclarationInitializerAuthorityCasesHold() ||
       !conditionAndIterableCasesHold() || !quantityCasesHold() ||
+      !gateGClassificationPossibilityCasesHold() ||
       !generatedCasesHold() ||
       !largeStressHolds(largeMs, largeSourceBytes, largeMaximumLoopIterations))
     return 1;

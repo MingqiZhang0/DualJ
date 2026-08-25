@@ -28,6 +28,7 @@ transferDataflowAssignmentFacts(const DataflowBindingFact &source,
   if (!isDataflowBindingFactWellFormed(source) ||
       !isDataflowBindingFactWellFormed(destination) ||
       source.type != destination.type ||
+      source.declaredDomain != destination.declaredDomain ||
       source.init != InitState::Initialized)
     return std::nullopt;
 
@@ -47,12 +48,17 @@ transferDataflowAssignmentFacts(const DataflowBindingFact &source,
   } else if (mode == AssignmentMode::Copy) {
     after.destination.init = InitState::Initialized;
     after.destination.identity = IdentityState::unknown();
+    after.destination.exactClassPossibilities =
+        after.source.exactClassPossibilities;
   } else {
     const IdentityState movedIdentity = source.identity;
     after.source.init = InitState::Uninitialized;
     after.source.identity = IdentityState::none();
+    after.source.exactClassPossibilities = ExactClassPossibilities::None;
     after.destination.init = InitState::Initialized;
     after.destination.identity = movedIdentity;
+    after.destination.exactClassPossibilities =
+        source.exactClassPossibilities;
   }
 
   if (!isDataflowBindingFactWellFormed(after.source) ||
@@ -93,7 +99,8 @@ transferDataflowAssignment(
       destination == nullptr)
     return std::nullopt;
 
-  if (source->type != destination->type)
+  if (source->type != destination->type ||
+      source->declaredDomain != destination->declaredDomain)
     return std::nullopt;
 
   // Reading the assignment source requires it to be definitely
