@@ -412,6 +412,274 @@ findAggregateChild(
 }
 
 // ---------------------------------------------------------------------
+// F7-3I3: shared ephemeral validation scratch (Option A of
+// docs/DUALJ_F7_3_SHARED_VALIDATION_SCRATCH_RESEARCH.md).
+//
+// The bundle carries DERIVED ORDERING AND LOOKUP DATA ONLY -- sorted
+// copies of identities, original input positions, and pointers into the
+// immutable prospective snapshot. It never carries validity facts (no
+// "parentsUnique"/"worldValid" flags): every validator below still
+// computes its own predicate from this data. The scratch answers "where
+// is data located?", never "is the world valid?".
+//
+// Construction is TOTAL over arbitrary (including malformed) spans: it
+// fills and sorts vectors and never rejects. Lifetime is one
+// prospective-world validation on the caller's stack; the pointed-to
+// registries must outlive it (they do: the prospective views are
+// constructed before and destroyed after validation).
+//
+// The standalone validators above remain the self-establishing
+// fail-closed authorities for every other caller; these detail
+// overloads exist for the QV-010 hot path where QV3-01..QV3-04 run
+// together over the same immutable prospective world.
+// ---------------------------------------------------------------------
+namespace detail {
+
+struct ValidationValueIndexEntry {
+  ValueInstanceId id;
+  const ValueRecord* record;
+};
+
+struct ValidationParentIndexEntry {
+  ValueInstanceId parent;
+  std::size_t inputIndex;
+};
+
+struct ValidationChildOwnerEntry {
+  ValueInstanceId child;
+  std::size_t ownerIndex;
+};
+
+struct AggregateValidationScratch {
+  // Sorted by id. Serves QV3-01 (uniqueness) and QV3-04 (its own
+  // internal uniqueness gate + typeOf lookups). No original-input
+  // position: QV3-04 rejects duplicate identities before any lookup, so
+  // equal-key tie order is unobservable.
+  std::vector<ValidationValueIndexEntry> valueIndex;
+  // Sorted by (parent, inputIndex). The secondary inputIndex order
+  // preserves QV3-03's reference first-match semantics on malformed
+  // duplicate-parent spans: lower_bound(parent) lands on the smallest
+  // original input index, exactly the first record the old linear scan
+  // returned. Serves QV3-02 parent uniqueness and QV3-03 lookups.
+  std::vector<ValidationParentIndexEntry> parentIndex;
+  // Sorted by child. Serves QV3-02's global single-owner rule and the
+  // owner relation for acyclicity coloring. NOT a parent lookup; QV3-03
+  // never reads it.
+  std::vector<ValidationChildOwnerEntry> childOwnerIndex;
+};
+
+// Fills and sorts the three derived indexes. Never rejects: duplicates,
+// cycles, missing records, and wrong types are all just data here;
+// validity is decided exclusively by the validators.
+[[nodiscard]] inline AggregateValidationScratch
+buildAggregateValidationScratch(
+    std::span<const ValueRecord> valueRegistry,
+    std::span<const AggregateValueRecord> aggregateRegistry) {
+  AggregateValidationScratch scratch;
+  scratch.valueIndex.reserve(valueRegistry.size());
+  for (const auto& record : valueRegistry)
+    scratch.valueIndex.push_back(
+        ValidationValueIndexEntry{record.value, &record});
+  std::sort(scratch.valueIndex.begin(), scratch.valueIndex.end(),
+            [](const ValidationValueIndexEntry& a,
+               const ValidationValueIndexEntry& b) {
+              return a.id < b.id;
+            });
+  scratch.parentIndex.reserve(aggregateRegistry.size());
+  std::size_t childEntryCount = 0;
+  for (std::size_t i = 0; i < aggregateRegistry.size(); ++i) {
+    scratch.parentIndex.push_back(
+        ValidationParentIndexEntry{aggregateRegistry[i].value, i});
+    childEntryCount += aggregateRegistry[i].children.size();
+  }
+  std::sort(scratch.parentIndex.begin(), scratch.parentIndex.end(),
+            [](const ValidationParentIndexEntry& a,
+               const ValidationParentIndexEntry& b) {
+              if (a.parent != b.parent)
+                return a.parent < b.parent;
+              return a.inputIndex < b.inputIndex;
+            });
+  scratch.childOwnerIndex.reserve(childEntryCount);
+  for (std::size_t i = 0; i < aggregateRegistry.size(); ++i)
+    for (const auto& child : aggregateRegistry[i].children)
+      scratch.childOwnerIndex.push_back(
+          ValidationChildOwnerEntry{child.value, i});
+  std::sort(scratch.childOwnerIndex.begin(), scratch.childOwnerIndex.end(),
+            [](const ValidationChildOwnerEntry& a,
+               const ValidationChildOwnerEntry& b) {
+              return a.child < b.child;
+            });
+  return scratch;
+}
+
+// QV3-01 over shared scratch: value-identity uniqueness as an
+// equal-adjacent scan of the sorted value index. The scan IS the
+// predicate; the scratch carries no uniqueness claim.
+[[nodiscard]] inline bool
+isValueRegistryWellFormed(const AggregateValidationScratch& scratch) {
+  const auto& index = scratch.valueIndex;
+  for (std::size_t i = 1; i < index.size(); ++i)
+    if (index[i - 1].id == index[i].id)
+      return false;
+  return true;
+}
+
+// QV3-02 over shared scratch: the same four conjuncts in the same
+// logical order as the standalone validator, reading derived indexes
+// instead of rebuilding them. QV3-02 establishes its own parent
+// uniqueness (conjunct 1) and child single-ownership (conjunct 3)
+// before its acyclicity reasoning (conjunct 4) relies on them -- no
+// externally proven property is consumed.
+[[nodiscard]] inline bool
+isAggregateRegistryWellFormed(
+    std::span<const AggregateValueRecord> aggregateRegistry,
+    const AggregateValidationScratch& scratch) {
+  const std::size_t recordCount = aggregateRegistry.size();
+
+  // Conjunct 1 (parent values unique): equal parents are adjacent in
+  // the (parent, inputIndex)-sorted index regardless of tie order.
+  const auto& parents = scratch.parentIndex;
+  for (std::size_t i = 1; i < parents.size(); ++i)
+    if (parents[i - 1].parent == parents[i].parent)
+      return false;
+
+  // Conjunct 2 (per-record rules, unchanged): child value != own
+  // parent, FieldIds unique inside one record, child values unique
+  // inside one record.
+  for (const auto& record : aggregateRegistry) {
+    for (std::size_t c = 0; c < record.children.size(); ++c) {
+      if (record.children[c].value == record.value)
+        return false;
+      for (std::size_t d = c + 1; d < record.children.size(); ++d)
+        if (record.children[c].field == record.children[d].field ||
+            record.children[c].value == record.children[d].value)
+          return false;
+    }
+  }
+
+  // Conjunct 3 (single owner): all E child identities pairwise
+  // distinct, as equal-adjacent pairs in the sorted child-owner index.
+  const auto& childOwners = scratch.childOwnerIndex;
+  for (std::size_t i = 1; i < childOwners.size(); ++i)
+    if (childOwners[i - 1].child == childOwners[i].child)
+      return false; // a child value has exactly one owner
+
+  // Conjunct 4 (acyclicity): identical to the standalone algorithm --
+  // build the owner relation from the (now unique) child identities and
+  // run iterative three-state coloring over the functional graph.
+  constexpr std::size_t noOwner = ~std::size_t(0);
+  std::vector<std::size_t> owner(recordCount, noOwner);
+  for (std::size_t i = 0; i < recordCount; ++i) {
+    const auto it = std::lower_bound(
+        childOwners.begin(), childOwners.end(), aggregateRegistry[i].value,
+        [](const ValidationChildOwnerEntry& entry, ValueInstanceId value) {
+          return entry.child < value;
+        });
+    if (it != childOwners.end() && it->child == aggregateRegistry[i].value)
+      owner[i] = it->ownerIndex;
+  }
+  enum class VisitState : std::uint8_t { unvisited, visiting, done };
+  std::vector<VisitState> state(recordCount, VisitState::unvisited);
+  std::vector<std::size_t> path;
+  for (std::size_t start = 0; start < recordCount; ++start) {
+    if (state[start] != VisitState::unvisited)
+      continue;
+    std::size_t current = start;
+    while (current != noOwner && state[current] == VisitState::unvisited) {
+      state[current] = VisitState::visiting;
+      path.push_back(current);
+      current = owner[current];
+    }
+    if (current != noOwner && state[current] == VisitState::visiting)
+      return false; // functional graph re-entered its live path: a cycle
+    for (const std::size_t node : path)
+      state[node] = VisitState::done;
+    path.clear();
+  }
+  return true;
+}
+
+// QV3-03 over shared scratch: lower_bound(parent) on the
+// (parent, inputIndex)-sorted index returns the smallest original input
+// index among equal parents -- the exact record the reference linear
+// first-match scan returns on malformed duplicate-parent spans. No
+// external well-formedness precondition: the index is total and both
+// duplicates are present in it.
+[[nodiscard]] inline bool
+isAggregateRegistryTypeCoherent(
+    std::span<const AggregateValueRecord> aggregateRegistry,
+    const AggregateValidationScratch& scratch) {
+  const auto& index = scratch.parentIndex;
+  const auto findFirstByParent =
+      [&index, &aggregateRegistry](ValueInstanceId parent)
+      -> const AggregateValueRecord* {
+    const auto it = std::lower_bound(
+        index.begin(), index.end(), parent,
+        [](const ValidationParentIndexEntry& entry, ValueInstanceId value) {
+          return entry.parent < value;
+        });
+    if (it == index.end() || it->parent != parent)
+      return nullptr;
+    return &aggregateRegistry[it->inputIndex];
+  };
+  for (const auto& record : aggregateRegistry) {
+    if (!record.type.asNominal().has_value())
+      return false; // aggregate record root type must be nominal
+    for (const auto& child : record.children) {
+      const auto* childRecord = findFirstByParent(child.value);
+      if (child.type.asNominal().has_value()) {
+        if (childRecord == nullptr)
+          return false; // nominal child missing its aggregate record
+        if (childRecord->type != child.type)
+          return false; // nested declared type != nested record type
+      } else if (childRecord != nullptr) {
+        return false; // builtin child masquerading as aggregate parent
+      }
+    }
+  }
+  return true;
+}
+
+// QV3-04 over shared scratch: the internal value-identity uniqueness
+// gate is still evaluated HERE, by QV3-04 itself, before any lookup --
+// no reliance on an earlier QV3-01 pass. After the gate each identity
+// is unique, so binary search returns the same record the reference
+// linear first-match scan returned.
+[[nodiscard]] inline bool
+isAggregateValueRegistryCoherent(
+    std::span<const AggregateValueRecord> aggregateRegistry,
+    const AggregateValidationScratch& scratch) {
+  const auto& byIdentity = scratch.valueIndex;
+  for (std::size_t i = 1; i < byIdentity.size(); ++i)
+    if (byIdentity[i - 1].id == byIdentity[i].id)
+      return false; // the internal value-identity uniqueness gate
+  const auto typeOf = [&byIdentity](ValueInstanceId value)
+      -> std::optional<SemanticType> {
+    const auto it = std::lower_bound(
+        byIdentity.begin(), byIdentity.end(), value,
+        [](const ValidationValueIndexEntry& entry, ValueInstanceId sought) {
+          return entry.id < sought;
+        });
+    if (it == byIdentity.end() || it->id != value)
+      return std::nullopt;
+    return it->record->type;
+  };
+  for (const auto& record : aggregateRegistry) {
+    const auto parentType = typeOf(record.value);
+    if (!parentType.has_value() || *parentType != record.type)
+      return false;
+    for (const auto& child : record.children) {
+      const auto childType = typeOf(child.value);
+      if (!childType.has_value() || *childType != child.type)
+        return false;
+    }
+  }
+  return true;
+}
+
+} // namespace detail
+
+// ---------------------------------------------------------------------
 // L0 pure kernels over prevalidated evidence. NOT a production
 // authority boundary: schema and TypeSemantics enter as trusted
 // evidence (schema span; semanticsOf resolver applied to the type

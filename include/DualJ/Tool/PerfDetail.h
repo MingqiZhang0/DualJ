@@ -148,6 +148,12 @@ public:
   static inline std::uint64_t aggregateInstantiationTotalNs = 0;
   static inline std::uint64_t aggregatePrepareNs = 0;
   static inline std::uint64_t aggregateProspectiveCopyNs = 0;
+  // F7-3I3: one shared scratch build per prospective world replaces the
+  // per-validator sort/index construction of QV3-01..QV3-04; the QV
+  // timers below then measure the scratch-aware validator bodies. The
+  // accounting identity is old(qv01..qv05) vs new(scratch_build +
+  // scratch-aware qv01..qv05) -- build cost is never hidden.
+  static inline std::uint64_t aggregateScratchBuildNs = 0;
   static inline std::uint64_t aggregateQv01Ns = 0;
   static inline std::uint64_t aggregateQv02Ns = 0;
   static inline std::uint64_t aggregateQv03Ns = 0;
@@ -163,12 +169,12 @@ public:
   static inline std::uint64_t aggregateGraphRecordsCopied = 0;
   static inline std::uint64_t aggregateChildEdgesCopied = 0;
   static inline std::uint64_t aggregateCleanupObligationsCopied = 0;
-  static inline std::uint64_t aggregateQv01IdsSorted = 0;
-  static inline std::uint64_t aggregateQv02ParentsSorted = 0;
-  static inline std::uint64_t aggregateQv02ChildEdgesSorted = 0;
-  static inline std::uint64_t aggregateQv03IndexEntries = 0;
+  // F7-3I3 scratch volumes (the sort work formerly counted as per-
+  // validator *_sorted / *_index_entries now happens once here).
+  static inline std::uint64_t aggregateScratchValueEntries = 0;
+  static inline std::uint64_t aggregateScratchParentEntries = 0;
+  static inline std::uint64_t aggregateScratchChildOwnerEntries = 0;
   static inline std::uint64_t aggregateQv03Lookups = 0;
-  static inline std::uint64_t aggregateQv04IndexEntries = 0;
   static inline std::uint64_t aggregateQv04Lookups = 0;
   static inline std::uint64_t aggregateQv05IdsSorted = 0;
   static inline std::uint64_t aggregateQv06RecordsExamined = 0;
@@ -242,18 +248,18 @@ public:
     emit("aggregate_qv05_ns", aggregateQv05Ns);
     emit("aggregate_qv06_ns", aggregateQv06Ns);
     emit("aggregate_commit_ns", aggregateCommitNs);
+    emit("aggregate_scratch_build_ns", aggregateScratchBuildNs);
     emit("aggregate_minted_identities", aggregateMintedIdentities);
     emit("aggregate_value_records_copied", aggregateValueRecordsCopied);
     emit("aggregate_graph_records_copied", aggregateGraphRecordsCopied);
     emit("aggregate_child_edges_copied", aggregateChildEdgesCopied);
     emit("aggregate_cleanup_obligations_copied",
          aggregateCleanupObligationsCopied);
-    emit("aggregate_qv01_ids_sorted", aggregateQv01IdsSorted);
-    emit("aggregate_qv02_parents_sorted", aggregateQv02ParentsSorted);
-    emit("aggregate_qv02_child_edges_sorted", aggregateQv02ChildEdgesSorted);
-    emit("aggregate_qv03_index_entries", aggregateQv03IndexEntries);
+    emit("aggregate_scratch_value_entries", aggregateScratchValueEntries);
+    emit("aggregate_scratch_parent_entries", aggregateScratchParentEntries);
+    emit("aggregate_scratch_child_owner_entries",
+         aggregateScratchChildOwnerEntries);
     emit("aggregate_qv03_lookups", aggregateQv03Lookups);
-    emit("aggregate_qv04_index_entries", aggregateQv04IndexEntries);
     emit("aggregate_qv04_lookups", aggregateQv04Lookups);
     emit("aggregate_qv05_ids_sorted", aggregateQv05IdsSorted);
     emit("aggregate_qv06_records_examined", aggregateQv06RecordsExamined);

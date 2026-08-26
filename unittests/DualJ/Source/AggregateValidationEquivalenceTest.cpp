@@ -17,6 +17,13 @@
 // world, including arbitrary/adversarial spans, because the span
 // validators are the fail-closed authority for unproven input.
 //
+// F7-3I1 replaced the production bodies with exact-equivalent fast
+// algorithms; this harness pinned them against the references. F7-3I3
+// added the THIRD path: the scratch-aware detail overloads sharing one
+// ephemeral AggregateValidationScratch (the actual QV-010 hot path), plus
+// a whole-chain comparison that pins both the final boolean and the
+// first-failing-validator index of the short-circuit chain.
+//
 // The references must remain algorithmically independent from the future
 // fast path: they never call production helpers, and production never
 // calls them. Do NOT "improve" them.
@@ -311,6 +318,87 @@ evaluateReference(const SourceProgramTypeContext &context,
       referenceIsAggregateChildCleanupRegistryWellFormed(world.cleanup),
       referenceIsAggregateRegistryAuthoritativelyConsistent(context,
                                                             world.graph)};
+}
+
+// F7-3I3 THIRD PATH: the scratch-aware production overloads (the ones the
+// QV-010 hot path actually runs), sharing one ephemeral
+// AggregateValidationScratch built from the world. The scratch is derived
+// lookup data only; validity is still decided by the validators. QV3-05
+// and QV3-06 are intentionally the ordinary standalone calls, exactly as
+// wired in instantiateAggregateResultValue.
+[[nodiscard]] PredicateBits
+evaluateScratch(const SourceProgramTypeContext &context,
+                const OracleWorld &world) {
+  const auto scratch =
+      dualj::semantics::detail::buildAggregateValidationScratch(
+          world.values, world.graph);
+  return PredicateBits{
+      dualj::semantics::detail::isValueRegistryWellFormed(scratch),
+      dualj::semantics::detail::isAggregateRegistryWellFormed(world.graph,
+                                                              scratch),
+      dualj::semantics::detail::isAggregateRegistryTypeCoherent(world.graph,
+                                                                scratch),
+      dualj::semantics::detail::isAggregateValueRegistryCoherent(world.graph,
+                                                                 scratch),
+      isAggregateChildCleanupRegistryWellFormed(world.cleanup),
+      isAggregateRegistryAuthoritativelyConsistent(context, world.graph)};
+}
+
+// Whole-chain comparison with the first-failing-validator index (test-only
+// bookkeeping; production emits a single generic diagnostic regardless).
+// firstFailure is 0..5 for QV3-01..QV3-06, or 6 when every validator
+// accepts.
+struct ChainResult {
+  bool accepted;
+  int firstFailure;
+
+  friend bool operator==(const ChainResult &, const ChainResult &) = default;
+};
+
+[[nodiscard]] ChainResult
+referenceChain(const SourceProgramTypeContext &context,
+               const OracleWorld &world) {
+  if (!referenceIsValueRegistryWellFormed(world.values))
+    return {false, 0};
+  if (!referenceIsAggregateRegistryWellFormed(world.graph))
+    return {false, 1};
+  if (!referenceIsAggregateRegistryTypeCoherent(world.graph))
+    return {false, 2};
+  if (!referenceIsAggregateValueRegistryCoherent(world.values, world.graph))
+    return {false, 3};
+  if (!referenceIsAggregateChildCleanupRegistryWellFormed(world.cleanup))
+    return {false, 4};
+  if (!referenceIsAggregateRegistryAuthoritativelyConsistent(context,
+                                                             world.graph))
+    return {false, 5};
+  return {true, 6};
+}
+
+// The exact hot-path chain shape: one shared scratch build, then
+// scratch-aware QV3-01..QV3-04, ordinary QV3-05, ordinary QV3-06, same
+// short-circuit order.
+[[nodiscard]] ChainResult
+scratchChain(const SourceProgramTypeContext &context,
+             const OracleWorld &world) {
+  const auto scratch =
+      dualj::semantics::detail::buildAggregateValidationScratch(
+          world.values, world.graph);
+  if (!dualj::semantics::detail::isValueRegistryWellFormed(scratch))
+    return {false, 0};
+  if (!dualj::semantics::detail::isAggregateRegistryWellFormed(world.graph,
+                                                               scratch))
+    return {false, 1};
+  if (!dualj::semantics::detail::isAggregateRegistryTypeCoherent(world.graph,
+                                                                 scratch))
+    return {false, 2};
+  if (!dualj::semantics::detail::isAggregateValueRegistryCoherent(world.graph,
+                                                                  scratch))
+    return {false, 3};
+  if (!isAggregateChildCleanupRegistryWellFormed(world.cleanup))
+    return {false, 4};
+  if (!isAggregateRegistryAuthoritativelyConsistent(context, world.graph))
+    return {false, 5};
+  return {true, 6};
 }
 
 [[nodiscard]] std::string bitsString(const PredicateBits &bits) {
@@ -1199,11 +1287,15 @@ buildPinnedCases(const Fixture &f) {
                                 const PredicateBits &expected) {
     const auto production = evaluateProduction(context, world);
     const auto reference = evaluateReference(context, world);
+    const auto scratch = evaluateScratch(context, world);
     ok &= expectNamed(production == expected,
                       name + " production=" + bitsString(production) +
                           " expected=" + bitsString(expected));
     ok &= expectNamed(reference == expected,
                       name + " reference=" + bitsString(reference) +
+                          " expected=" + bitsString(expected));
+    ok &= expectNamed(scratch == expected,
+                      name + " scratch=" + bitsString(scratch) +
                           " expected=" + bitsString(expected));
   };
 
@@ -1530,13 +1622,19 @@ void mutateWorld(const RandomEnvironment &env, XorShift64 &random,
     const auto world = generateWorld(env, random);
     const auto production = evaluateProduction(fixture.context, world);
     const auto reference = evaluateReference(fixture.context, world);
-    comparisons += 6;
-    if (!(production == reference)) {
+    const auto scratch = evaluateScratch(fixture.context, world);
+    const auto refChain = referenceChain(fixture.context, world);
+    const auto scratchChainResult = scratchChain(fixture.context, world);
+    comparisons += 14; // 6 standalone-vs-reference + 6 scratch-vs-reference
+                       // + 2 chain-level (result, first-failure index)
+    if (!(production == reference) || !(scratch == reference) ||
+        !(refChain == scratchChainResult)) {
       ok &= expectNamed(false, "random differential mismatch seed=" +
                                    std::to_string(seed) + " case=" +
                                    std::to_string(index) + " production=" +
                                    bitsString(production) + " reference=" +
-                                   bitsString(reference));
+                                   bitsString(reference) + " scratch=" +
+                                   bitsString(scratch));
       break;
     }
   }
@@ -1552,13 +1650,17 @@ int main() {
   ok &= expect(fixture.context.nominalFormationSucceeded());
 
   // Handwritten pinned cases: every world is evaluated per-validator by
-  // BOTH implementations and pinned against the exact expected six-bit
-  // vector.
+  // ALL THREE implementations (standalone production, frozen reference,
+  // scratch-aware production) and pinned against the exact expected
+  // six-bit vector; the reference chain and the scratch-aware hot-path
+  // chain must also agree on both the final boolean and the
+  // first-failing-validator index.
   std::uint64_t pinnedComparisons = 0;
   for (const auto &pinned : buildPinnedCases(fixture)) {
     const auto production = evaluateProduction(fixture.context, pinned.world);
     const auto reference = evaluateReference(fixture.context, pinned.world);
-    pinnedComparisons += 6;
+    const auto scratch = evaluateScratch(fixture.context, pinned.world);
+    pinnedComparisons += 8; // 6 predicate bits + 2 chain-level
     ok &= expectNamed(production == pinned.expected,
                       pinned.name + " production=" +
                           bitsString(production) + " expected=" +
@@ -1566,24 +1668,41 @@ int main() {
     ok &= expectNamed(reference == pinned.expected,
                       pinned.name + " reference=" + bitsString(reference) +
                           " expected=" + bitsString(pinned.expected));
+    ok &= expectNamed(scratch == pinned.expected,
+                      pinned.name + " scratch=" + bitsString(scratch) +
+                          " expected=" + bitsString(pinned.expected));
+    const auto refChain = referenceChain(fixture.context, pinned.world);
+    const auto scratchChainResult =
+        scratchChain(fixture.context, pinned.world);
+    ok &= expectNamed(refChain == scratchChainResult,
+                      pinned.name + " chain reference={accepted=" +
+                          std::to_string(refChain.accepted) + ",firstFailure=" +
+                          std::to_string(refChain.firstFailure) +
+                          "} scratch={accepted=" +
+                          std::to_string(scratchChainResult.accepted) +
+                          ",firstFailure=" +
+                          std::to_string(scratchChainResult.firstFailure) +
+                          "}");
   }
 
   ok &= foreignAndInvalidDescriptorCases(fixture);
 
   // Deterministic random differential runs (fixed seeds; several
   // independent streams). F7-3I1 raised the coverage from 3 x 1200 to
-  // 5 x 2400 = 12000 generated worlds (72000 predicate comparisons);
-  // the focused suite remains far below one second in Debug.
+  // 5 x 2400; F7-3I3 raises it to 5 x 4000 = 20000 generated worlds,
+  // each compared three ways per validator plus chain-level (14
+  // comparisons per world); the focused suite remains below one second
+  // in Debug.
   std::uint64_t randomComparisons = 0;
-  ok &= randomDifferential(fixture, 0xF73001ULL, 2400,
+  ok &= randomDifferential(fixture, 0xF73001ULL, 4000,
                            randomComparisons);
-  ok &= randomDifferential(fixture, 0xF73002ULL, 2400,
+  ok &= randomDifferential(fixture, 0xF73002ULL, 4000,
                            randomComparisons);
-  ok &= randomDifferential(fixture, 0xF73003ULL, 2400,
+  ok &= randomDifferential(fixture, 0xF73003ULL, 4000,
                            randomComparisons);
-  ok &= randomDifferential(fixture, 0xF73011ULL, 2400,
+  ok &= randomDifferential(fixture, 0xF73011ULL, 4000,
                            randomComparisons);
-  ok &= randomDifferential(fixture, 0xF73012ULL, 2400,
+  ok &= randomDifferential(fixture, 0xF73012ULL, 4000,
                            randomComparisons);
 
   if (!ok || failureCount != 0) {

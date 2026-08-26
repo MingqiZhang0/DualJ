@@ -271,7 +271,20 @@ instantiateAggregateResultValue(
     childView.insert(childView.end(), createdChildObligations.begin(),
                      createdChildObligations.end());
   }
+  // F7-3I3: build the shared ephemeral validation scratch ONCE for this
+  // prospective world (derived ordering/lookup data only -- no validity
+  // facts), then run the scratch-aware QV3-01..QV3-04 over it. QV3-05
+  // (noise floor) and QV3-06 (out of I3 scope) keep their ordinary
+  // standalone calls. The scratch dies with this scope; the prospective
+  // views it points into are never mutated after construction.
   std::size_t childEdgeCount = 0;
+  semantics::detail::AggregateValidationScratch scratch;
+  {
+    tool::PerfDetail::Timer scratchTimer(
+        tool::PerfDetail::aggregateScratchBuildNs);
+    scratch = semantics::detail::buildAggregateValidationScratch(
+        valuesView, graphView);
+  }
   if (tool::PerfDetail::enabled()) {
     for (const auto &record : graphView)
       childEdgeCount += record.children.size();
@@ -279,42 +292,39 @@ instantiateAggregateResultValue(
     tool::PerfDetail::aggregateGraphRecordsCopied += graphView.size();
     tool::PerfDetail::aggregateChildEdgesCopied += childEdgeCount;
     tool::PerfDetail::aggregateCleanupObligationsCopied += childView.size();
+    tool::PerfDetail::aggregateScratchValueEntries +=
+        scratch.valueIndex.size();
+    tool::PerfDetail::aggregateScratchParentEntries +=
+        scratch.parentIndex.size();
+    tool::PerfDetail::aggregateScratchChildOwnerEntries +=
+        scratch.childOwnerIndex.size();
   }
 
   // Short-circuit conjunction, one timed evaluation per validator.
   bool valid = tool::PerfDetail::timeBool(
-      tool::PerfDetail::aggregateQv01Ns, [&] {
-        tool::PerfDetail::count(tool::PerfDetail::aggregateQv01IdsSorted,
-                                valuesView.size());
-        return semantics::isValueRegistryWellFormed(valuesView);
-      });
+      tool::PerfDetail::aggregateQv01Ns,
+      [&] { return semantics::detail::isValueRegistryWellFormed(scratch); });
   if (valid)
     valid = tool::PerfDetail::timeBool(
         tool::PerfDetail::aggregateQv02Ns, [&] {
-          tool::PerfDetail::count(
-              tool::PerfDetail::aggregateQv02ParentsSorted, graphView.size());
-          tool::PerfDetail::count(
-              tool::PerfDetail::aggregateQv02ChildEdgesSorted, childEdgeCount);
-          return semantics::isAggregateRegistryWellFormed(graphView);
+          return semantics::detail::isAggregateRegistryWellFormed(graphView,
+                                                                  scratch);
         });
   if (valid)
     valid = tool::PerfDetail::timeBool(
         tool::PerfDetail::aggregateQv03Ns, [&] {
-          tool::PerfDetail::count(tool::PerfDetail::aggregateQv03IndexEntries,
-                                  graphView.size());
           tool::PerfDetail::count(tool::PerfDetail::aggregateQv03Lookups,
                                   childEdgeCount);
-          return semantics::isAggregateRegistryTypeCoherent(graphView);
+          return semantics::detail::isAggregateRegistryTypeCoherent(
+              graphView, scratch);
         });
   if (valid)
     valid = tool::PerfDetail::timeBool(
         tool::PerfDetail::aggregateQv04Ns, [&] {
-          tool::PerfDetail::count(tool::PerfDetail::aggregateQv04IndexEntries,
-                                  valuesView.size());
           tool::PerfDetail::count(tool::PerfDetail::aggregateQv04Lookups,
                                   graphView.size() + childEdgeCount);
-          return semantics::isAggregateValueRegistryCoherent(valuesView,
-                                                             graphView);
+          return semantics::detail::isAggregateValueRegistryCoherent(
+              graphView, scratch);
         });
   if (valid)
     valid = tool::PerfDetail::timeBool(
