@@ -18,6 +18,8 @@
 
 namespace dualj::source {
 
+class SourceAuthorityObservationRecorder;
+
 struct SourceLoopTargetIdTag;
 using SourceLoopTargetId = semantics::StrongId<SourceLoopTargetIdTag>;
 
@@ -443,6 +445,11 @@ struct SourceControlFlowFunctionResult {
   [[nodiscard]] const SourceFlowPoint *
   findFlowPoint(SourceSpan span, SourceSyntaxKind kind) const;
 
+  // F7-4R2A research-only structural accounting. Counts retained container
+  // capacities in the shared persistent arena once; allocator bookkeeping is
+  // intentionally not claimed exact.
+  [[nodiscard]] std::size_t estimatedRetainedBytes() const;
+
 private:
   // Canonical semantic storage remains in flowPoints. This non-semantic
   // sidecar stores canonical indices only, so result copies, moves, and
@@ -586,7 +593,8 @@ analyzeSourceControlFlowImpl(
                               semantics::CanonicalCallableContract>>
         declaredContracts,
     const SourceNominalConstructionResolution *constructions,
-    const SourceProgramTypeContext *typeContext);
+    const SourceProgramTypeContext *typeContext,
+    SourceAuthorityObservationRecorder *observationRecorder = nullptr);
 
 [[nodiscard]] std::optional<SourceControlFlowFunctionResult>
 analyzeSourceFunctionControlFlowImpl(
@@ -595,7 +603,8 @@ analyzeSourceFunctionControlFlowImpl(
     const SourceControlFlowAuthority &authority,
     const semantics::CanonicalCallableContract *declared,
     const SourceNominalConstructionResolution *constructions,
-    const SourceProgramTypeContext *typeContext);
+    const SourceProgramTypeContext *typeContext,
+    SourceAuthorityObservationRecorder *observationRecorder = nullptr);
 
 } // namespace detail
 

@@ -1,5 +1,7 @@
 #include "DualJ/Source/SourceCallableContractFormation.h"
 
+#include "DualJ/Source/SourceArtifactPromotionOracle.h"
+
 #include "DualJ/Tool/PerfDetail.h"
 
 #include <algorithm>
@@ -89,6 +91,36 @@ resolveCallerVisibleRoot(std::span<const semantics::ValueLifetimeProvenance>
 
 class ContractFormer;
 
+class FormationObservedDiscardabilityAuthority final
+    : public SourceDiscardabilityAuthority {
+public:
+  FormationObservedDiscardabilityAuthority(
+      ContractFormer &former, const SourceDiscardabilityAuthority &delegate)
+      : former_(former), delegate_(delegate) {}
+
+  [[nodiscard]] SourceDiscardabilityDecision
+  query(const SourceDiscardQuery &query) const override;
+
+private:
+  ContractFormer &former_;
+  const SourceDiscardabilityAuthority &delegate_;
+};
+
+class FormationObservedIterationAuthority final
+    : public SourceIterationAuthority {
+public:
+  FormationObservedIterationAuthority(
+      ContractFormer &former, const SourceIterationAuthority &delegate)
+      : former_(former), delegate_(delegate) {}
+
+  [[nodiscard]] SourceIterationResolution
+  resolve(const SourceIterationQuery &query) const override;
+
+private:
+  ContractFormer &former_;
+  const SourceIterationAuthority &delegate_;
+};
+
 // The formation-time call authority: internal callables resolve through the
 // formation state machine (Complete contracts and provisional recursive
 // contracts only); external and iteration resolution delegate to the
@@ -106,20 +138,16 @@ public:
   [[nodiscard]] CallableResolution
   resolveExternal(std::string_view spelling,
                   std::span<const semantics::FunctionResultValueType> arguments,
-                  SourceSpan span) const override {
-    return delegate_.resolveExternal(spelling, arguments, span);
-  }
+                  SourceSpan span) const override;
   [[nodiscard]] SourceFlowIterationResolution
-  resolveIteration(SourceFlowValueType iterable, SourceSpan span) const override {
-    return delegate_.resolveIteration(iterable, span);
-  }
+  resolveIteration(SourceFlowValueType iterable, SourceSpan span) const override;
 
 private:
   ContractFormer &former_;
   SourceResultProducerFlowAuthority delegate_;
 };
 
-class ContractFormer {
+class ContractFormer final : public SourceAuthorityObservationRecorder {
 public:
   ContractFormer(
       const SourceParseResult &parsed,
@@ -134,7 +162,16 @@ public:
       : parsed_(parsed), lexical_(lexical), authorities_(authorities),
         constructions_(constructions), typeContext_(typeContext),
         result_(result), authority_(*this, authorities) {
+    const auto researchMode = sourcePromotionResearchMode();
+    if (researchMode != SourcePromotionResearchMode::Disabled) {
+      result_.promotionResearch =
+          std::make_shared<SourceArtifactPromotionResearchState>();
+      result_.promotionResearch->mode = researchMode;
+    }
     seed(declaredContracts);
+    candidateByRecord_.resize(result_.records.size());
+    if (result_.promotionResearch != nullptr)
+      result_.promotionResearch->candidates.reserve(result_.records.size());
   }
 
   void run() {
@@ -186,7 +223,178 @@ public:
             "internal callable has no formation record"};
   }
 
+  CallableResolution resolveInternalObserved(
+      CallableSymbolId symbol,
+      std::span<const semantics::FunctionResultValueType> arguments,
+      SourceSpan span) {
+    const auto before = stateOf(symbol);
+    auto resolved = resolveInternal(symbol, arguments, span);
+    auto origin = SourceFormationObservationOrigin::Missing;
+    if (before.has_value()) {
+      switch (*before) {
+      case SourceContractFormationState::Complete:
+        origin = SourceFormationObservationOrigin::Complete;
+        break;
+      case SourceContractFormationState::AnalyzingWithProvisional:
+        origin = SourceFormationObservationOrigin::Provisional;
+        break;
+      case SourceContractFormationState::Analyzing:
+        origin =
+            SourceFormationObservationOrigin::CyclicWithoutProvisional;
+        break;
+      case SourceContractFormationState::Unanalyzed:
+      case SourceContractFormationState::Declared:
+        origin = stateOf(symbol) == SourceContractFormationState::Complete
+                     ? SourceFormationObservationOrigin::DemandFormedComplete
+                     : SourceFormationObservationOrigin::DemandFormationFailed;
+        break;
+      case SourceContractFormationState::Incomplete:
+      case SourceContractFormationState::Invalid:
+      case SourceContractFormationState::Unavailable:
+        origin = SourceFormationObservationOrigin::AlreadyFailed;
+        break;
+      }
+    }
+    SourceAuthorityObservation observation{
+        SourceAuthorityQueryKind::ResolveInternalCallable,
+        currentPhase_, currentFunctionSpan(), span, origin};
+    observation.internalSymbol = symbol;
+    observation.argumentTypes.assign(arguments.begin(), arguments.end());
+    observation.callableResolution = resolved;
+    appendObservation(std::move(observation));
+    return resolved;
+  }
+
+  void recordExternal(
+      std::string_view spelling,
+      std::span<const semantics::FunctionResultValueType> arguments,
+      SourceSpan span, const CallableResolution &resolved) {
+    SourceAuthorityObservation observation{
+        SourceAuthorityQueryKind::ResolveExternalCallable,
+        currentPhase_, currentFunctionSpan(), span};
+    observation.externalSpelling = std::string{spelling};
+    observation.argumentTypes.assign(arguments.begin(), arguments.end());
+    observation.callableResolution = resolved;
+    appendObservation(std::move(observation));
+  }
+
+  void recordFlowIteration(SourceFlowValueType iterable, SourceSpan span,
+                           SourceFlowIterationResolution resolved) {
+    SourceAuthorityObservation observation{
+        SourceAuthorityQueryKind::ResolveFlowIteration,
+        currentPhase_, currentFunctionSpan(), span};
+    observation.flowIterable = iterable;
+    observation.flowIterationResolution = resolved;
+    appendObservation(std::move(observation));
+  }
+
+  void recordResultIteration(const SourceIterationQuery &query,
+                             const SourceIterationResolution &resolved) {
+    SourceAuthorityObservation observation{
+        SourceAuthorityQueryKind::ResolveResultIteration,
+        currentPhase_, currentFunctionSpan(), query.span};
+    observation.resultIterationQuery = query;
+    observation.resultIterationResolution = resolved;
+    appendObservation(std::move(observation));
+  }
+
+  void recordDiscard(const SourceDiscardQuery &query,
+                     SourceDiscardabilityDecision decision) {
+    SourceAuthorityObservation observation{
+        SourceAuthorityQueryKind::QueryDiscardability,
+        currentPhase_, currentFunctionSpan(), query.span};
+    observation.discardQuery = query;
+    observation.discardDecision = decision;
+    appendObservation(std::move(observation));
+  }
+
+  void observeOwnParameterBoundaryOwnership(
+      SourceAuthorityObservationPhase phase, SourceSpan functionSpan,
+      std::size_t parameterIndex,
+      semantics::BoundaryOwnership observed) override {
+    SourceAuthorityObservation observation{
+        SourceAuthorityQueryKind::OwnParameterBoundaryOwnership, phase,
+        functionSpan, functionSpan};
+    observation.parameterIndex = parameterIndex;
+    observation.boundaryOwnership = observed;
+    appendObservation(std::move(observation));
+  }
+
+  void observeOwnParameterRetainedAccess(
+      SourceAuthorityObservationPhase phase, SourceSpan functionSpan,
+      std::size_t parameterIndex,
+      semantics::AccessPermission observed) override {
+    SourceAuthorityObservation observation{
+        SourceAuthorityQueryKind::OwnParameterRetainedAccess, phase,
+        functionSpan, functionSpan};
+    observation.parameterIndex = parameterIndex;
+    observation.retainedAccess = observed;
+    appendObservation(std::move(observation));
+  }
+
 private:
+  [[nodiscard]] std::optional<SourceContractFormationState>
+  stateOf(CallableSymbolId symbol) const {
+    const auto index = indexOf(symbol);
+    if (!index.has_value())
+      return std::nullopt;
+    return result_.records[*index].state;
+  }
+
+  [[nodiscard]] SourceSpan currentFunctionSpan() const {
+    if (activeCandidateRecords_.empty())
+      return {};
+    return result_.records[activeCandidateRecords_.back()].span;
+  }
+
+  void appendObservation(SourceAuthorityObservation observation) {
+    if (result_.promotionResearch == nullptr ||
+        activeCandidateRecords_.empty())
+      return;
+    const auto recordIndex = activeCandidateRecords_.back();
+    if (recordIndex >= candidateByRecord_.size() ||
+        !candidateByRecord_[recordIndex].has_value())
+      return;
+    result_.promotionResearch
+        ->candidates[*candidateByRecord_[recordIndex]]
+        .witness.observations.push_back(std::move(observation));
+  }
+
+  SourcePromotionCandidate *beginCandidate(std::size_t recordIndex) {
+    if (result_.promotionResearch == nullptr)
+      return nullptr;
+    if (!candidateByRecord_[recordIndex].has_value()) {
+      const auto &record = result_.records[recordIndex];
+      SourcePromotionCandidate candidate;
+      candidate.function = record.symbol;
+      candidate.callable = record.callable;
+      candidate.name = record.name;
+      candidate.span = record.span;
+      candidate.witness.function = record.symbol;
+      candidate.witness.callable = record.callable;
+      candidate.witness.functionSpan = record.span;
+      candidate.witness.syntaxComplete = parsed_.complete();
+      candidate.witness.typeContextPresent = typeContext_ != nullptr;
+      candidate.witness.constructionAuthorityPresent = constructions_ != nullptr;
+      candidateByRecord_[recordIndex] =
+          result_.promotionResearch->candidates.size();
+      result_.promotionResearch->candidates.push_back(std::move(candidate));
+    }
+    phaseStack_.push_back(currentPhase_);
+    activeCandidateRecords_.push_back(recordIndex);
+    return &result_.promotionResearch
+                ->candidates[*candidateByRecord_[recordIndex]];
+  }
+
+  void endCandidate() {
+    if (!activeCandidateRecords_.empty())
+      activeCandidateRecords_.pop_back();
+    if (!phaseStack_.empty()) {
+      currentPhase_ = phaseStack_.back();
+      phaseStack_.pop_back();
+    }
+  }
+
   [[nodiscard]] std::optional<std::size_t>
   indexOf(CallableSymbolId symbol) const {
     const auto it = indexBySymbol_.find(symbol.value());
@@ -477,9 +685,14 @@ private:
       return;
     if (tool::PerfDetail::enabled())
       ++tool::PerfDetail::contractFunctions;
+    auto *promotionCandidate = beginCandidate(index);
     auto &item = items_[index];
     if (!item.declarationComplete) {
       record.state = SourceContractFormationState::Incomplete;
+      if (promotionCandidate != nullptr)
+        promotionCandidate->witness.unsupportedDependencies.push_back(
+            "formation declaration evidence incomplete");
+      endCandidate();
       return;
     }
     if (item.sourceAlternativeContract && !record.declared.has_value()) {
@@ -493,6 +706,10 @@ private:
                    SourceContractFormationDiagnosticKind::
                        MissingDeclarationEvidence,
                    "result-alternative contract transport could not be formed");
+        if (promotionCandidate != nullptr)
+          promotionCandidate->witness.unsupportedDependencies.push_back(
+              "provisional result protocol unavailable");
+        endCandidate();
         return;
       }
     }
@@ -511,21 +728,31 @@ private:
     const auto flowNsBefore = tool::PerfDetail::contractFlowNs;
     {
       tool::PerfDetail::Timer flowTimer(tool::PerfDetail::contractFlowNs);
+      currentPhase_ = SourceAuthorityObservationPhase::Flow;
       if (auto flow = detail::analyzeSourceFunctionControlFlowImpl(
               *item.node, lexical_, authority_,
               record.declared.has_value() ? &*record.declared : nullptr,
-              constructions_, typeContext_))
+              constructions_, typeContext_, this))
         flowSet.functions.push_back(std::move(*flow));
     }
     const auto flowNs = tool::PerfDetail::contractFlowNs - flowNsBefore;
     const auto resultNsBefore = tool::PerfDetail::contractResultNs;
+    FormationObservedDiscardabilityAuthority observedDiscardability{
+        *this, authorities_.discardability};
+    FormationObservedIterationAuthority observedIteration{
+        *this, authorities_.iteration};
+    SourceSemanticAuthorities observedAuthorities{
+        authorities_.callables, observedDiscardability, observedIteration,
+        authorities_.canonicalCallables,
+        authorities_.canonicalInternalCallables};
     auto analysis = [&] {
       tool::PerfDetail::Timer resultTimer(tool::PerfDetail::contractResultNs);
+      currentPhase_ = SourceAuthorityObservationPhase::Result;
       return detail::analyzeDualJSourceFunctionResultImpl(
-          authorities_, authority_, lexical_, flowSet, *item.node,
+          observedAuthorities, authority_, lexical_, flowSet, *item.node,
           parsed_.complete(),
           record.declared.has_value() ? &*record.declared : nullptr,
-          constructions_, typeContext_);
+          constructions_, typeContext_, this);
     }();
     const auto resultNs = tool::PerfDetail::contractResultNs - resultNsBefore;
     if (tool::PerfDetail::enabled()) {
@@ -535,7 +762,29 @@ private:
                                      "result_ns", resultNs);
     }
 
+    if (promotionCandidate != nullptr) {
+      promotionCandidate->formationFlowNs = flowNs;
+      promotionCandidate->formationResultNs = resultNs;
+      promotionCandidate->witnessBytes =
+          estimateAuthorityWitnessBytes(promotionCandidate->witness);
+      if (result_.promotionResearch->mode ==
+          SourcePromotionResearchMode::DifferentialOracle) {
+        if (!flowSet.functions.empty()) {
+          promotionCandidate->formationFlow = flowSet.functions.front();
+          promotionCandidate->retainedFlowBytes =
+              estimateFlowArtifactBytes(*promotionCandidate->formationFlow);
+        } else {
+          promotionCandidate->witness.unsupportedDependencies.push_back(
+              "formation flow artifact unavailable");
+        }
+        promotionCandidate->formationResult = analysis;
+        promotionCandidate->retainedResultBytes =
+            estimateResultArtifactBytes(*promotionCandidate->formationResult);
+      }
+    }
+
     activeStack_.pop_back();
+    endCandidate();
 
     if (record.cyclicContractDemand && !record.declared.has_value()) {
       record.state = SourceContractFormationState::Unavailable;
@@ -1266,6 +1515,16 @@ private:
       if (record.state == SourceContractFormationState::Complete &&
           record.contract.has_value())
         result_.completeContracts.emplace_back(record.symbol, *record.contract);
+    if (result_.promotionResearch != nullptr)
+      for (auto &candidate : result_.promotionResearch->candidates) {
+        const auto *record = result_.find(candidate.function);
+        candidate.formationComplete =
+            record != nullptr &&
+            record->state == SourceContractFormationState::Complete &&
+            record->contract.has_value();
+        candidate.witnessBytes =
+            estimateAuthorityWitnessBytes(candidate.witness);
+      }
   }
 
   const SourceParseResult &parsed_;
@@ -1278,6 +1537,11 @@ private:
   std::vector<FormationWorkItem> items_;
   std::map<std::uint64_t, std::size_t> indexBySymbol_;
   std::vector<CallableSymbolId> activeStack_;
+  std::vector<std::optional<std::size_t>> candidateByRecord_;
+  std::vector<std::size_t> activeCandidateRecords_;
+  std::vector<SourceAuthorityObservationPhase> phaseStack_;
+  SourceAuthorityObservationPhase currentPhase_ =
+      SourceAuthorityObservationPhase::Flow;
   std::vector<semantics::LifetimeDependency> lifetimeStorage_;
   std::vector<semantics::CallableUseContract> callableUseStorage_;
 };
@@ -1286,7 +1550,37 @@ CallableResolution FormationFlowAuthority::resolveInternal(
     CallableSymbolId symbol,
     std::span<const semantics::FunctionResultValueType> arguments,
     SourceSpan span) const {
-  return former_.resolveInternal(symbol, arguments, span);
+  return former_.resolveInternalObserved(symbol, arguments, span);
+}
+
+CallableResolution FormationFlowAuthority::resolveExternal(
+    std::string_view spelling,
+    std::span<const semantics::FunctionResultValueType> arguments,
+    SourceSpan span) const {
+  auto resolved = delegate_.resolveExternal(spelling, arguments, span);
+  former_.recordExternal(spelling, arguments, span, resolved);
+  return resolved;
+}
+
+SourceFlowIterationResolution FormationFlowAuthority::resolveIteration(
+    SourceFlowValueType iterable, SourceSpan span) const {
+  auto resolved = delegate_.resolveIteration(iterable, span);
+  former_.recordFlowIteration(iterable, span, resolved);
+  return resolved;
+}
+
+SourceDiscardabilityDecision FormationObservedDiscardabilityAuthority::query(
+    const SourceDiscardQuery &query) const {
+  const auto decision = delegate_.query(query);
+  former_.recordDiscard(query, decision);
+  return decision;
+}
+
+SourceIterationResolution FormationObservedIterationAuthority::resolve(
+    const SourceIterationQuery &query) const {
+  auto resolved = delegate_.resolve(query);
+  former_.recordResultIteration(query, resolved);
+  return resolved;
 }
 
 } // namespace
@@ -1383,6 +1677,12 @@ SourceProgramContractAnalysis analyzeDualJSourceProgram(
   result.program =
       analyzeDualJSourceResults(parsed, std::move(lexical), effective,
                                 &constructions, *result.typeContext);
+  if (result.formation.promotionResearch != nullptr) {
+    const auto report = evaluateSourcePromotionCandidates(
+        *result.formation.promotionResearch, result.program, effective,
+        result.typeContext.get());
+    emitSourcePromotionOracleReport(report);
+  }
   return result;
 }
 

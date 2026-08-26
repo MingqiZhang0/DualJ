@@ -16,6 +16,8 @@
 
 namespace dualj::source {
 
+struct SourceArtifactPromotionResearchState;
+
 // Step 237 contract formation lifecycle for one source-defined callable.
 //
 //   Unanalyzed -> Declared -> Analyzing -> Complete
@@ -85,6 +87,10 @@ struct SourceCallableContractFormationResult {
   std::vector<SourceCallableContractFormationRecord> records;
   std::vector<std::pair<CallableSymbolId, semantics::CanonicalCallableContract>>
       completeContracts;
+
+  // F7-4R2A opt-in shadow evidence. Empty when the research mode is disabled;
+  // never consulted by production semantics or readiness.
+  std::shared_ptr<SourceArtifactPromotionResearchState> promotionResearch;
 
   [[nodiscard]] const SourceCallableContractFormationRecord *
   find(CallableSymbolId symbol) const;

@@ -329,6 +329,26 @@ add_executable(DualJCallableContractFormationTests EXCLUDE_FROM_ALL
   DualJ/Source/CallableContractFormationTest.cpp
 )
 
+add_executable(DualJAuthorityWitnessPromotionOracleTests EXCLUDE_FROM_ALL
+  DualJ/Source/AuthorityWitnessPromotionOracleTest.cpp
+)
+
+target_link_libraries(DualJAuthorityWitnessPromotionOracleTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJAuthorityWitnessPromotionOracleTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-authority-witness-promotion-oracle
+  COMMAND $<TARGET_FILE:DualJAuthorityWitnessPromotionOracleTests>
+  DEPENDS DualJAuthorityWitnessPromotionOracleTests
+  USES_TERMINAL
+)
+
 target_link_libraries(DualJCallableContractFormationTests
   PRIVATE
     DualJSourceFrontend

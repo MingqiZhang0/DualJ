@@ -22,6 +22,8 @@
 
 namespace dualj::source {
 
+class SourceAuthorityObservationRecorder;
+
 enum class SourceResultOrigin : std::uint8_t {
   NormalTail,
   ExplicitReturn,
@@ -521,7 +523,8 @@ analyzeDualJSourceFunctionResultImpl(
     const SourceSyntaxNode &function, bool syntaxComplete,
     const semantics::CanonicalCallableContract *declared,
     const SourceNominalConstructionResolution *constructions,
-    const SourceProgramTypeContext *typeContext);
+    const SourceProgramTypeContext *typeContext,
+    SourceAuthorityObservationRecorder *observationRecorder = nullptr);
 
 } // namespace detail
 

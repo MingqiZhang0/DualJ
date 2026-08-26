@@ -1,5 +1,7 @@
 #include "DualJ/Source/SourceProgramReadiness.h"
 
+#include "DualJ/Source/SourceArtifactPromotionOracle.h"
+
 #include "DualJ/Tool/PerfTrace.h"
 
 #include <atomic>
@@ -374,6 +376,12 @@ SourceProgramSemanticAnalysis analyzeDualJSourceProgramSemantics(
   contractAnalysis.program = analyzeDualJSourceResults(
       *parsed, std::move(lexical), effective, constructions.get(),
       *contractAnalysis.typeContext);
+  if (contractAnalysis.formation.promotionResearch != nullptr) {
+    const auto report = evaluateSourcePromotionCandidates(
+        *contractAnalysis.formation.promotionResearch,
+        contractAnalysis.program, effective, contractAnalysis.typeContext.get());
+    emitSourcePromotionOracleReport(report);
+  }
   const auto unitStatus = deriveCompilationUnitCheckStatus(contractAnalysis);
   // N1.5.1 second pass: RETAIN the canonical external contract domain this
   // lineage resolved against. Copied, not borrowed: the authorities' spans

@@ -6,6 +6,7 @@ add_library(DualJSourceFrontend STATIC
   StructuredControlAssignmentSummary.cpp
   SourceControlFlowAnalysis.cpp
   SourceResultProducer.cpp
+  SourceArtifactPromotionOracle.cpp
   SourceCallableContractFormation.cpp
   SourceNominalConstruction.cpp
   SourceProgramReadiness.cpp

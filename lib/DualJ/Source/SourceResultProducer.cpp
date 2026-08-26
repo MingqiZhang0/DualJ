@@ -1,5 +1,7 @@
 #include "DualJ/Source/SourceResultProducer.h"
 
+#include "DualJ/Source/SourceArtifactPromotionOracle.h"
+
 #include "DualJ/Tool/PerfDetail.h"
 #include "DualJ/Tool/PerfTrace.h"
 
@@ -539,12 +541,16 @@ public:
            bool syntaxComplete,
            const semantics::CanonicalCallableContract *declaredOverride,
            const SourceNominalConstructionResolution *constructions,
-           const SourceProgramTypeContext *typeContext)
-      : authorities_(authorities), callAuthority_(callAuthority),
+           const SourceProgramTypeContext *typeContext,
+           SourceAuthorityObservationRecorder *observationRecorder)
+      : discardabilityAuthority_(authorities.discardability),
+        iterationAuthority_(authorities.iteration),
+        canonicalInternalCallables_(authorities.canonicalInternalCallables),
+        callAuthority_(callAuthority),
         lexical_(lexical), controlFlow_(controlFlow), functions_(functions),
         programDiagnostics_(programDiagnostics), syntaxComplete_(syntaxComplete),
         declaredOverride_(declaredOverride), constructions_(constructions),
-        typeContext_(typeContext) {}
+        typeContext_(typeContext), observationRecorder_(observationRecorder) {}
 
   void analyzeRoots(const SourceParseResult &parsed) {
     for (const auto &root : parsed.roots) {
@@ -1224,10 +1230,39 @@ private:
     if (declaration == nullptr || !declaration->symbol.has_value())
       return nullptr;
     for (const auto &[symbol, contract] :
-         authorities_.canonicalInternalCallables)
+         canonicalInternalCallables_)
       if (symbol == *declaration->symbol)
         return &contract;
     return nullptr;
+  }
+
+  [[nodiscard]] semantics::BoundaryOwnership ownParameterBoundaryOwnership(
+      const SourceSyntaxNode &function, std::size_t position,
+      semantics::BoundaryOwnership fallback) const {
+    auto observed = fallback;
+    if (const auto *contract = ownDeclaredContract(function);
+        contract != nullptr && position < contract->parameters().size())
+      observed = contract->parameters()[position].boundaryOwnership;
+    if (observationRecorder_ != nullptr)
+      observationRecorder_->observeOwnParameterBoundaryOwnership(
+          SourceAuthorityObservationPhase::Result, function.span, position,
+          observed);
+    return observed;
+  }
+
+  [[nodiscard]] semantics::AccessPermission ownParameterRetainedAccess(
+      const SourceSyntaxNode &function, std::size_t position,
+      semantics::AccessPermission fallback) const {
+    auto observed = fallback;
+    if (const auto *contract = ownDeclaredContract(function);
+        contract != nullptr && position < contract->parameters().size() &&
+        contract->parameters()[position].retainedAccess.has_value())
+      observed = *contract->parameters()[position].retainedAccess;
+    if (observationRecorder_ != nullptr)
+      observationRecorder_->observeOwnParameterRetainedAccess(
+          SourceAuthorityObservationPhase::Result, function.span, position,
+          observed);
+    return observed;
   }
 
   // Phase 5B (source-evaluator integration): shared evaluator frame
@@ -1261,7 +1296,6 @@ private:
     importLexicalDiagnostics(frame);
     importControlFlowDiagnostics(frame);
     bool signatureComplete = true;
-    const auto *ownContract = ownDeclaredContract(function);
 
     if (!function.resultAlternatives.empty()) {
       for (const auto &syntax : function.resultAlternatives) {
@@ -1354,13 +1388,13 @@ private:
       // declaration evidence (exactly like the parameter type is read
       // from syntax). A contract that supplies the fact remains the
       // authority; contradictions were diagnosed by formation.
-      const bool contractKnowsOwnership =
-          ownContract != nullptr && i < ownContract->parameters().size();
       const bool consumed =
-          contractKnowsOwnership
-              ? ownContract->parameters()[i].boundaryOwnership ==
-                    BoundaryOwnership::OwnershipTransferred
-              : parameter.consumingModifier;
+          ownParameterBoundaryOwnership(
+              function, i,
+              parameter.consumingModifier
+                  ? BoundaryOwnership::OwnershipTransferred
+                  : BoundaryOwnership::CallerRetains) ==
+          BoundaryOwnership::OwnershipTransferred;
       const auto disposition =
           consumed ? FunctionParameterEntryDisposition::Consume
                    : FunctionParameterEntryDisposition::Borrow;
@@ -1507,7 +1541,6 @@ private:
     // the binding still denotes the caller's value.
     if (currentOwnership == SourceOwnershipFlowState::Owned)
       return SourceRootProvenance{SourceLocalRootProvenance{}};
-    const auto *contract = ownDeclaredContract(function);
     std::size_t parameterPosition = 0;
     for (; parameterPosition < function.parameters.size();
          ++parameterPosition)
@@ -1515,16 +1548,13 @@ private:
         break;
     if (parameterPosition >= function.parameters.size())
       return std::nullopt;
-    if (contract != nullptr &&
-        parameterPosition < contract->parameters().size() &&
-        contract->parameters()[parameterPosition].boundaryOwnership ==
-            semantics::BoundaryOwnership::OwnershipTransferred)
+    if (ownParameterBoundaryOwnership(
+            function, parameterPosition,
+            semantics::BoundaryOwnership::CallerRetains) ==
+        semantics::BoundaryOwnership::OwnershipTransferred)
       return SourceRootProvenance{SourceLocalRootProvenance{}};
-    auto access = semantics::AccessPermission::Read;
-    if (contract != nullptr &&
-        parameterPosition < contract->parameters().size() &&
-        contract->parameters()[parameterPosition].retainedAccess.has_value())
-      access = *contract->parameters()[parameterPosition].retainedAccess;
+    const auto access = ownParameterRetainedAccess(
+        function, parameterPosition, semantics::AccessPermission::Read);
     return SourceRootProvenance{SourceCallerRetainedProvenance{access}};
   }
 
@@ -3184,7 +3214,7 @@ private:
     bool allowed = operand.normalReachable;
     for (const auto &value : operand.normals) {
       const auto decision =
-          authorities_.discardability.query(SourceDiscardQuery{
+          discardabilityAuthority_.query(SourceDiscardQuery{
               value.type, value.ownership, value.relation.kind, value.span});
       if (decision == SourceDiscardabilityDecision::Forbidden) {
         addDiagnostic(frame, SourceDiagnosticKind::DiscardForbidden, value.span,
@@ -4710,7 +4740,7 @@ private:
       } else {
         const auto &iterable = header.normals.front();
         const auto resolution =
-            authorities_.iteration.resolve(SourceIterationQuery{
+            iterationAuthority_.resolve(SourceIterationQuery{
                 iterable.type, iterable.ownership, iterable.relation.kind,
                 node.children.front()->span});
         switch (resolution.kind) {
@@ -5931,7 +5961,15 @@ private:
       diagnoseOutsideCallable(*child, childLoopDepth);
   }
 
-  const SourceSemanticAuthorities &authorities_;
+  // Deliberately do not retain the open-ended SourceSemanticAuthorities bag.
+  // Every pass-varying authority available to Analyzer is either an
+  // interface that formation decorates or this narrow own-contract table,
+  // whose actually consumed coordinates go through the recorder above.
+  const SourceDiscardabilityAuthority &discardabilityAuthority_;
+  const SourceIterationAuthority &iterationAuthority_;
+  std::span<const std::pair<CallableSymbolId,
+                           semantics::CanonicalCallableContract>>
+      canonicalInternalCallables_;
   const SourceControlFlowAuthority &callAuthority_;
   const SourceLexicalResolutionResult &lexical_;
   const SourceControlFlowAnalysisResult &controlFlow_;
@@ -5941,6 +5979,7 @@ private:
   const semantics::CanonicalCallableContract *declaredOverride_ = nullptr;
   const SourceNominalConstructionResolution *constructions_ = nullptr;
   const SourceProgramTypeContext *typeContext_ = nullptr;
+  SourceAuthorityObservationRecorder *observationRecorder_ = nullptr;
 };
 
 } // namespace
@@ -5997,12 +6036,13 @@ SourceFunctionResultAnalysis analyzeDualJSourceFunctionResultImpl(
     const SourceSyntaxNode &function, bool syntaxComplete,
     const semantics::CanonicalCallableContract *declared,
     const SourceNominalConstructionResolution *constructions,
-    const SourceProgramTypeContext *typeContext) {
+    const SourceProgramTypeContext *typeContext,
+    SourceAuthorityObservationRecorder *observationRecorder) {
   std::vector<SourceFunctionResultAnalysis> functions;
   std::vector<SourceDiagnostic> programDiagnostics;
   return Analyzer{authorities, callAuthority, lexical, controlFlow, functions,
                   programDiagnostics, syntaxComplete, declared, constructions,
-                  typeContext}
+                  typeContext, observationRecorder}
       .analyzeSingle(function);
 }
 
@@ -6028,6 +6068,8 @@ analyzeDualJSourceResultsImpl(
   const SourceResultProducerFlowAuthority flowAuthority{authorities};
   {
     tool::PerfTrace::Scope controlFlowTimer("control_flow");
+    const tool::PerfDetail::AnalysisPassScope passScope(
+        tool::PerfDetail::AnalysisPass::resultProduction);
     result.controlFlow =
         detail::analyzeSourceControlFlowImpl(parsed, result.lexical,
                                              flowAuthority,
@@ -6042,7 +6084,7 @@ analyzeDualJSourceResultsImpl(
         tool::PerfDetail::AnalysisPass::resultProduction);
     Analyzer{authorities, flowAuthority, result.lexical, result.controlFlow,
              result.functions, result.programDiagnostics, parsed.complete(),
-             nullptr, constructions, typeContext}
+             nullptr, constructions, typeContext, nullptr}
         .analyzeRoots(parsed);
   }
   return result;

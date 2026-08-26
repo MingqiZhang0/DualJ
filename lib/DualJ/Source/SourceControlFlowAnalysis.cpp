@@ -1,7 +1,12 @@
 #include "DualJ/Source/SourceControlFlowAnalysis.h"
 
+#include "DualJ/Source/SourceArtifactPromotionOracle.h"
+
+#include "DualJ/Tool/PerfDetail.h"
+
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <limits>
 #include <map>
 #include <memory>
@@ -103,6 +108,10 @@ public:
     return bindings_[slot.value()];
   }
   [[nodiscard]] std::size_t size() const { return bindings_.size(); }
+  [[nodiscard]] std::size_t estimatedRetainedBytes() const {
+    return slotByOrdinal_.capacity() * sizeof(std::uint32_t) +
+           bindings_.capacity() * sizeof(BindingId);
+  }
 
 private:
   static constexpr std::uint32_t noSlot =
@@ -233,6 +242,26 @@ public:
   [[nodiscard]] std::optional<SourceFlowEnvironment>
   join(const SourceFlowEnvironment &lhs,
        const SourceFlowEnvironment &rhs);
+
+  [[nodiscard]] std::size_t estimatedRetainedBytes() const {
+    std::size_t bytes = sizeof(*this);
+    bytes += schema_.estimatedRetainedBytes();
+    bytes += primaryStatic_.capacity() *
+             sizeof(decltype(primaryStatic_)::value_type);
+    bytes += staticOverrides_.capacity() * sizeof(BindingStaticInfo);
+    bytes += witnesses_.capacity() * sizeof(SourceSpan);
+    bytes += witnessLookup_.size() *
+             sizeof(decltype(witnessLookup_)::value_type);
+    bytes += pages_.capacity() * sizeof(FactPage);
+    bytes += roots_.capacity() * sizeof(StateRoot);
+    for (const auto &root : roots_)
+      bytes += root.pages.capacity() * sizeof(PageId);
+    bytes += domains_.capacity() * sizeof(Domain);
+    for (const auto &domain : domains_)
+      bytes += domain.active.capacity() * sizeof(std::uint64_t);
+    bytes += states_.capacity() * sizeof(State);
+    return bytes;
+  }
 
 private:
   friend class SourceFlowEnvironment;
@@ -699,6 +728,13 @@ bool operator==(const SourceFlowEnvironment &lhs,
   return lhs.bindings() == rhs.bindings();
 }
 
+std::size_t SourceControlFlowFunctionResult::estimatedRetainedBytes() const {
+  return flowPointLookupOrder_.capacity() * sizeof(std::size_t) +
+         (flowStateArena == nullptr
+              ? 0
+              : flowStateArena->estimatedRetainedBytes());
+}
+
 namespace {
 
 // Pointer-based join/well-formedness cores: the public header exposes only
@@ -981,10 +1017,12 @@ public:
                    const SourceLexicalCallableRecord &callable,
                    const semantics::CanonicalCallableContract *declared,
                    const SourceNominalConstructionResolution *constructions,
-                   const SourceProgramTypeContext *typeContext)
+                   const SourceProgramTypeContext *typeContext,
+                   SourceAuthorityObservationRecorder *observationRecorder)
       : lexical_(lexical), authority_(authority), function_(function),
         callable_(callable), declared_(declared),
         constructions_(constructions), typeContext_(typeContext),
+        observationRecorder_(observationRecorder),
         arena_(std::make_shared<FlowStateArena>(
             flowBindingsForCallable(lexical, callable.id))) {
     collectLoopTargets(function_);
@@ -1057,12 +1095,18 @@ public:
   // the declaration evidence (exactly like the parameter type is read
   // from syntax).
   [[nodiscard]] bool parameterIsConsumed(std::size_t position) const {
-    if (declared_ != nullptr && position < declared_->parameters().size())
-      return declared_->parameters()[position].boundaryOwnership ==
-             semantics::BoundaryOwnership::OwnershipTransferred;
-    if (position >= function_.parameters.size())
-      return false;
-    return function_.parameters[position].consumingModifier;
+    const bool consumed =
+        declared_ != nullptr && position < declared_->parameters().size()
+            ? declared_->parameters()[position].boundaryOwnership ==
+                  semantics::BoundaryOwnership::OwnershipTransferred
+            : position < function_.parameters.size() &&
+                  function_.parameters[position].consumingModifier;
+    if (observationRecorder_ != nullptr)
+      observationRecorder_->observeOwnParameterBoundaryOwnership(
+          SourceAuthorityObservationPhase::Flow, function_.span, position,
+          consumed ? semantics::BoundaryOwnership::OwnershipTransferred
+                   : semantics::BoundaryOwnership::CallerRetains);
+    return consumed;
   }
 
   [[nodiscard]] SourceControlFlowFunctionResult run() {
@@ -3421,6 +3465,7 @@ private:
   const semantics::CanonicalCallableContract *declared_ = nullptr;
   const SourceNominalConstructionResolution *constructions_ = nullptr;
   const SourceProgramTypeContext *typeContext_ = nullptr;
+  SourceAuthorityObservationRecorder *observationRecorder_ = nullptr;
   std::shared_ptr<FlowStateArena> arena_;
   SourceControlFlowFunctionResult result_;
   std::vector<std::pair<SourceSpan, SourceLoopTargetId>> loopTargets_;
@@ -3663,7 +3708,8 @@ analyzeSourceControlFlowImpl(
                               semantics::CanonicalCallableContract>>
         declaredContracts,
     const SourceNominalConstructionResolution *constructions,
-    const SourceProgramTypeContext *typeContext) {
+    const SourceProgramTypeContext *typeContext,
+    SourceAuthorityObservationRecorder *observationRecorder) {
   SourceControlFlowAnalysisResult result;
   for (const auto &root : syntax.roots) {
     if (root->kind != SourceSyntaxKind::Function)
@@ -3681,10 +3727,22 @@ analyzeSourceControlFlowImpl(
               declared = &contract;
               break;
             }
+    const auto start = tool::PerfDetail::enabled()
+                           ? std::optional{std::chrono::steady_clock::now()}
+                           : std::nullopt;
     result.functions.push_back(
         FunctionAnalyzer{lexical, authority, *root, *callable, declared,
-                         constructions, typeContext}
+                         constructions, typeContext, observationRecorder}
             .run());
+    if (start.has_value() &&
+        tool::PerfDetail::currentAnalysisPass ==
+            tool::PerfDetail::AnalysisPass::resultProduction)
+      tool::PerfDetail::emitFunction(
+          "flow_ns_production", callable->id.value(), "ns",
+          static_cast<std::uint64_t>(
+              std::chrono::duration_cast<std::chrono::nanoseconds>(
+                  std::chrono::steady_clock::now() - *start)
+                  .count()));
   }
   return result;
 }
@@ -3696,14 +3754,15 @@ analyzeSourceFunctionControlFlowImpl(
     const SourceControlFlowAuthority &authority,
     const semantics::CanonicalCallableContract *declared,
     const SourceNominalConstructionResolution *constructions,
-    const SourceProgramTypeContext *typeContext) {
+    const SourceProgramTypeContext *typeContext,
+    SourceAuthorityObservationRecorder *observationRecorder) {
   if (function.kind != SourceSyntaxKind::Function)
     return std::nullopt;
   const auto *callable = lexical.findCallable(function.span);
   if (callable == nullptr)
     return std::nullopt;
   return FunctionAnalyzer{lexical, authority, function, *callable, declared,
-                          constructions, typeContext}
+                          constructions, typeContext, observationRecorder}
       .run();
 }
 
