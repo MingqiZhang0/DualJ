@@ -6,6 +6,7 @@
 #include "DualJ/Tool/PerfTrace.h"
 
 #include <algorithm>
+#include <chrono>
 #include <limits>
 #include <optional>
 #include <span>
@@ -542,7 +543,8 @@ public:
            const semantics::CanonicalCallableContract *declaredOverride,
            const SourceNominalConstructionResolution *constructions,
            const SourceProgramTypeContext *typeContext,
-           SourceAuthorityObservationRecorder *observationRecorder)
+           SourceAuthorityObservationRecorder *observationRecorder,
+           SourceArtifactPromotionResearchState *promotion)
       : discardabilityAuthority_(authorities.discardability),
         iterationAuthority_(authorities.iteration),
         canonicalInternalCallables_(authorities.canonicalInternalCallables),
@@ -550,14 +552,23 @@ public:
         lexical_(lexical), controlFlow_(controlFlow), functions_(functions),
         programDiagnostics_(programDiagnostics), syntaxComplete_(syntaxComplete),
         declaredOverride_(declaredOverride), constructions_(constructions),
-        typeContext_(typeContext), observationRecorder_(observationRecorder) {}
+        typeContext_(typeContext), observationRecorder_(observationRecorder),
+        promotion_(promotion) {}
 
   void analyzeRoots(const SourceParseResult &parsed) {
     for (const auto &root : parsed.roots) {
       if (root->kind == SourceSyntaxKind::Function)
-        analyzeFunction(*root);
-      else
+        analyzeFunctionOrPromote(*root);
+      else if (promotion_ == nullptr)
         diagnoseOutsideCallable(*root, 0);
+      else {
+        const auto start = std::chrono::steady_clock::now();
+        diagnoseOutsideCallable(*root, 0);
+        promotion_->rootOnlyDiagnosticsNs += static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - start)
+                .count());
+      }
     }
   }
 
@@ -572,6 +583,33 @@ public:
   }
 
 private:
+  void analyzeFunctionOrPromote(const SourceSyntaxNode &function) {
+    if (promotion_ != nullptr) {
+      if (auto *candidate =
+              findSourcePromotionCandidate(*promotion_, function.span);
+          candidate != nullptr && candidate->promoteEligible &&
+          candidate->flowPromoted && candidate->formationResult.has_value()) {
+        functions_.push_back(std::move(*candidate->formationResult));
+        candidate->formationResult.reset();
+        candidate->resultPromoted = true;
+        ++promotion_->promotedFunctions;
+        promotion_->promotedGrossFormationEstimatedSavingNs +=
+            candidate->formationFlowNs + candidate->formationResultNs;
+        return;
+      }
+      ++promotion_->replayedFunctions;
+      ++promotion_->productionResultFunctionExecutions;
+      const auto start = std::chrono::steady_clock::now();
+      analyzeFunction(function);
+      promotion_->replayResultNs += static_cast<std::uint64_t>(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(
+              std::chrono::steady_clock::now() - start)
+              .count());
+      return;
+    }
+    analyzeFunction(function);
+  }
+
   [[nodiscard]] const SourceLexicalDeclarationRecord *
   lexicalDeclarationAt(SourceSpan span, SourceLexicalDeclarationKind kind,
                        LexicalCallableId callable) const {
@@ -2912,7 +2950,7 @@ private:
     case SourceSyntaxKind::Sequence:
       return analyzeSequence(node, demanded, reachable, frame);
     case SourceSyntaxKind::Function: {
-      analyzeFunction(node);
+      analyzeFunctionOrPromote(node);
       Effect effect;
       effect.normalReachable = reachable;
       if (reachable && demanded)
@@ -5937,7 +5975,7 @@ private:
 
   void diagnoseOutsideCallable(const SourceSyntaxNode &node, int loopDepth) {
     if (node.kind == SourceSyntaxKind::Function) {
-      analyzeFunction(node);
+      analyzeFunctionOrPromote(node);
       return;
     }
     if (node.kind == SourceSyntaxKind::Return)
@@ -5980,6 +6018,7 @@ private:
   const SourceNominalConstructionResolution *constructions_ = nullptr;
   const SourceProgramTypeContext *typeContext_ = nullptr;
   SourceAuthorityObservationRecorder *observationRecorder_ = nullptr;
+  SourceArtifactPromotionResearchState *promotion_ = nullptr;
 };
 
 } // namespace
@@ -6042,7 +6081,7 @@ SourceFunctionResultAnalysis analyzeDualJSourceFunctionResultImpl(
   std::vector<SourceDiagnostic> programDiagnostics;
   return Analyzer{authorities, callAuthority, lexical, controlFlow, functions,
                   programDiagnostics, syntaxComplete, declared, constructions,
-                  typeContext, observationRecorder}
+                  typeContext, observationRecorder, nullptr}
       .analyzeSingle(function);
 }
 
@@ -6084,9 +6123,87 @@ analyzeDualJSourceResultsImpl(
         tool::PerfDetail::AnalysisPass::resultProduction);
     Analyzer{authorities, flowAuthority, result.lexical, result.controlFlow,
              result.functions, result.programDiagnostics, parsed.complete(),
-             nullptr, constructions, typeContext, nullptr}
+             nullptr, constructions, typeContext, nullptr, nullptr}
         .analyzeRoots(parsed);
   }
+  return result;
+}
+
+SourceProgramResultAnalysis analyzeDualJSourceResultsWithPromotionImpl(
+    const SourceParseResult &parsed,
+    SourceLexicalResolutionResult lexical,
+    const SourceSemanticAuthorities &authorities,
+    const SourceNominalConstructionResolution *constructions,
+    const SourceProgramTypeContext *typeContext,
+    SourceArtifactPromotionResearchState &promotion) {
+  const auto assemblyStart = std::chrono::steady_clock::now();
+  SourceProgramResultAnalysis result;
+  result.syntaxDiagnostics = parsed.diagnostics;
+  result.lexical = std::move(lexical);
+  if (constructions != nullptr)
+    for (const auto &construction : constructions->constructions)
+      for (const auto &diagnostic : construction.diagnostics)
+        result.programDiagnostics.push_back(SourceDiagnostic{
+            SourceDiagnosticKind::InvalidConstruction, diagnostic.span,
+            diagnostic.message});
+
+  const SourceResultProducerFlowAuthority flowAuthority{authorities};
+  {
+    tool::PerfTrace::Scope controlFlowTimer("control_flow");
+    const tool::PerfDetail::AnalysisPassScope passScope(
+        tool::PerfDetail::AnalysisPass::resultProduction);
+    for (const auto &root : parsed.roots) {
+      if (root->kind != SourceSyntaxKind::Function)
+        continue;
+      const auto *callable = result.lexical.findCallable(root->span);
+      if (callable == nullptr)
+        continue;
+      auto *candidate = findSourcePromotionCandidate(promotion, root->span);
+      if (candidate != nullptr && candidate->promoteEligible &&
+          candidate->formationFlow.has_value()) {
+        result.controlFlow.functions.push_back(
+            std::move(*candidate->formationFlow));
+        candidate->formationFlow.reset();
+        candidate->flowPromoted = true;
+        continue;
+      }
+
+      const semantics::CanonicalCallableContract *declared = nullptr;
+      if (callable->declaration.has_value())
+        if (const auto *declaration =
+                result.lexical.findDeclaration(*callable->declaration))
+          if (declaration->symbol.has_value())
+            for (const auto &[symbol, contract] :
+                 authorities.canonicalInternalCallables)
+              if (symbol == *declaration->symbol) {
+                declared = &contract;
+                break;
+              }
+      const auto start = std::chrono::steady_clock::now();
+      if (auto flow = detail::analyzeSourceFunctionControlFlowImpl(
+              *root, result.lexical, flowAuthority, declared, constructions,
+              typeContext))
+        result.controlFlow.functions.push_back(std::move(*flow));
+      ++promotion.productionFlowFunctionExecutions;
+      promotion.replayFlowNs += static_cast<std::uint64_t>(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(
+              std::chrono::steady_clock::now() - start)
+              .count());
+    }
+  }
+  {
+    tool::PerfTrace::Scope resultProductionTimer("result_production");
+    const tool::PerfDetail::AnalysisPassScope passScope(
+        tool::PerfDetail::AnalysisPass::resultProduction);
+    Analyzer{authorities, flowAuthority, result.lexical, result.controlFlow,
+             result.functions, result.programDiagnostics, parsed.complete(),
+             nullptr, constructions, typeContext, nullptr, &promotion}
+        .analyzeRoots(parsed);
+  }
+  promotion.assemblyNs += static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now() - assemblyStart)
+          .count());
   return result;
 }
 

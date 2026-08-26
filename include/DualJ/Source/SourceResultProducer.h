@@ -23,6 +23,7 @@
 namespace dualj::source {
 
 class SourceAuthorityObservationRecorder;
+struct SourceArtifactPromotionResearchState;
 
 enum class SourceResultOrigin : std::uint8_t {
   NormalTail,
@@ -513,6 +514,15 @@ analyzeDualJSourceResultsImpl(
     const SourceSemanticAuthorities &authorities,
     const SourceNominalConstructionResolution *constructions,
     const SourceProgramTypeContext *typeContext);
+
+[[nodiscard]] SourceProgramResultAnalysis
+analyzeDualJSourceResultsWithPromotionImpl(
+    const SourceParseResult &parsed,
+    SourceLexicalResolutionResult lexical,
+    const SourceSemanticAuthorities &authorities,
+    const SourceNominalConstructionResolution *constructions,
+    const SourceProgramTypeContext *typeContext,
+    SourceArtifactPromotionResearchState &promotion);
 
 [[nodiscard]] SourceFunctionResultAnalysis
 analyzeDualJSourceFunctionResultImpl(

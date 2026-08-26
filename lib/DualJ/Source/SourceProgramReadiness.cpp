@@ -373,10 +373,15 @@ SourceProgramSemanticAnalysis analyzeDualJSourceProgramSemantics(
       authorities.callables, authorities.discardability, authorities.iteration,
       authorities.canonicalCallables,
       contractAnalysis.formation.completeContractsSpan()};
-  contractAnalysis.program = analyzeDualJSourceResults(
+  contractAnalysis.program = produceSourceProgramWithArtifactPromotion(
       *parsed, std::move(lexical), effective, constructions.get(),
-      *contractAnalysis.typeContext);
-  if (contractAnalysis.formation.promotionResearch != nullptr) {
+      contractAnalysis.typeContext.get(),
+      contractAnalysis.formation.promotionResearch.get());
+  if (contractAnalysis.formation.promotionResearch != nullptr &&
+      contractAnalysis.formation.promotionResearch->mode !=
+          SourcePromotionResearchMode::Disabled &&
+      contractAnalysis.formation.promotionResearch->executionMode ==
+          SourcePromotionExecutionMode::Reference) {
     const auto report = evaluateSourcePromotionCandidates(
         *contractAnalysis.formation.promotionResearch,
         contractAnalysis.program, effective, contractAnalysis.typeContext.get());

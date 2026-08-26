@@ -349,6 +349,23 @@ add_custom_target(check-dualj-authority-witness-promotion-oracle
   USES_TERMINAL
 )
 
+add_executable(DualJArtifactPromotionTests EXCLUDE_FROM_ALL
+  DualJ/Source/ArtifactPromotionTest.cpp
+)
+
+target_link_libraries(DualJArtifactPromotionTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJArtifactPromotionTests PRIVATE cxx_std_20)
+
+add_custom_target(check-dualj-artifact-promotion
+  COMMAND $<TARGET_FILE:DualJArtifactPromotionTests>
+  DEPENDS DualJArtifactPromotionTests
+  USES_TERMINAL
+)
+
 target_link_libraries(DualJCallableContractFormationTests
   PRIVATE
     DualJSourceFrontend

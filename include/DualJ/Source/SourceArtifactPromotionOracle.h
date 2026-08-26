@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -17,6 +18,12 @@ enum class SourcePromotionResearchMode : std::uint8_t {
   Disabled,
   WitnessOnly,
   DifferentialOracle,
+};
+
+enum class SourcePromotionExecutionMode : std::uint8_t {
+  Reference,
+  Promotion,
+  Verify,
 };
 
 enum class SourceAuthorityObservationPhase : std::uint8_t { Flow, Result };
@@ -114,10 +121,42 @@ struct SourcePromotionCandidate {
   std::size_t retainedFlowBytes = 0;
   std::size_t retainedResultBytes = 0;
   std::size_t witnessBytes = 0;
+  std::size_t witnessObservationsRecorded = 0;
+  std::size_t accountedRetainedBytes = 0;
+  bool retentionAvailable = false;
+  bool droppedByBudget = false;
+  bool authoritativeRoot = false;
+  bool witnessMatch = false;
+  bool promoteEligible = false;
+  bool flowPromoted = false;
+  bool resultPromoted = false;
+  std::vector<std::string> fastMissReasons;
 };
 
 struct SourceArtifactPromotionResearchState {
   SourcePromotionResearchMode mode = SourcePromotionResearchMode::Disabled;
+  SourcePromotionExecutionMode executionMode =
+      SourcePromotionExecutionMode::Reference;
+  std::size_t retentionBudgetBytes = std::numeric_limits<std::size_t>::max();
+  std::size_t accountedRetainedBytes = 0;
+  std::size_t peakAccountedRetainedBytes = 0;
+  std::size_t candidatesRetained = 0;
+  std::size_t candidatesDroppedByBudget = 0;
+  std::size_t witnessMatches = 0;
+  std::size_t witnessMisses = 0;
+  std::size_t promotedFunctions = 0;
+  std::size_t replayedFunctions = 0;
+  std::size_t productionFlowFunctionExecutions = 0;
+  std::size_t productionResultFunctionExecutions = 0;
+  std::uint64_t promotedGrossFormationEstimatedSavingNs = 0;
+  std::uint64_t validationNs = 0;
+  std::uint64_t assemblyNs = 0;
+  std::uint64_t rootOnlyDiagnosticsNs = 0;
+  std::uint64_t replayFlowNs = 0;
+  std::uint64_t replayResultNs = 0;
+  std::size_t verifyComparisons = 0;
+  std::size_t verifyMismatches = 0;
+  std::vector<std::string> verifyMismatchReasons;
   std::vector<SourcePromotionCandidate> candidates;
 };
 
@@ -155,6 +194,36 @@ struct SourcePromotionOracleReport {
 };
 
 [[nodiscard]] SourcePromotionResearchMode sourcePromotionResearchMode();
+[[nodiscard]] SourcePromotionExecutionMode sourcePromotionExecutionMode();
+[[nodiscard]] std::size_t sourcePromotionRetentionBudgetBytes();
+
+[[nodiscard]] SourcePromotionCandidate *findSourcePromotionCandidate(
+    SourceArtifactPromotionResearchState &state, SourceSpan span);
+[[nodiscard]] const SourcePromotionCandidate *findSourcePromotionCandidate(
+    const SourceArtifactPromotionResearchState &state, SourceSpan span);
+
+void validateSourcePromotionCandidates(
+    SourceArtifactPromotionResearchState &state,
+    const SourceParseResult &parsed,
+    const SourceLexicalResolutionResult &lexical,
+    const SourceSemanticAuthorities &finalAuthorities,
+    const SourceProgramTypeContext *typeContext,
+    bool constructionAuthorityPresent);
+
+[[nodiscard]] bool compareNormalizedSourceProgramResults(
+    const SourceProgramResultAnalysis &optimized,
+    const SourceProgramResultAnalysis &reference,
+    const SourceProgramTypeContext *typeContext,
+    std::vector<std::string> &mismatchReasons);
+
+[[nodiscard]] SourceProgramResultAnalysis
+produceSourceProgramWithArtifactPromotion(
+    const SourceParseResult &parsed,
+    SourceLexicalResolutionResult lexical,
+    const SourceSemanticAuthorities &authorities,
+    const SourceNominalConstructionResolution *constructions,
+    const SourceProgramTypeContext *typeContext,
+    SourceArtifactPromotionResearchState *state);
 
 [[nodiscard]] std::size_t
 estimateAuthorityWitnessBytes(const AuthorityObservationWitness &witness);
@@ -173,6 +242,8 @@ estimateAuthorityWitnessBytes(const AuthorityObservationWitness &witness);
     const SourceProgramTypeContext *typeContext);
 
 void emitSourcePromotionOracleReport(const SourcePromotionOracleReport &report);
+void emitSourcePromotionExecutionReport(
+    const SourceArtifactPromotionResearchState &state);
 
 } // namespace dualj::source
 

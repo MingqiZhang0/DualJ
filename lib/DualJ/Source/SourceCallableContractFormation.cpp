@@ -5,6 +5,7 @@
 #include "DualJ/Tool/PerfDetail.h"
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <utility>
 #include <variant>
@@ -163,10 +164,17 @@ public:
         constructions_(constructions), typeContext_(typeContext),
         result_(result), authority_(*this, authorities) {
     const auto researchMode = sourcePromotionResearchMode();
-    if (researchMode != SourcePromotionResearchMode::Disabled) {
+    const auto executionMode = sourcePromotionExecutionMode();
+    if (researchMode != SourcePromotionResearchMode::Disabled ||
+        executionMode != SourcePromotionExecutionMode::Reference) {
       result_.promotionResearch =
           std::make_shared<SourceArtifactPromotionResearchState>();
       result_.promotionResearch->mode = researchMode;
+      result_.promotionResearch->executionMode = executionMode;
+      result_.promotionResearch->retentionBudgetBytes =
+          executionMode == SourcePromotionExecutionMode::Reference
+              ? std::numeric_limits<std::size_t>::max()
+              : sourcePromotionRetentionBudgetBytes();
     }
     seed(declaredContracts);
     candidateByRecord_.resize(result_.records.size());
@@ -393,6 +401,72 @@ private:
       currentPhase_ = phaseStack_.back();
       phaseStack_.pop_back();
     }
+  }
+
+  void retainOwningArtifacts(
+      SourcePromotionCandidate *candidate,
+      SourceControlFlowAnalysisResult &flowSet,
+      SourceFunctionResultAnalysis &analysis,
+      std::uint64_t flowNs, std::uint64_t resultNs) {
+    if (candidate == nullptr || result_.promotionResearch == nullptr)
+      return;
+    auto &state = *result_.promotionResearch;
+    candidate->formationFlowNs = flowNs;
+    candidate->formationResultNs = resultNs;
+    candidate->witnessObservationsRecorded =
+        candidate->witness.observations.size();
+    candidate->witnessBytes =
+        estimateAuthorityWitnessBytes(candidate->witness);
+
+    const bool r2aOracle =
+        state.mode == SourcePromotionResearchMode::DifferentialOracle;
+    const bool productionCandidate =
+        state.executionMode != SourcePromotionExecutionMode::Reference;
+    if (!r2aOracle && !productionCandidate)
+      return;
+    if (!candidate->formationComplete && !r2aOracle)
+      return;
+    if (flowSet.functions.empty()) {
+      candidate->witness.unsupportedDependencies.push_back(
+          "formation flow artifact unavailable");
+      return;
+    }
+
+    candidate->retainedFlowBytes =
+        estimateFlowArtifactBytes(flowSet.functions.front());
+    candidate->retainedResultBytes = estimateResultArtifactBytes(analysis);
+    const auto required = candidate->witnessBytes +
+                          candidate->retainedFlowBytes +
+                          candidate->retainedResultBytes;
+    const bool budgetPermits =
+        required <= state.retentionBudgetBytes &&
+        state.accountedRetainedBytes <=
+            state.retentionBudgetBytes - required;
+    if (!budgetPermits) {
+      candidate->droppedByBudget = true;
+      candidate->witness.unsupportedDependencies.push_back(
+          "retention accounting budget miss");
+      ++state.candidatesDroppedByBudget;
+      // A budget miss is performance-only. Release the memory-heavy ordered
+      // evidence and retain only the deterministic miss record.
+      std::vector<SourceAuthorityObservation>{}.swap(
+          candidate->witness.observations);
+      candidate->witnessBytes =
+          estimateAuthorityWitnessBytes(candidate->witness);
+      candidate->retainedFlowBytes = 0;
+      candidate->retainedResultBytes = 0;
+      return;
+    }
+
+    candidate->accountedRetainedBytes = required;
+    candidate->retentionAvailable = true;
+    candidate->formationFlow = std::move(flowSet.functions.front());
+    candidate->formationResult = std::move(analysis);
+    state.accountedRetainedBytes += required;
+    state.peakAccountedRetainedBytes =
+        std::max(state.peakAccountedRetainedBytes,
+                 state.accountedRetainedBytes);
+    ++state.candidatesRetained;
   }
 
   [[nodiscard]] std::optional<std::size_t>
@@ -762,30 +836,10 @@ private:
                                      "result_ns", resultNs);
     }
 
-    if (promotionCandidate != nullptr) {
-      promotionCandidate->formationFlowNs = flowNs;
-      promotionCandidate->formationResultNs = resultNs;
-      promotionCandidate->witnessBytes =
-          estimateAuthorityWitnessBytes(promotionCandidate->witness);
-      if (result_.promotionResearch->mode ==
-          SourcePromotionResearchMode::DifferentialOracle) {
-        if (!flowSet.functions.empty()) {
-          promotionCandidate->formationFlow = flowSet.functions.front();
-          promotionCandidate->retainedFlowBytes =
-              estimateFlowArtifactBytes(*promotionCandidate->formationFlow);
-        } else {
-          promotionCandidate->witness.unsupportedDependencies.push_back(
-              "formation flow artifact unavailable");
-        }
-        promotionCandidate->formationResult = analysis;
-        promotionCandidate->retainedResultBytes =
-            estimateResultArtifactBytes(*promotionCandidate->formationResult);
-      }
-    }
-
     activeStack_.pop_back();
     endCandidate();
 
+    const auto finishFormation = [&]() {
     if (record.cyclicContractDemand && !record.declared.has_value()) {
       record.state = SourceContractFormationState::Unavailable;
       diagnose(record,
@@ -906,6 +960,15 @@ private:
       record.contract = std::move(*candidate);
     }
     record.state = SourceContractFormationState::Complete;
+    };
+    finishFormation();
+    if (promotionCandidate != nullptr) {
+      promotionCandidate->formationComplete =
+          record.state == SourceContractFormationState::Complete &&
+          record.contract.has_value();
+      retainOwningArtifacts(promotionCandidate, flowSet, analysis, flowNs,
+                            resultNs);
+    }
   }
 
   // Composes body evidence into the existing projection machinery. On
@@ -1674,10 +1737,14 @@ SourceProgramContractAnalysis analyzeDualJSourceProgram(
                                       authorities.iteration,
                                       authorities.canonicalCallables,
                                       result.formation.completeContractsSpan()};
-  result.program =
-      analyzeDualJSourceResults(parsed, std::move(lexical), effective,
-                                &constructions, *result.typeContext);
-  if (result.formation.promotionResearch != nullptr) {
+  result.program = produceSourceProgramWithArtifactPromotion(
+      parsed, std::move(lexical), effective, &constructions,
+      result.typeContext.get(), result.formation.promotionResearch.get());
+  if (result.formation.promotionResearch != nullptr &&
+      result.formation.promotionResearch->mode !=
+          SourcePromotionResearchMode::Disabled &&
+      result.formation.promotionResearch->executionMode ==
+          SourcePromotionExecutionMode::Reference) {
     const auto report = evaluateSourcePromotionCandidates(
         *result.formation.promotionResearch, result.program, effective,
         result.typeContext.get());

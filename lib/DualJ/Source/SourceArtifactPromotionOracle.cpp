@@ -3,11 +3,14 @@
 #include "DualJ/Source/SourceProgramTypeContext.h"
 
 #include <algorithm>
+#include <charconv>
+#include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <map>
 #include <sstream>
+#include <stdexcept>
 #include <string_view>
 
 namespace dualj::source {
@@ -755,6 +758,256 @@ SourcePromotionResearchMode sourcePromotionResearchMode() {
   return SourcePromotionResearchMode::Disabled;
 }
 
+SourcePromotionExecutionMode sourcePromotionExecutionMode() {
+  const char *raw = std::getenv("DUALJ_F7_R2B");
+  if (raw == nullptr)
+    return SourcePromotionExecutionMode::Reference;
+  const std::string_view value{raw};
+  if (value == "promotion")
+    return SourcePromotionExecutionMode::Promotion;
+  if (value == "verify")
+    return SourcePromotionExecutionMode::Verify;
+  return SourcePromotionExecutionMode::Reference;
+}
+
+std::size_t sourcePromotionRetentionBudgetBytes() {
+  constexpr std::size_t defaultBudget = 64U * 1024U * 1024U;
+  const char *raw = std::getenv("DUALJ_F7_R2B_BUDGET_BYTES");
+  if (raw == nullptr || *raw == '\0')
+    return defaultBudget;
+  const std::string_view value{raw};
+  std::size_t parsed = 0;
+  const auto result =
+      std::from_chars(value.data(), value.data() + value.size(), parsed);
+  if (result.ec != std::errc{} || result.ptr != value.data() + value.size())
+    return 0; // An invalid strategy override fails closed to replay.
+  return parsed;
+}
+
+SourcePromotionCandidate *findSourcePromotionCandidate(
+    SourceArtifactPromotionResearchState &state, SourceSpan span) {
+  for (auto &candidate : state.candidates)
+    if (candidate.span == span)
+      return &candidate;
+  return nullptr;
+}
+
+const SourcePromotionCandidate *findSourcePromotionCandidate(
+    const SourceArtifactPromotionResearchState &state, SourceSpan span) {
+  for (const auto &candidate : state.candidates)
+    if (candidate.span == span)
+      return &candidate;
+  return nullptr;
+}
+
+void validateSourcePromotionCandidates(
+    SourceArtifactPromotionResearchState &state,
+    const SourceParseResult &parsed,
+    const SourceLexicalResolutionResult &lexical,
+    const SourceSemanticAuthorities &finalAuthorities,
+    const SourceProgramTypeContext *typeContext,
+    bool constructionAuthorityPresent) {
+  const auto start = std::chrono::steady_clock::now();
+  state.witnessMatches = 0;
+  state.witnessMisses = 0;
+  for (auto &candidate : state.candidates) {
+    candidate.fastMissReasons.clear();
+    candidate.authoritativeRoot = false;
+    bool containsNestedCallable = false;
+    for (const auto &root : parsed.roots) {
+      if (root->kind != SourceSyntaxKind::Function || root->span != candidate.span)
+        continue;
+      const auto *callable = lexical.findCallable(root->span);
+      candidate.authoritativeRoot =
+          callable != nullptr && callable->id == candidate.callable;
+      std::vector<const SourceSyntaxNode *> pending;
+      for (const auto &child : root->children)
+        pending.push_back(child.get());
+      while (!pending.empty()) {
+        const auto *node = pending.back();
+        pending.pop_back();
+        if (node->kind == SourceSyntaxKind::Function) {
+          containsNestedCallable = true;
+          break;
+        }
+        for (const auto &child : node->children)
+          pending.push_back(child.get());
+      }
+      break;
+    }
+    candidate.witnessMatch = candidate.witness.unsupportedDependencies.empty();
+    if (!candidate.formationComplete) {
+      candidate.witnessMatch = false;
+      candidate.fastMissReasons.push_back("formation did not reach Complete");
+    }
+    if (!candidate.retentionAvailable) {
+      candidate.witnessMatch = false;
+      candidate.fastMissReasons.push_back(
+          candidate.droppedByBudget ? "retention accounting budget miss"
+                                    : "complete owning artifact unavailable");
+    }
+    if (!candidate.authoritativeRoot) {
+      candidate.witnessMatch = false;
+      candidate.fastMissReasons.push_back(
+          "function is not an authoritative production root");
+    }
+    if (containsNestedCallable) {
+      candidate.witnessMatch = false;
+      candidate.fastMissReasons.push_back(
+          "root contains nested callable result entries");
+    }
+    if (candidate.witness.syntaxComplete != parsed.complete()) {
+      candidate.witnessMatch = false;
+      candidate.fastMissReasons.push_back("syntax completeness mismatch");
+    }
+    if (candidate.witness.typeContextPresent != (typeContext != nullptr)) {
+      candidate.witnessMatch = false;
+      candidate.fastMissReasons.push_back("type-context lineage mode mismatch");
+    }
+    if (candidate.witness.constructionAuthorityPresent !=
+        constructionAuthorityPresent) {
+      candidate.witnessMatch = false;
+      candidate.fastMissReasons.push_back(
+          "construction-authority lineage mode mismatch");
+    }
+    for (const auto &unsupported : candidate.witness.unsupportedDependencies) {
+      candidate.witnessMatch = false;
+      candidate.fastMissReasons.push_back(unsupported);
+    }
+    for (const auto &observation : candidate.witness.observations) {
+      std::string reason;
+      if (!validateObservation(observation, candidate.function,
+                               finalAuthorities, reason)) {
+        candidate.witnessMatch = false;
+        candidate.fastMissReasons.push_back(
+            describeObservation(observation, std::move(reason)));
+      }
+    }
+    candidate.promoteEligible =
+        candidate.witnessMatch && candidate.retentionAvailable &&
+        candidate.formationFlow.has_value() &&
+        candidate.formationResult.has_value();
+    if (candidate.witnessMatch)
+      ++state.witnessMatches;
+    else
+      ++state.witnessMisses;
+  }
+  state.validationNs += static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now() - start)
+          .count());
+}
+
+bool compareNormalizedSourceProgramResults(
+    const SourceProgramResultAnalysis &optimized,
+    const SourceProgramResultAnalysis &reference,
+    const SourceProgramTypeContext *typeContext,
+    std::vector<std::string> &mismatchReasons) {
+  const auto sameSyntaxDiagnostics = [&] {
+    if (optimized.syntaxDiagnostics.size() !=
+        reference.syntaxDiagnostics.size())
+      return false;
+    for (std::size_t i = 0; i < optimized.syntaxDiagnostics.size(); ++i) {
+      const auto &a = optimized.syntaxDiagnostics[i];
+      const auto &b = reference.syntaxDiagnostics[i];
+      if (a.kind != b.kind || a.span != b.span || a.message != b.message)
+        return false;
+    }
+    return true;
+  };
+  if (!sameSyntaxDiagnostics())
+    mismatchReasons.push_back("program syntax diagnostics mismatch");
+  if (!sameDiagnostics(optimized.programDiagnostics,
+                       reference.programDiagnostics))
+    mismatchReasons.push_back("program diagnostics mismatch");
+  if (optimized.lexical.diagnostics.size() !=
+      reference.lexical.diagnostics.size()) {
+    mismatchReasons.push_back("lexical diagnostic count mismatch");
+  } else {
+    for (std::size_t i = 0; i < optimized.lexical.diagnostics.size(); ++i) {
+      const auto &a = optimized.lexical.diagnostics[i];
+      const auto &b = reference.lexical.diagnostics[i];
+      if (a.kind != b.kind || a.span != b.span || a.message != b.message ||
+          a.callableOwner != b.callableOwner ||
+          a.relatedDeclaration != b.relatedDeclaration) {
+        mismatchReasons.push_back("lexical diagnostics mismatch");
+        break;
+      }
+    }
+  }
+  if (optimized.controlFlow.functions.size() !=
+      reference.controlFlow.functions.size()) {
+    mismatchReasons.push_back("whole-program flow function count mismatch");
+  } else {
+    for (std::size_t i = 0; i < optimized.controlFlow.functions.size(); ++i) {
+      std::string reason;
+      if (!sameNormalizedFlow(optimized.controlFlow.functions[i],
+                              reference.controlFlow.functions[i], typeContext,
+                              reason)) {
+        mismatchReasons.push_back("flow[" + std::to_string(i) + "]: " +
+                                  reason);
+        break;
+      }
+    }
+  }
+  if (optimized.functions.size() != reference.functions.size()) {
+    mismatchReasons.push_back("program function-result count mismatch");
+  } else {
+    for (std::size_t i = 0; i < optimized.functions.size(); ++i) {
+      bool diagnosticsEquivalent = false;
+      bool callEffectsEquivalent = false;
+      std::string reason;
+      if (!sameNormalizedResult(optimized.functions[i], reference.functions[i],
+                                diagnosticsEquivalent,
+                                callEffectsEquivalent, reason)) {
+        mismatchReasons.push_back("result[" + std::to_string(i) + "]: " +
+                                  reason);
+        break;
+      }
+    }
+  }
+  if (optimized.successful() != reference.successful())
+    mismatchReasons.push_back("program success disposition mismatch");
+  return mismatchReasons.empty();
+}
+
+SourceProgramResultAnalysis produceSourceProgramWithArtifactPromotion(
+    const SourceParseResult &parsed,
+    SourceLexicalResolutionResult lexical,
+    const SourceSemanticAuthorities &authorities,
+    const SourceNominalConstructionResolution *constructions,
+    const SourceProgramTypeContext *typeContext,
+    SourceArtifactPromotionResearchState *state) {
+  if (state == nullptr ||
+      state->executionMode == SourcePromotionExecutionMode::Reference)
+    return detail::analyzeDualJSourceResultsImpl(
+        parsed, std::move(lexical), authorities, constructions, typeContext);
+
+  validateSourcePromotionCandidates(*state, parsed, lexical, authorities,
+                                    typeContext, constructions != nullptr);
+  auto referenceLexical = lexical;
+  auto optimized = detail::analyzeDualJSourceResultsWithPromotionImpl(
+      parsed, std::move(lexical), authorities, constructions, typeContext,
+      *state);
+  if (state->executionMode == SourcePromotionExecutionMode::Verify) {
+    auto reference = detail::analyzeDualJSourceResultsImpl(
+        parsed, std::move(referenceLexical), authorities, constructions,
+        typeContext);
+    ++state->verifyComparisons;
+    std::vector<std::string> reasons;
+    if (!compareNormalizedSourceProgramResults(optimized, reference,
+                                               typeContext, reasons)) {
+      ++state->verifyMismatches;
+      state->verifyMismatchReasons = std::move(reasons);
+      emitSourcePromotionExecutionReport(*state);
+      throw std::logic_error(
+          "F7-4R2B VERIFY: optimized program differs from reference");
+    }
+  }
+  emitSourcePromotionExecutionReport(*state);
+  return optimized;
+}
+
 std::size_t
 estimateAuthorityWitnessBytes(const AuthorityObservationWitness &witness) {
   std::size_t bytes = sizeof(witness) + witness.observations.capacity() *
@@ -1007,6 +1260,61 @@ void emitSourcePromotionOracleReport(const SourcePromotionOracleReport &report) 
       << " composable_flow_functions=" << report.composableFlowFunctions
       << " whole_program_flow_composable="
       << report.wholeProgramFlowComposable << '\n';
+}
+
+void emitSourcePromotionExecutionReport(
+    const SourceArtifactPromotionResearchState &state) {
+  const char *destination = std::getenv("DUALJ_F7_R2B_REPORT");
+  if (destination == nullptr || *destination == '\0')
+    return;
+  std::ofstream file;
+  std::ostream *output = &std::cerr;
+  if (std::string_view{destination} != "stderr") {
+    file.open(destination, std::ios::app);
+    if (!file)
+      return;
+    output = &file;
+  }
+  auto &out = *output;
+  for (const auto &candidate : state.candidates) {
+    out << "DUALJ_F7_R2B function=" << candidate.function.value()
+        << " callable=" << candidate.callable.value()
+        << " name=" << candidate.name
+        << " observations=" << candidate.witnessObservationsRecorded
+        << " retained=" << candidate.retentionAvailable
+        << " budget_miss=" << candidate.droppedByBudget
+        << " witness_match=" << candidate.witnessMatch
+        << " eligible=" << candidate.promoteEligible
+        << " flow_promoted=" << candidate.flowPromoted
+        << " result_promoted=" << candidate.resultPromoted
+        << " accounted_retained_bytes="
+        << candidate.accountedRetainedBytes;
+    if (!candidate.fastMissReasons.empty())
+      out << " reason=" << candidate.fastMissReasons.front();
+    out << '\n';
+  }
+  out << "DUALJ_F7_R2B summary retained=" << state.candidatesRetained
+      << " budget_dropped=" << state.candidatesDroppedByBudget
+      << " witness_matches=" << state.witnessMatches
+      << " witness_misses=" << state.witnessMisses
+      << " promoted=" << state.promotedFunctions
+      << " replayed=" << state.replayedFunctions
+      << " production_flow_executions="
+      << state.productionFlowFunctionExecutions
+      << " production_result_executions="
+      << state.productionResultFunctionExecutions
+      << " promoted_gross_formation_estimated_saving_ns="
+      << state.promotedGrossFormationEstimatedSavingNs
+      << " validation_ns=" << state.validationNs
+      << " assembly_ns=" << state.assemblyNs
+      << " root_only_diagnostics_ns=" << state.rootOnlyDiagnosticsNs
+      << " replay_flow_ns=" << state.replayFlowNs
+      << " replay_result_ns=" << state.replayResultNs
+      << " accounted_retained_bytes=" << state.accountedRetainedBytes
+      << " peak_accounted_retained_bytes="
+      << state.peakAccountedRetainedBytes
+      << " verify_comparisons=" << state.verifyComparisons
+      << " verify_mismatches=" << state.verifyMismatches << '\n';
 }
 
 } // namespace dualj::source
