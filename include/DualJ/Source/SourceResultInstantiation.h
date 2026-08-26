@@ -228,7 +228,17 @@ instantiateAggregateResultValue(
   // validator that production would skip is never timed (nor executed).
   tool::PerfDetail::Timer totalTimer(
       tool::PerfDetail::aggregateInstantiationTotalNs);
+  // F7-4R0: the same totals routed by the current analysis pass
+  // (contract formation vs result production; the double analysis).
+  tool::PerfDetail::PassTimer passTotalTimer(
+      tool::PerfDetail::aggregateContractInstantiationNs,
+      tool::PerfDetail::aggregateProductionInstantiationNs,
+      tool::PerfDetail::aggregateOtherInstantiationNs);
   tool::PerfDetail::count(tool::PerfDetail::aggregateInstantiationCalls, 1);
+  tool::PerfDetail::countPass(
+      tool::PerfDetail::aggregateContractInstantiationCalls,
+      tool::PerfDetail::aggregateProductionInstantiationCalls,
+      tool::PerfDetail::aggregateOtherInstantiationCalls, 1);
 
   std::vector<semantics::ValueRecord> createdValues;
   std::vector<semantics::AggregateValueRecord> createdRecords;

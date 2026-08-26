@@ -872,6 +872,12 @@ private:
             frame.provenance.push_back(
                 ValueLifetimeProvenance::localRoot(record.value));
         }
+        // F7-4R0 LM-001 evidence: the aggregate commit is always an
+        // end-append; the merged identity index length is the O(V) merge
+        // work charged per commit.
+        tool::PerfDetail::count(tool::PerfDetail::indexedValueMergeCommits, 1);
+        tool::PerfDetail::count(tool::PerfDetail::indexedValueMergedElements,
+                                frame.values.size());
       }
       // Caller-local provenance only — never CopyOf/MoveOf the callee
       // representative.
@@ -942,6 +948,11 @@ private:
       // visible graph.
       frame.values.insert(frame.values.end(), delta->createdValues.begin(),
                           delta->createdValues.end());
+      // F7-4R0 LM-001 evidence: same end-append merge accounting as the
+      // result-instantiation commit path.
+      tool::PerfDetail::count(tool::PerfDetail::indexedValueMergeCommits, 1);
+      tool::PerfDetail::count(tool::PerfDetail::indexedValueMergedElements,
+                              frame.values.size());
       for (const auto &record : delta->createdRecords)
         frame.aggregateGraph.push_back(record);
       for (const auto &obligation : delta->createdChildObligations)
@@ -1615,12 +1626,20 @@ private:
     if (!parentValue.has_value())
       return fail();
     bool inWorld = false;
-    for (const auto &record : frame.values) {
-      if (tool::PerfDetail::enabled())
-        ++tool::PerfDetail::resultFieldWorldExamined;
-      if (record.value == *parentValue && record.type == runtime->fact.type) {
-        inWorld = true;
-        break;
+    {
+      // F7-4R0: coarse timer over the two world-membership scans of this
+      // field access (LS-007 parent scan here + LS-008 per-segment child
+      // scans below).
+      tool::PerfDetail::Timer fieldWorldScanTimer(
+          tool::PerfDetail::resultFieldWorldScanNs);
+      for (const auto &record : frame.values) {
+        if (tool::PerfDetail::enabled())
+          ++tool::PerfDetail::resultFieldWorldExamined;
+        if (record.value == *parentValue &&
+            record.type == runtime->fact.type) {
+          inWorld = true;
+          break;
+        }
       }
     }
     if (!inWorld)
@@ -1668,11 +1687,18 @@ private:
       if (!child.has_value())
         return fail();
       bool childInWorld = false;
-      for (const auto &record : frame.values)
-        if (record.value == *child) {
-          childInWorld = true;
-          break;
+      {
+        tool::PerfDetail::Timer fieldWorldScanTimer(
+            tool::PerfDetail::resultFieldWorldScanNs);
+        for (const auto &record : frame.values) {
+          if (tool::PerfDetail::enabled())
+            ++tool::PerfDetail::resultFieldChildWorldExamined;
+          if (record.value == *child) {
+            childInWorld = true;
+            break;
+          }
         }
+      }
       if (!childInWorld)
         return fail();
       current = *child;
@@ -2306,6 +2332,9 @@ private:
   void analyzeFunction(const SourceSyntaxNode &function) {
     if (tool::PerfDetail::enabled())
       ++tool::PerfDetail::resultFunctionCalls;
+    tool::PerfDetail::countPass(tool::PerfDetail::analysisFunctionRunsContract,
+                                tool::PerfDetail::analysisFunctionRunsProduction,
+                                tool::PerfDetail::analysisFunctionRunsOther, 1);
     const auto nodesBefore = tool::PerfDetail::resultNodeVisits;
     const auto outputIndex = functions_.size();
     functions_.emplace_back();
@@ -5958,6 +5987,10 @@ analyzeDualJSourceResultsImpl(
   }
   {
     tool::PerfTrace::Scope resultProductionTimer("result_production");
+    // F7-4R0: mark the production analysis pass so aggregate
+    // instantiation accounting is routed away from contract formation.
+    const tool::PerfDetail::AnalysisPassScope passScope(
+        tool::PerfDetail::AnalysisPass::resultProduction);
     Analyzer{authorities, flowAuthority, result.lexical, result.controlFlow,
              result.functions, result.programDiagnostics, parsed.complete(),
              nullptr, constructions, typeContext}

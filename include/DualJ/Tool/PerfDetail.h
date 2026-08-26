@@ -197,6 +197,131 @@ public:
   static inline std::uint64_t aggregateMintedDedupExamined = 0;
   static inline std::uint64_t aggregateEmittedDedupExamined = 0;
 
+  // -------------------------------------------------------------------
+  // F7-4R0 post-F7 whole-compiler reprofile.
+  //
+  // Pass scoping: the SAME Analyzer walk runs once under contract
+  // formation and once under result production (F7-2's double analysis).
+  // AnalysisPassScope marks which driver is active; the aggregate
+  // instantiation counters below are routed by the CURRENT pass. The
+  // pass never changes during one instantiation (single-threaded, no
+  // reentrancy across passes), so the marker is read once at entry and
+  // once at timer destruction. Disabled: one branch per site, no state
+  // writes.
+  // -------------------------------------------------------------------
+  enum class AnalysisPass : std::uint8_t {
+    none,
+    contractFormation,
+    resultProduction,
+  };
+
+  static inline AnalysisPass currentAnalysisPass = AnalysisPass::none;
+
+  class AnalysisPassScope {
+  public:
+    explicit AnalysisPassScope(AnalysisPass pass) {
+      if (!enabled())
+        return;
+      previous_ = currentAnalysisPass;
+      currentAnalysisPass = pass;
+      engaged_ = true;
+    }
+    AnalysisPassScope(const AnalysisPassScope &) = delete;
+    AnalysisPassScope &operator=(const AnalysisPassScope &) = delete;
+    ~AnalysisPassScope() {
+      if (engaged_)
+        currentAnalysisPass = previous_;
+    }
+
+  private:
+    AnalysisPass previous_ = AnalysisPass::none;
+    bool engaged_ = false;
+  };
+
+  // Increments the counter selected by the current analysis pass.
+  static void countPass(std::uint64_t &contract, std::uint64_t &production,
+                        std::uint64_t &other, std::uint64_t amount) {
+    if (!enabled())
+      return;
+    switch (currentAnalysisPass) {
+    case AnalysisPass::contractFormation:
+      contract += amount;
+      return;
+    case AnalysisPass::resultProduction:
+      production += amount;
+      return;
+    case AnalysisPass::none:
+      other += amount;
+      return;
+    }
+  }
+
+  // RAII wall-clock accumulator routed by the current analysis pass at
+  // destruction; reads the clock only when enabled.
+  class PassTimer {
+  public:
+    PassTimer(std::uint64_t &contract, std::uint64_t &production,
+              std::uint64_t &other)
+        : contract_(contract), production_(production), other_(other) {
+      if (enabled())
+        start_.emplace(std::chrono::steady_clock::now());
+    }
+    PassTimer(const PassTimer &) = delete;
+    PassTimer &operator=(const PassTimer &) = delete;
+    ~PassTimer() {
+      if (!start_.has_value())
+        return;
+      const auto elapsed =
+          std::chrono::duration_cast<std::chrono::nanoseconds>(
+              std::chrono::steady_clock::now() - *start_)
+              .count();
+      switch (currentAnalysisPass) {
+      case AnalysisPass::contractFormation:
+        contract_ += elapsed;
+        return;
+      case AnalysisPass::resultProduction:
+        production_ += elapsed;
+        return;
+      case AnalysisPass::none:
+        other_ += elapsed;
+        return;
+      }
+    }
+
+  private:
+    std::uint64_t &contract_;
+    std::uint64_t &production_;
+    std::uint64_t &other_;
+    std::optional<std::chrono::steady_clock::time_point> start_;
+  };
+
+  // Aggregate instantiation routed by analysis pass.
+  static inline std::uint64_t aggregateContractInstantiationCalls = 0;
+  static inline std::uint64_t aggregateContractInstantiationNs = 0;
+  static inline std::uint64_t aggregateProductionInstantiationCalls = 0;
+  static inline std::uint64_t aggregateProductionInstantiationNs = 0;
+  static inline std::uint64_t aggregateOtherInstantiationCalls = 0;
+  static inline std::uint64_t aggregateOtherInstantiationNs = 0;
+
+  // analyzeFunction runs per pass (result_function_calls counts both).
+  static inline std::uint64_t analysisFunctionRunsContract = 0;
+  static inline std::uint64_t analysisFunctionRunsProduction = 0;
+  static inline std::uint64_t analysisFunctionRunsOther = 0;
+
+  // LM-001 commit-side evidence: IndexedValueRegistry commits on the
+  // aggregate path are insert(end, ...) -> tryAppend merges; the counter
+  // records the merged index length per commit (the O(V) merge work).
+  static inline std::uint64_t indexedValueMergeCommits = 0;
+  static inline std::uint64_t indexedValueMergedElements = 0;
+
+  // F7-4R0: coarse timer for the per-field-access world membership scans
+  // (LS-007/LS-008): 9.38M examined elements on Full-KG made the volume
+  // visible in F7-2, but no timer isolated its cost. One timer covers
+  // the parent inWorld scan and the per-segment childInWorld scans;
+  // examined elements are counted per loop.
+  static inline std::uint64_t resultFieldWorldScanNs = 0;
+  static inline std::uint64_t resultFieldChildWorldExamined = 0;
+
   static void emitSummary() {
     if (!enabled())
       return;
@@ -276,6 +401,24 @@ public:
          aggregateFreshnessGraphRecordsExamined);
     emit("aggregate_minted_dedup_examined", aggregateMintedDedupExamined);
     emit("aggregate_emitted_dedup_examined", aggregateEmittedDedupExamined);
+    emit("aggregate_contract_instantiation_calls",
+         aggregateContractInstantiationCalls);
+    emit("aggregate_contract_instantiation_ns",
+         aggregateContractInstantiationNs);
+    emit("aggregate_production_instantiation_calls",
+         aggregateProductionInstantiationCalls);
+    emit("aggregate_production_instantiation_ns",
+         aggregateProductionInstantiationNs);
+    emit("aggregate_other_instantiation_calls",
+         aggregateOtherInstantiationCalls);
+    emit("aggregate_other_instantiation_ns", aggregateOtherInstantiationNs);
+    emit("analysis_function_runs_contract", analysisFunctionRunsContract);
+    emit("analysis_function_runs_production", analysisFunctionRunsProduction);
+    emit("analysis_function_runs_other", analysisFunctionRunsOther);
+    emit("indexed_value_merge_commits", indexedValueMergeCommits);
+    emit("indexed_value_merged_elements", indexedValueMergedElements);
+    emit("result_field_world_scan_ns", resultFieldWorldScanNs);
+    emit("result_field_child_world_examined", resultFieldChildWorldExamined);
   }
 };
 

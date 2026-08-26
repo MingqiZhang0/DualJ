@@ -1306,6 +1306,10 @@ SourceCallableContractFormationResult formSourceCallableContractsCore(
     const SourceNominalConstructionResolution *constructions,
     const SourceProgramTypeContext *typeContext) {
   SourceCallableContractFormationResult result;
+  // F7-4R0: mark the whole contract-formation run so aggregate
+  // instantiation accounting is routed to the contract pass.
+  const tool::PerfDetail::AnalysisPassScope passScope(
+      tool::PerfDetail::AnalysisPass::contractFormation);
   ContractFormer{parsed, lexical, authorities, declaredContracts,
                  constructions, typeContext, result}
       .run();
