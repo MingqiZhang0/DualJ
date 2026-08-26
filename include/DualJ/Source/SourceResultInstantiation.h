@@ -2,7 +2,9 @@
 #define DUALJ_SOURCE_SOURCERESULTINSTANTIATION_H
 
 #include "DualJ/Source/SourceAggregateSemantics.h"
+#include "DualJ/Tool/PerfDetail.h"
 
+#include <cstddef>
 #include <optional>
 #include <span>
 #include <vector>
@@ -72,14 +74,43 @@ instantiateAggregate(
         &createdChildObligations,
     std::vector<semantics::ValueInstanceId> &minted,
     std::vector<semantics::ValueInstanceId> &emitted) {
-  const auto schema = deriveAuthoritativeAggregateSchema(context, type);
+  // F7-3I2 second-level prepare attribution (opt-in; disabled = one
+  // branch per region). Timers/counters only; the gates below keep their
+  // exact short-circuit semantics.
+  std::optional<std::vector<semantics::AggregateFieldSchema>> schema;
+  {
+    tool::PerfDetail::Timer schemaTimer(
+        tool::PerfDetail::aggregateSchemaDeriveNs);
+    schema = deriveAuthoritativeAggregateSchema(context, type);
+  }
   if (!schema.has_value())
     return std::nullopt; // topology authority unavailable
 
   const auto parent = mintFreshValue();
-  if (!semantics::isFreshValueInstanceId(valueRegistry, parent) ||
-      !semantics::detail::isFreshInAggregateGraph(aggregateRegistry, parent))
+  bool parentFresh = tool::PerfDetail::timeBool(
+      tool::PerfDetail::aggregateFreshnessValueNs, [&] {
+        tool::PerfDetail::count(
+            tool::PerfDetail::aggregateFreshnessValueCalls, 1);
+        tool::PerfDetail::count(
+            tool::PerfDetail::aggregateFreshnessValueRecordsExamined,
+            valueRegistry.size());
+        return semantics::isFreshValueInstanceId(valueRegistry, parent);
+      });
+  if (parentFresh)
+    parentFresh = tool::PerfDetail::timeBool(
+        tool::PerfDetail::aggregateFreshnessGraphNs, [&] {
+          tool::PerfDetail::count(
+              tool::PerfDetail::aggregateFreshnessGraphCalls, 1);
+          tool::PerfDetail::count(
+              tool::PerfDetail::aggregateFreshnessGraphRecordsExamined,
+              aggregateRegistry.size());
+          return semantics::detail::isFreshInAggregateGraph(
+              aggregateRegistry, parent);
+        });
+  if (!parentFresh)
     return std::nullopt;
+  tool::PerfDetail::count(tool::PerfDetail::aggregateMintedDedupExamined,
+                          minted.size());
   for (const auto existing : minted)
     if (existing == parent)
       return std::nullopt;
@@ -98,10 +129,30 @@ instantiateAggregate(
       children.push_back(nested->record.value);
     } else {
       const auto child = mintFreshValue();
-      if (!semantics::isFreshValueInstanceId(valueRegistry, child) ||
-          !semantics::detail::isFreshInAggregateGraph(aggregateRegistry,
-                                                      child))
+      bool childFresh = tool::PerfDetail::timeBool(
+          tool::PerfDetail::aggregateFreshnessValueNs, [&] {
+            tool::PerfDetail::count(
+                tool::PerfDetail::aggregateFreshnessValueCalls, 1);
+            tool::PerfDetail::count(
+                tool::PerfDetail::aggregateFreshnessValueRecordsExamined,
+                valueRegistry.size());
+            return semantics::isFreshValueInstanceId(valueRegistry, child);
+          });
+      if (childFresh)
+        childFresh = tool::PerfDetail::timeBool(
+            tool::PerfDetail::aggregateFreshnessGraphNs, [&] {
+              tool::PerfDetail::count(
+                  tool::PerfDetail::aggregateFreshnessGraphCalls, 1);
+              tool::PerfDetail::count(
+                  tool::PerfDetail::aggregateFreshnessGraphRecordsExamined,
+                  aggregateRegistry.size());
+              return semantics::detail::isFreshInAggregateGraph(
+                  aggregateRegistry, child);
+            });
+      if (!childFresh)
         return std::nullopt;
+      tool::PerfDetail::count(
+          tool::PerfDetail::aggregateMintedDedupExamined, minted.size());
       for (const auto existing : minted)
         if (existing == child)
           return std::nullopt;
@@ -110,8 +161,12 @@ instantiateAggregate(
     }
   }
 
-  const auto formed =
-      formAggregateValue(context, type, parent, children);
+  std::optional<semantics::detail::FormedAggregateValue> formed;
+  {
+    tool::PerfDetail::Timer formationTimer(
+        tool::PerfDetail::aggregateFormationNs);
+    formed = formAggregateValue(context, type, parent, children);
+  }
   if (!formed.has_value())
     return std::nullopt;
 
@@ -121,6 +176,11 @@ instantiateAggregate(
   const auto emitValueRecord =
       [&createdValues, &emitted](semantics::ValueInstanceId value,
                                  semantics::SemanticType valueType) {
+        // Counter note: scan-length upper bound -- a duplicate nested
+        // identity exits this loop early on the success path.
+        tool::PerfDetail::count(
+            tool::PerfDetail::aggregateEmittedDedupExamined,
+            emitted.size());
         for (const auto existing : emitted)
           if (existing == value)
             return;
@@ -159,39 +219,125 @@ instantiateAggregateResultValue(
   if (!type.asNominal().has_value())
     return std::nullopt;
 
+  // F7-3I2 attribution instrumentation (opt-in via DUALJ_PERF_DETAIL).
+  // Disabled: one predictable branch per region, no clock reads, no
+  // output, behavior identical to F7-3I1. Enabled: region timers and
+  // source-level work counters aggregate process-wide. The validator
+  // chain below keeps its exact short-circuit semantics: each validator
+  // is evaluated only when every earlier validator accepted, so a
+  // validator that production would skip is never timed (nor executed).
+  tool::PerfDetail::Timer totalTimer(
+      tool::PerfDetail::aggregateInstantiationTotalNs);
+  tool::PerfDetail::count(tool::PerfDetail::aggregateInstantiationCalls, 1);
+
   std::vector<semantics::ValueRecord> createdValues;
   std::vector<semantics::AggregateValueRecord> createdRecords;
   std::vector<semantics::AggregateChildCleanupObligation>
       createdChildObligations;
   std::vector<semantics::ValueInstanceId> minted;
   std::vector<semantics::ValueInstanceId> emitted;
-  const auto formed = detail::instantiateAggregate(
-      context, type, mintFreshValue, valueRegistry, aggregateRegistry,
-      createdValues, createdRecords, createdChildObligations, minted,
-      emitted);
+  std::optional<semantics::detail::FormedAggregateValue> formed;
+  {
+    // Prepare phase: recursive delta construction including the mint
+    // freshness gates (QV3-07), minted/emitted dedup (QV3-08), and the
+    // per-level formation/schema gates (QV3-09).
+    tool::PerfDetail::Timer prepareTimer(tool::PerfDetail::aggregatePrepareNs);
+    formed = detail::instantiateAggregate(
+        context, type, mintFreshValue, valueRegistry, aggregateRegistry,
+        createdValues, createdRecords, createdChildObligations, minted,
+        emitted);
+  }
   if (!formed.has_value())
     return std::nullopt;
+  tool::PerfDetail::count(tool::PerfDetail::aggregateMintedIdentities,
+                          minted.size());
 
   // Prospective complete world: validate the merged registries before
-  // any observer may see the delta.
-  std::vector<semantics::ValueRecord> valuesView(valueRegistry.begin(),
-                                                 valueRegistry.end());
-  valuesView.insert(valuesView.end(), createdValues.begin(),
-                    createdValues.end());
-  std::vector<semantics::AggregateValueRecord> graphView(
-      aggregateRegistry.begin(), aggregateRegistry.end());
-  graphView.insert(graphView.end(), createdRecords.begin(),
-                   createdRecords.end());
-  std::vector<semantics::AggregateChildCleanupObligation> childView(
-      childObligations.begin(), childObligations.end());
-  childView.insert(childView.end(), createdChildObligations.begin(),
-                   createdChildObligations.end());
-  if (!semantics::isValueRegistryWellFormed(valuesView) ||
-      !semantics::isAggregateRegistryWellFormed(graphView) ||
-      !semantics::isAggregateRegistryTypeCoherent(graphView) ||
-      !semantics::isAggregateValueRegistryCoherent(valuesView, graphView) ||
-      !semantics::isAggregateChildCleanupRegistryWellFormed(childView) ||
-      !isAggregateRegistryAuthoritativelyConsistent(context, graphView))
+  // any observer may see the delta. The three deep copies (QV3-10) are
+  // timed separately from the validators.
+  std::vector<semantics::ValueRecord> valuesView;
+  std::vector<semantics::AggregateValueRecord> graphView;
+  std::vector<semantics::AggregateChildCleanupObligation> childView;
+  {
+    tool::PerfDetail::Timer copyTimer(
+        tool::PerfDetail::aggregateProspectiveCopyNs);
+    valuesView.assign(valueRegistry.begin(), valueRegistry.end());
+    valuesView.insert(valuesView.end(), createdValues.begin(),
+                      createdValues.end());
+    graphView.assign(aggregateRegistry.begin(), aggregateRegistry.end());
+    graphView.insert(graphView.end(), createdRecords.begin(),
+                     createdRecords.end());
+    childView.assign(childObligations.begin(), childObligations.end());
+    childView.insert(childView.end(), createdChildObligations.begin(),
+                     createdChildObligations.end());
+  }
+  std::size_t childEdgeCount = 0;
+  if (tool::PerfDetail::enabled()) {
+    for (const auto &record : graphView)
+      childEdgeCount += record.children.size();
+    tool::PerfDetail::aggregateValueRecordsCopied += valuesView.size();
+    tool::PerfDetail::aggregateGraphRecordsCopied += graphView.size();
+    tool::PerfDetail::aggregateChildEdgesCopied += childEdgeCount;
+    tool::PerfDetail::aggregateCleanupObligationsCopied += childView.size();
+  }
+
+  // Short-circuit conjunction, one timed evaluation per validator.
+  bool valid = tool::PerfDetail::timeBool(
+      tool::PerfDetail::aggregateQv01Ns, [&] {
+        tool::PerfDetail::count(tool::PerfDetail::aggregateQv01IdsSorted,
+                                valuesView.size());
+        return semantics::isValueRegistryWellFormed(valuesView);
+      });
+  if (valid)
+    valid = tool::PerfDetail::timeBool(
+        tool::PerfDetail::aggregateQv02Ns, [&] {
+          tool::PerfDetail::count(
+              tool::PerfDetail::aggregateQv02ParentsSorted, graphView.size());
+          tool::PerfDetail::count(
+              tool::PerfDetail::aggregateQv02ChildEdgesSorted, childEdgeCount);
+          return semantics::isAggregateRegistryWellFormed(graphView);
+        });
+  if (valid)
+    valid = tool::PerfDetail::timeBool(
+        tool::PerfDetail::aggregateQv03Ns, [&] {
+          tool::PerfDetail::count(tool::PerfDetail::aggregateQv03IndexEntries,
+                                  graphView.size());
+          tool::PerfDetail::count(tool::PerfDetail::aggregateQv03Lookups,
+                                  childEdgeCount);
+          return semantics::isAggregateRegistryTypeCoherent(graphView);
+        });
+  if (valid)
+    valid = tool::PerfDetail::timeBool(
+        tool::PerfDetail::aggregateQv04Ns, [&] {
+          tool::PerfDetail::count(tool::PerfDetail::aggregateQv04IndexEntries,
+                                  valuesView.size());
+          tool::PerfDetail::count(tool::PerfDetail::aggregateQv04Lookups,
+                                  graphView.size() + childEdgeCount);
+          return semantics::isAggregateValueRegistryCoherent(valuesView,
+                                                             graphView);
+        });
+  if (valid)
+    valid = tool::PerfDetail::timeBool(
+        tool::PerfDetail::aggregateQv05Ns, [&] {
+          tool::PerfDetail::count(tool::PerfDetail::aggregateQv05IdsSorted,
+                                  childView.size());
+          return semantics::isAggregateChildCleanupRegistryWellFormed(
+              childView);
+        });
+  if (valid)
+    valid = tool::PerfDetail::timeBool(
+        tool::PerfDetail::aggregateQv06Ns, [&] {
+          tool::PerfDetail::count(
+              tool::PerfDetail::aggregateQv06RecordsExamined,
+              graphView.size());
+          // Approximation: on success QV3-06 compares every child edge
+          // against the authoritative schema positionally.
+          tool::PerfDetail::count(tool::PerfDetail::aggregateQv06FieldsCompared,
+                                  childEdgeCount);
+          return isAggregateRegistryAuthoritativelyConsistent(context,
+                                                              graphView);
+        });
+  if (!valid)
     return std::nullopt;
 
   return SourceResultInstantiationDelta{formed->record.value,

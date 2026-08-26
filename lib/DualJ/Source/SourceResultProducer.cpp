@@ -849,22 +849,29 @@ private:
         return std::nullopt;
       }
       // Atomic commit: one block, no partially visible graph.
-      frame.values.insert(frame.values.end(), delta->createdValues.begin(),
-                          delta->createdValues.end());
-      for (const auto &record : delta->createdRecords)
-        frame.aggregateGraph.push_back(record);
-      for (const auto &obligation : delta->createdChildObligations)
-        frame.aggregateChildCleanup.push_back(obligation);
-      for (const auto &record : delta->createdValues) {
-        bool seen = false;
-        for (const auto &existing : frame.provenance)
-          if (existing.value == record.value) {
-            seen = true;
-            break;
-          }
-        if (!seen)
-          frame.provenance.push_back(
-              ValueLifetimeProvenance::localRoot(record.value));
+      // F7-3I2: timed opt-in as aggregate_commit_ns (values insertion,
+      // graph/child-cleanup append, provenance dedup); disabled costs one
+      // branch.
+      {
+        tool::PerfDetail::Timer commitTimer(
+            tool::PerfDetail::aggregateCommitNs);
+        frame.values.insert(frame.values.end(), delta->createdValues.begin(),
+                            delta->createdValues.end());
+        for (const auto &record : delta->createdRecords)
+          frame.aggregateGraph.push_back(record);
+        for (const auto &obligation : delta->createdChildObligations)
+          frame.aggregateChildCleanup.push_back(obligation);
+        for (const auto &record : delta->createdValues) {
+          bool seen = false;
+          for (const auto &existing : frame.provenance)
+            if (existing.value == record.value) {
+              seen = true;
+              break;
+            }
+          if (!seen)
+            frame.provenance.push_back(
+                ValueLifetimeProvenance::localRoot(record.value));
+        }
       }
       // Caller-local provenance only — never CopyOf/MoveOf the callee
       // representative.

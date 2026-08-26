@@ -112,6 +112,85 @@ public:
   static inline std::uint64_t lexicalFindMathematicalCalls = 0;
   static inline std::uint64_t lexicalFindMathematicalExamined = 0;
 
+  // -------------------------------------------------------------------
+  // F7-3I2 post-I1 aggregate-result instantiation attribution.
+  //
+  // Region timers (ns): the phases of instantiateAggregateResultValue
+  // plus the caller-side delta commit. timeBool preserves the exact
+  // short-circuit structure of the validator chain: a validator's
+  // callable is invoked only when the caller actually evaluates it,
+  // exactly as production behaves without instrumentation.
+  // -------------------------------------------------------------------
+
+  // Increments a work counter only when enabled.
+  static void count(std::uint64_t &counter, std::uint64_t amount) {
+    if (enabled())
+      counter += amount;
+  }
+
+  // Times one boolean predicate call. The callable is evaluated exactly
+  // once and only when actually invoked; the clock is read only when
+  // enabled.
+  template <typename F>
+  [[nodiscard]] static bool timeBool(std::uint64_t &accumulator, F &&fn) {
+    if (!enabled())
+      return fn();
+    const auto start = std::chrono::steady_clock::now();
+    const bool result = fn();
+    accumulator += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                       std::chrono::steady_clock::now() - start)
+                       .count();
+    return result;
+  }
+
+  // Region timers.
+  static inline std::uint64_t aggregateInstantiationCalls = 0;
+  static inline std::uint64_t aggregateInstantiationTotalNs = 0;
+  static inline std::uint64_t aggregatePrepareNs = 0;
+  static inline std::uint64_t aggregateProspectiveCopyNs = 0;
+  static inline std::uint64_t aggregateQv01Ns = 0;
+  static inline std::uint64_t aggregateQv02Ns = 0;
+  static inline std::uint64_t aggregateQv03Ns = 0;
+  static inline std::uint64_t aggregateQv04Ns = 0;
+  static inline std::uint64_t aggregateQv05Ns = 0;
+  static inline std::uint64_t aggregateQv06Ns = 0;
+  static inline std::uint64_t aggregateCommitNs = 0;
+
+  // Work-volume counters (algorithmic work, counted at source level by
+  // input sizes -- never by comparator callbacks).
+  static inline std::uint64_t aggregateMintedIdentities = 0;
+  static inline std::uint64_t aggregateValueRecordsCopied = 0;
+  static inline std::uint64_t aggregateGraphRecordsCopied = 0;
+  static inline std::uint64_t aggregateChildEdgesCopied = 0;
+  static inline std::uint64_t aggregateCleanupObligationsCopied = 0;
+  static inline std::uint64_t aggregateQv01IdsSorted = 0;
+  static inline std::uint64_t aggregateQv02ParentsSorted = 0;
+  static inline std::uint64_t aggregateQv02ChildEdgesSorted = 0;
+  static inline std::uint64_t aggregateQv03IndexEntries = 0;
+  static inline std::uint64_t aggregateQv03Lookups = 0;
+  static inline std::uint64_t aggregateQv04IndexEntries = 0;
+  static inline std::uint64_t aggregateQv04Lookups = 0;
+  static inline std::uint64_t aggregateQv05IdsSorted = 0;
+  static inline std::uint64_t aggregateQv06RecordsExamined = 0;
+  static inline std::uint64_t aggregateQv06FieldsCompared = 0;
+
+  // Second-level prepare-phase attribution (inside the recursive delta
+  // construction): schema derivation and the formation gate (QV3-09),
+  // the two freshness scans (QV3-07), and minted/emitted dedup volumes
+  // (QV3-08). Freshness "examined" counters record full-scan sizes: on
+  // the success path a fresh identity is never found, so each scan runs
+  // to completion; on a failure path the instantiation aborts anyway.
+  static inline std::uint64_t aggregateSchemaDeriveNs = 0;
+  static inline std::uint64_t aggregateFormationNs = 0;
+  static inline std::uint64_t aggregateFreshnessValueNs = 0;
+  static inline std::uint64_t aggregateFreshnessGraphNs = 0;
+  static inline std::uint64_t aggregateFreshnessValueCalls = 0;
+  static inline std::uint64_t aggregateFreshnessValueRecordsExamined = 0;
+  static inline std::uint64_t aggregateFreshnessGraphCalls = 0;
+  static inline std::uint64_t aggregateFreshnessGraphRecordsExamined = 0;
+  static inline std::uint64_t aggregateMintedDedupExamined = 0;
+  static inline std::uint64_t aggregateEmittedDedupExamined = 0;
+
   static void emitSummary() {
     if (!enabled())
       return;
@@ -152,6 +231,45 @@ public:
     emit("lexical_find_callable_examined", lexicalFindCallableExamined);
     emit("lexical_find_mathematical_calls", lexicalFindMathematicalCalls);
     emit("lexical_find_mathematical_examined", lexicalFindMathematicalExamined);
+    emit("aggregate_instantiation_calls", aggregateInstantiationCalls);
+    emit("aggregate_instantiation_total_ns", aggregateInstantiationTotalNs);
+    emit("aggregate_prepare_ns", aggregatePrepareNs);
+    emit("aggregate_prospective_copy_ns", aggregateProspectiveCopyNs);
+    emit("aggregate_qv01_ns", aggregateQv01Ns);
+    emit("aggregate_qv02_ns", aggregateQv02Ns);
+    emit("aggregate_qv03_ns", aggregateQv03Ns);
+    emit("aggregate_qv04_ns", aggregateQv04Ns);
+    emit("aggregate_qv05_ns", aggregateQv05Ns);
+    emit("aggregate_qv06_ns", aggregateQv06Ns);
+    emit("aggregate_commit_ns", aggregateCommitNs);
+    emit("aggregate_minted_identities", aggregateMintedIdentities);
+    emit("aggregate_value_records_copied", aggregateValueRecordsCopied);
+    emit("aggregate_graph_records_copied", aggregateGraphRecordsCopied);
+    emit("aggregate_child_edges_copied", aggregateChildEdgesCopied);
+    emit("aggregate_cleanup_obligations_copied",
+         aggregateCleanupObligationsCopied);
+    emit("aggregate_qv01_ids_sorted", aggregateQv01IdsSorted);
+    emit("aggregate_qv02_parents_sorted", aggregateQv02ParentsSorted);
+    emit("aggregate_qv02_child_edges_sorted", aggregateQv02ChildEdgesSorted);
+    emit("aggregate_qv03_index_entries", aggregateQv03IndexEntries);
+    emit("aggregate_qv03_lookups", aggregateQv03Lookups);
+    emit("aggregate_qv04_index_entries", aggregateQv04IndexEntries);
+    emit("aggregate_qv04_lookups", aggregateQv04Lookups);
+    emit("aggregate_qv05_ids_sorted", aggregateQv05IdsSorted);
+    emit("aggregate_qv06_records_examined", aggregateQv06RecordsExamined);
+    emit("aggregate_qv06_fields_compared", aggregateQv06FieldsCompared);
+    emit("aggregate_schema_derive_ns", aggregateSchemaDeriveNs);
+    emit("aggregate_formation_ns", aggregateFormationNs);
+    emit("aggregate_freshness_value_ns", aggregateFreshnessValueNs);
+    emit("aggregate_freshness_graph_ns", aggregateFreshnessGraphNs);
+    emit("aggregate_freshness_value_calls", aggregateFreshnessValueCalls);
+    emit("aggregate_freshness_value_records_examined",
+         aggregateFreshnessValueRecordsExamined);
+    emit("aggregate_freshness_graph_calls", aggregateFreshnessGraphCalls);
+    emit("aggregate_freshness_graph_records_examined",
+         aggregateFreshnessGraphRecordsExamined);
+    emit("aggregate_minted_dedup_examined", aggregateMintedDedupExamined);
+    emit("aggregate_emitted_dedup_examined", aggregateEmittedDedupExamined);
   }
 };
 
