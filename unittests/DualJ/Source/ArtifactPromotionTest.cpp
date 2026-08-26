@@ -39,10 +39,19 @@ public:
   }
 };
 
-void setMode(std::string_view mode, std::size_t budget) {
+void clearEnv() {
   unsetenv("DUALJ_F7_R2A");
   unsetenv("DUALJ_F7_R2A_REPORT");
+  unsetenv("DUALJ_F7_R2B");
+  unsetenv("DUALJ_F7_R2B_BUDGET_BYTES");
   unsetenv("DUALJ_F7_R2B_REPORT");
+  unsetenv("DUALJ_ARTIFACT_PROMOTION");
+  unsetenv("DUALJ_ARTIFACT_PROMOTION_BUDGET_BYTES");
+  unsetenv("DUALJ_ARTIFACT_PROMOTION_REPORT");
+}
+
+void setMode(std::string_view mode, std::size_t budget) {
+  clearEnv();
   setenv("DUALJ_F7_R2B", std::string{mode}.c_str(), 1);
   setenv("DUALJ_F7_R2B_BUDGET_BYTES", std::to_string(budget).c_str(), 1);
 }
@@ -240,8 +249,62 @@ int main() {
                            ->replayedFunctions == 1,
                "recursion never promotes");
 
-  unsetenv("DUALJ_F7_R2B");
-  unsetenv("DUALJ_F7_R2B_BUDGET_BYTES");
+  // F7-4R2C freeze tests: the qualified default is Promotion; the reference
+  // escape hatch and the fail-closed laws must survive future edits.
+  clearEnv();
+  const auto defaulted = analyzeDualJSourceProgram(allHit, authorities);
+  ok &= expect(defaulted.formation.promotionResearch != nullptr &&
+                   defaulted.formation.promotionResearch->executionMode ==
+                       SourcePromotionExecutionMode::Promotion,
+               "freeze: unset environment defaults to promotion");
+  ok &= expect(defaulted.formation.promotionResearch->promotedFunctions == 2 &&
+                   defaulted.formation.promotionResearch->replayedFunctions == 0,
+               "freeze: default promotes the all-hit program");
+  ok &= expect(equivalent(defaulted, reference),
+               "freeze: default output equals forced reference");
+
+  clearEnv();
+  setenv("DUALJ_ARTIFACT_PROMOTION", "reference", 1);
+  const auto forcedReference = analyzeDualJSourceProgram(allHit, authorities);
+  ok &= expect(forcedReference.formation.promotionResearch == nullptr,
+               "freeze: forced reference engages no promotion machinery");
+  ok &= expect(equivalent(forcedReference, reference),
+               "freeze: forced reference equals recorded reference");
+
+  clearEnv();
+  setenv("DUALJ_ARTIFACT_PROMOTION", "verify", 1);
+  const auto stableVerify = analyzeDualJSourceProgram(allHit, authorities);
+  ok &= expect(stableVerify.formation.promotionResearch != nullptr &&
+                   stableVerify.formation.promotionResearch->verifyComparisons ==
+                       1 &&
+                   stableVerify.formation.promotionResearch->verifyMismatches ==
+                       0,
+               "freeze: stable verify runs the independent reference");
+
+  clearEnv();
+  setenv("DUALJ_ARTIFACT_PROMOTION_BUDGET_BYTES", "0", 1);
+  const auto stableZero = analyzeDualJSourceProgram(allHit, authorities);
+  ok &= expect(stableZero.formation.promotionResearch != nullptr &&
+                   stableZero.formation.promotionResearch->promotedFunctions ==
+                       0 &&
+                   stableZero.formation.promotionResearch->replayedFunctions ==
+                       2,
+               "freeze: stable zero budget forces replay");
+  ok &= expect(equivalent(stableZero, reference),
+               "freeze: stable zero budget equals reference");
+
+  clearEnv();
+  const auto defaultDemand = analyzeDualJSourceProgram(demandMiss, authorities);
+  ok &= expect(defaultDemand.formation.promotionResearch->promotedFunctions <=
+                   defaultDemand.formation.promotionResearch->witnessMatches,
+               "freeze: promotion never exceeds witness matches");
+  ok &= expect(defaultDemand.formation.promotionResearch->witnessMisses ==
+                   defaultDemand.formation.promotionResearch->replayedFunctions,
+               "freeze: every witness miss replays");
+  ok &= expect(equivalent(defaultDemand, demandReference),
+               "freeze: default miss path equals reference");
+
+  clearEnv();
   if (!ok)
     return 1;
   std::cout << "authority-validated artifact promotion: PASS assertions="

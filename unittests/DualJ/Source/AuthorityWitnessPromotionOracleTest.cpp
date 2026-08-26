@@ -73,6 +73,12 @@ symbolNamed(std::string_view source, std::string_view name) {
 int main() {
   if (setenv("DUALJ_F7_R2A", "oracle", 1) != 0)
     return 1;
+  // The R2A differential oracle inspects retained shadow artifacts after the
+  // production run; it therefore requires the reference execution mode.
+  // Since F7-4R2C the unset default is Promotion, which consumes the
+  // artifacts during assembly, so pin reference mode explicitly.
+  if (setenv("DUALJ_ARTIFACT_PROMOTION", "reference", 1) != 0)
+    return 1;
 
   std::size_t assertions = 0;
   const auto expect = [&](bool condition, const char *message) {

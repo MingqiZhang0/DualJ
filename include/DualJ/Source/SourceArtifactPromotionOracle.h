@@ -194,6 +194,11 @@ struct SourcePromotionOracleReport {
 };
 
 [[nodiscard]] SourcePromotionResearchMode sourcePromotionResearchMode();
+// Default execution mode selection. Unset environment selects the qualified
+// default (Promotion). Stable controls: DUALJ_ARTIFACT_PROMOTION
+// (auto|promotion|reference|verify), DUALJ_ARTIFACT_PROMOTION_BUDGET_BYTES
+// and DUALJ_ARTIFACT_PROMOTION_REPORT; the legacy DUALJ_F7_R2B* variables
+// remain accepted for backward compatibility.
 [[nodiscard]] SourcePromotionExecutionMode sourcePromotionExecutionMode();
 [[nodiscard]] std::size_t sourcePromotionRetentionBudgetBytes();
 

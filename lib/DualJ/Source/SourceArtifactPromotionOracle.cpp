@@ -759,20 +759,37 @@ SourcePromotionResearchMode sourcePromotionResearchMode() {
 }
 
 SourcePromotionExecutionMode sourcePromotionExecutionMode() {
-  const char *raw = std::getenv("DUALJ_F7_R2B");
-  if (raw == nullptr)
-    return SourcePromotionExecutionMode::Reference;
-  const std::string_view value{raw};
-  if (value == "promotion")
+  // Stable public control. Unset means the qualified default: validated
+  // artifact promotion with authoritative replay on any miss.
+  if (const char *stable = std::getenv("DUALJ_ARTIFACT_PROMOTION")) {
+    const std::string_view value{stable};
+    if (value == "reference")
+      return SourcePromotionExecutionMode::Reference;
+    if (value == "verify")
+      return SourcePromotionExecutionMode::Verify;
+    // "auto", "promotion" and any unknown value all select the default
+    // optimized path; promotion itself stays fail-closed to replay.
     return SourcePromotionExecutionMode::Promotion;
-  if (value == "verify")
-    return SourcePromotionExecutionMode::Verify;
-  return SourcePromotionExecutionMode::Reference;
+  }
+  // Backward-compatible F7 research control. An explicitly set legacy
+  // variable keeps its R2B semantics, including the reference fallback for
+  // unrecognized values.
+  if (const char *raw = std::getenv("DUALJ_F7_R2B")) {
+    const std::string_view value{raw};
+    if (value == "promotion")
+      return SourcePromotionExecutionMode::Promotion;
+    if (value == "verify")
+      return SourcePromotionExecutionMode::Verify;
+    return SourcePromotionExecutionMode::Reference;
+  }
+  return SourcePromotionExecutionMode::Promotion;
 }
 
 std::size_t sourcePromotionRetentionBudgetBytes() {
   constexpr std::size_t defaultBudget = 64U * 1024U * 1024U;
-  const char *raw = std::getenv("DUALJ_F7_R2B_BUDGET_BYTES");
+  const char *raw = std::getenv("DUALJ_ARTIFACT_PROMOTION_BUDGET_BYTES");
+  if (raw == nullptr || *raw == '\0')
+    raw = std::getenv("DUALJ_F7_R2B_BUDGET_BYTES");
   if (raw == nullptr || *raw == '\0')
     return defaultBudget;
   const std::string_view value{raw};
@@ -1264,7 +1281,9 @@ void emitSourcePromotionOracleReport(const SourcePromotionOracleReport &report) 
 
 void emitSourcePromotionExecutionReport(
     const SourceArtifactPromotionResearchState &state) {
-  const char *destination = std::getenv("DUALJ_F7_R2B_REPORT");
+  const char *destination = std::getenv("DUALJ_ARTIFACT_PROMOTION_REPORT");
+  if (destination == nullptr || *destination == '\0')
+    destination = std::getenv("DUALJ_F7_R2B_REPORT");
   if (destination == nullptr || *destination == '\0')
     return;
   std::ofstream file;
