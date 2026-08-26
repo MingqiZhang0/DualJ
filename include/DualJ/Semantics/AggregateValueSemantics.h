@@ -4,7 +4,9 @@
 #include "DualJ/Semantics/SemanticState.h"
 #include "DualJ/Semantics/SemanticTypes.h"
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <vector>
@@ -119,14 +121,39 @@ struct AggregateChildCleanupObligation {
 //   - acyclic: walking owner links from any record terminates (each
 //     value has at most one owner record, so the owner chain is a
 //     functional graph; more steps than records proves a cycle).
+//
+// F7-3I1: the four conjuncts are unchanged; only their algorithms are
+// cheaper. Uniqueness conjuncts are decided by sort + adjacent
+// comparison of scratch copies (in a totally ordered sequence a
+// duplicate exists iff two equal elements become adjacent), and
+// acyclicity is decided by iterative three-state coloring of the
+// functional owner graph. No property of the input span is assumed;
+// every conjunct is established by this function before it is relied
+// upon, exactly as in the reference pairwise/walk formulation.
 [[nodiscard]] constexpr bool
 isAggregateRegistryWellFormed(
     std::span<const AggregateValueRecord> aggregateRegistry) {
-  for (std::size_t i = 0; i < aggregateRegistry.size(); ++i) {
-    const auto& record = aggregateRegistry[i];
-    for (std::size_t j = i + 1; j < aggregateRegistry.size(); ++j)
-      if (record.value == aggregateRegistry[j].value)
-        return false;
+  const std::size_t recordCount = aggregateRegistry.size();
+
+  // Conjunct 1 (parent values unique): scratch copy of the parent
+  // identities, sorted; a duplicate parent becomes an equal adjacent
+  // pair. Exactly the reference's pairwise predicate, in O(M log M).
+  std::vector<ValueInstanceId> parents;
+  parents.reserve(recordCount);
+  std::size_t childEntryCount = 0;
+  for (const auto& record : aggregateRegistry) {
+    parents.push_back(record.value);
+    childEntryCount += record.children.size();
+  }
+  std::sort(parents.begin(), parents.end());
+  if (std::adjacent_find(parents.begin(), parents.end()) != parents.end())
+    return false;
+
+  // Conjunct 2 (per-record rules, structurally unchanged from the
+  // reference): child value != own parent, FieldIds unique inside one
+  // record, child values unique inside one record. k (fields per
+  // aggregate) is schema-bounded, so the O(k^2) pairwise form stays.
+  for (const auto& record : aggregateRegistry) {
     for (std::size_t c = 0; c < record.children.size(); ++c) {
       if (record.children[c].value == record.value)
         return false;
@@ -134,32 +161,72 @@ isAggregateRegistryWellFormed(
         if (record.children[c].field == record.children[d].field ||
             record.children[c].value == record.children[d].value)
           return false;
-      for (std::size_t j = 0; j < aggregateRegistry.size(); ++j) {
-        if (j == i)
-          continue;
-        for (const auto& other : aggregateRegistry[j].children)
-          if (other.value == record.children[c].value)
-            return false; // a child value has exactly one owner
-      }
     }
   }
 
-  // Acyclicity: follow owner links (record -> the record that owns its
-  // parent value as a child) at most size() steps.
-  for (std::size_t start = 0; start < aggregateRegistry.size(); ++start) {
-    ValueInstanceId current = aggregateRegistry[start].value;
-    for (std::size_t step = 0; step <= aggregateRegistry.size(); ++step) {
-      std::optional<ValueInstanceId> next;
-      for (const auto& record : aggregateRegistry)
-        for (const auto& child : record.children)
-          if (child.value == current)
-            next = record.value;
-      if (!next.has_value())
-        break; // reached a root: acyclic from this start
-      current = *next;
-      if (step == aggregateRegistry.size())
-        return false; // chain longer than the registry: cycle
+  // Conjunct 3 (single owner): the reference rejected a child value
+  // duplicated inside one record (conjunct 2) AND a child value owned by
+  // two distinct records (one O(E) cross-record scan per child, O(E^2)
+  // total). That conjunction is exactly "all E child identities in the
+  // world are pairwise distinct": conjunct 2 above remains in force for
+  // the within-record case, so the sorted adjacent scan below decides
+  // the same predicate in O(E log E). The scratch doubles as the
+  // child -> owner index for acyclicity (each child identity is unique
+  // once this conjunct holds).
+  struct ChildOwnerEntry {
+    ValueInstanceId child;
+    std::size_t ownerIndex;
+  };
+  std::vector<ChildOwnerEntry> childOwners;
+  childOwners.reserve(childEntryCount);
+  for (std::size_t i = 0; i < recordCount; ++i)
+    for (const auto& child : aggregateRegistry[i].children)
+      childOwners.push_back(ChildOwnerEntry{child.value, i});
+  std::sort(childOwners.begin(), childOwners.end(),
+            [](const ChildOwnerEntry& a, const ChildOwnerEntry& b) {
+              return a.child < b.child;
+            });
+  for (std::size_t i = 1; i < childOwners.size(); ++i)
+    if (childOwners[i - 1].child == childOwners[i].child)
+      return false; // a child value has exactly one owner
+
+  // Conjunct 4 (acyclicity). With parent uniqueness and single ownership
+  // established above, the owner relation is a partial function on the M
+  // records: owner(i) = the unique record holding
+  // aggregateRegistry[i].value as a child, if any. The reference walk
+  // from every start rejected iff some owner chain exceeded M steps; in
+  // a functional graph over M nodes a chain exceeds M steps iff it never
+  // terminates, iff the graph contains a cycle. Three-state coloring
+  // (unvisited / visiting / done) with an explicit path stack detects
+  // exactly that -- iteratively, without recursion.
+  constexpr std::size_t noOwner = ~std::size_t(0);
+  std::vector<std::size_t> owner(recordCount, noOwner);
+  for (std::size_t i = 0; i < recordCount; ++i) {
+    const auto it = std::lower_bound(
+        childOwners.begin(), childOwners.end(), aggregateRegistry[i].value,
+        [](const ChildOwnerEntry& entry, ValueInstanceId value) {
+          return entry.child < value;
+        });
+    if (it != childOwners.end() && it->child == aggregateRegistry[i].value)
+      owner[i] = it->ownerIndex;
+  }
+  enum class VisitState : std::uint8_t { unvisited, visiting, done };
+  std::vector<VisitState> state(recordCount, VisitState::unvisited);
+  std::vector<std::size_t> path;
+  for (std::size_t start = 0; start < recordCount; ++start) {
+    if (state[start] != VisitState::unvisited)
+      continue;
+    std::size_t current = start;
+    while (current != noOwner && state[current] == VisitState::unvisited) {
+      state[current] = VisitState::visiting;
+      path.push_back(current);
+      current = owner[current];
     }
+    if (current != noOwner && state[current] == VisitState::visiting)
+      return false; // functional graph re-entered its live path: a cycle
+    for (const std::size_t node : path)
+      state[node] = VisitState::done;
+    path.clear();
   }
   return true;
 }
@@ -188,15 +255,51 @@ findAggregateRecord(
 //     declared type;
 //   - no builtin-typed child may masquerade as an aggregate record
 //     parent.
+//
+// F7-3I1: the reference resolved each child value with a LINEAR scan
+// (findAggregateRecord) returning the FIRST record in input order
+// carrying the queried identity. On malformed spans with duplicate
+// parent identities that first-match choice is observable, and this
+// validator is independently callable on such spans (no external
+// well-formedness precondition). The local index below preserves the
+// behavior exactly: entries are sorted by (parent identity, original
+// input index), so the first entry of an equal-identity range is the
+// smallest original input index -- the same record the linear scan
+// returned. Index build O(M log M), lookups O(E log M).
 [[nodiscard]] constexpr bool
 isAggregateRegistryTypeCoherent(
     std::span<const AggregateValueRecord> aggregateRegistry) {
+  struct ParentIndexEntry {
+    ValueInstanceId parent;
+    std::size_t inputIndex;
+  };
+  std::vector<ParentIndexEntry> index;
+  index.reserve(aggregateRegistry.size());
+  for (std::size_t i = 0; i < aggregateRegistry.size(); ++i)
+    index.push_back(ParentIndexEntry{aggregateRegistry[i].value, i});
+  std::sort(index.begin(), index.end(),
+            [](const ParentIndexEntry& a, const ParentIndexEntry& b) {
+              if (a.parent != b.parent)
+                return a.parent < b.parent;
+              return a.inputIndex < b.inputIndex;
+            });
+  const auto findFirstByParent =
+      [&index, &aggregateRegistry](ValueInstanceId parent)
+      -> const AggregateValueRecord* {
+    const auto it = std::lower_bound(
+        index.begin(), index.end(), parent,
+        [](const ParentIndexEntry& entry, ValueInstanceId value) {
+          return entry.parent < value;
+        });
+    if (it == index.end() || it->parent != parent)
+      return nullptr;
+    return &aggregateRegistry[it->inputIndex];
+  };
   for (const auto& record : aggregateRegistry) {
     if (!record.type.asNominal().has_value())
       return false; // aggregate record root type must be nominal
     for (const auto& child : record.children) {
-      const auto* childRecord =
-          findAggregateRecord(aggregateRegistry, child.value);
+      const auto* childRecord = findFirstByParent(child.value);
       if (child.type.asNominal().has_value()) {
         if (childRecord == nullptr)
           return false; // nominal child missing its aggregate record
@@ -210,14 +313,19 @@ isAggregateRegistryTypeCoherent(
   return true;
 }
 
+// F7-3I1: same predicate (cleanup child identities unique) as the
+// reference pairwise scan, decided by sort + adjacent comparison of a
+// scratch copy of the child identities. No input ordering assumed.
 [[nodiscard]] constexpr bool
 isAggregateChildCleanupRegistryWellFormed(
     std::span<const AggregateChildCleanupObligation> obligations) {
-  for (std::size_t i = 0; i < obligations.size(); ++i)
-    for (std::size_t j = i + 1; j < obligations.size(); ++j)
-      if (obligations[i].child == obligations[j].child)
-        return false;
-  return true;
+  std::vector<ValueInstanceId> children;
+  children.reserve(obligations.size());
+  for (const auto& obligation : obligations)
+    children.push_back(obligation.child);
+  std::sort(children.begin(), children.end());
+  return std::adjacent_find(children.begin(), children.end()) ==
+         children.end();
 }
 
 // ValueInstance <-> ValueRecord coherence (P4-D). This is
@@ -241,18 +349,41 @@ isAggregateChildCleanupRegistryWellFormed(
 // Formation output is a PRE-PUBLICATION structural graph fragment and
 // is NOT required to satisfy this predicate; the runtime operations
 // (Copy / Move / cleanup retirement) require it.
+// F7-3I1: the internal uniqueness gate (the reference re-ran the O(V^2)
+// isValueRegistryWellFormed here) is established by this function itself
+// as an equal-adjacent check on the sorted scratch identity index --
+// exactly the same predicate, so malformed duplicate-value spans are
+// still rejected before any lookup, with no reliance on any external
+// caller having run QV3-01. Once uniqueness holds, each identity has at
+// most one record, so the binary-search typeOf below returns the same
+// record the reference linear first-match scan returned (first-match is
+// unobservable under uniqueness; duplicate spans never reach the
+// lookups). Index build O(V log V), lookups O((M + E) log V).
 [[nodiscard]] constexpr bool
 isAggregateValueRegistryCoherent(
     std::span<const ValueRecord> valueRegistry,
     std::span<const AggregateValueRecord> aggregateRegistry) {
-  if (!isValueRegistryWellFormed(valueRegistry))
-    return false;
-  const auto typeOf = [&valueRegistry](ValueInstanceId value)
+  std::vector<const ValueRecord*> byIdentity;
+  byIdentity.reserve(valueRegistry.size());
+  for (const auto& record : valueRegistry)
+    byIdentity.push_back(&record);
+  std::sort(byIdentity.begin(), byIdentity.end(),
+            [](const ValueRecord* a, const ValueRecord* b) {
+              return a->value < b->value;
+            });
+  for (std::size_t i = 1; i < byIdentity.size(); ++i)
+    if (byIdentity[i - 1]->value == byIdentity[i]->value)
+      return false; // the internal value-identity uniqueness gate
+  const auto typeOf = [&byIdentity](ValueInstanceId value)
       -> std::optional<SemanticType> {
-    for (const auto& record : valueRegistry)
-      if (record.value == value)
-        return record.type;
-    return std::nullopt;
+    const auto it = std::lower_bound(
+        byIdentity.begin(), byIdentity.end(), value,
+        [](const ValueRecord* record, ValueInstanceId sought) {
+          return record->value < sought;
+        });
+    if (it == byIdentity.end() || (*it)->value != value)
+      return std::nullopt;
+    return (*it)->type;
   };
   for (const auto& record : aggregateRegistry) {
     const auto parentType = typeOf(record.value);

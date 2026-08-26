@@ -191,17 +191,22 @@ private:
   std::vector<ValueInstanceId> identities_;
 };
 
+// ValueInstanceId uniqueness over an arbitrary span. F7-3I1: same
+// predicate as the reference pairwise scan -- a duplicate identity exists
+// iff two equal identities are adjacent after sorting a scratch copy
+// (totality of the StrongId ordering). No ordering, uniqueness, or
+// well-formedness property of the input span is assumed; the accept /
+// reject result is identical on every input, including adversarial ones.
 [[nodiscard]] constexpr bool
 isValueRegistryWellFormed(
     std::span<const ValueRecord> valueRegistry) {
-  for (std::size_t i = 0; i < valueRegistry.size(); ++i) {
-    for (std::size_t j = i + 1; j < valueRegistry.size(); ++j) {
-      if (valueRegistry[i].value == valueRegistry[j].value)
-        return false;
-    }
-  }
-
-  return true;
+  std::vector<ValueInstanceId> identities;
+  identities.reserve(valueRegistry.size());
+  for (const auto& record : valueRegistry)
+    identities.push_back(record.value);
+  std::sort(identities.begin(), identities.end());
+  return std::adjacent_find(identities.begin(), identities.end()) ==
+         identities.end();
 }
 
 [[nodiscard]] inline bool

@@ -556,6 +556,33 @@ buildPinnedCases(const Fixture &f) {
       OracleWorld{{floatValue(1), floatValue(1)}, {}, {}},
       PredicateBits{false, true, true, false, true, true});
 
+  // F7-3I1 sort-based algorithm: unique identities in deliberately
+  // scrambled (neither sorted nor publication) order must be accepted.
+  add("qv01/valid-unique-scrambled-order",
+      OracleWorld{{floatValue(7), floatValue(3), floatValue(9),
+                   floatValue(1), floatValue(5)},
+                  {},
+                  {}},
+      kAllTrue);
+
+  // Duplicate identities separated by many records (adjacency only
+  // appears after the sort).
+  add("qv01/duplicate-separated-by-many",
+      OracleWorld{{floatValue(10), floatValue(20), floatValue(30),
+                   floatValue(40), floatValue(50), floatValue(60),
+                   floatValue(70), floatValue(30)},
+                  {},
+                  {}},
+      PredicateBits{false, true, true, false, true, true});
+
+  // Duplicate identities at the two span ends.
+  add("qv01/duplicate-first-and-last",
+      OracleWorld{{floatValue(5), floatValue(1), floatValue(2),
+                   floatValue(3), floatValue(5)},
+                  {},
+                  {}},
+      PredicateBits{false, true, true, false, true, true});
+
   // ------------------------- QV3-02 -------------------------
   {
     auto world = f.flatWorld();
@@ -655,6 +682,168 @@ buildPinnedCases(const Fixture &f) {
         PredicateBits{true, false, true, true, true, false});
   }
 
+  {
+    // Duplicate parent identities separated by several valid records
+    // (adjacency only appears after the parent sort).
+    OracleWorld world{
+        {typedValue(100, positionType), floatValue(101), floatValue(102),
+         typedValue(110, stateType),
+         typedValue(111,
+                    SemanticType::builtin(BuiltinTypeKind::VectorFloat64)),
+         typedValue(120, innerType), floatValue(121), floatValue(131),
+         floatValue(132)},
+        {f.positionRecord(ValueInstanceId{100}, ValueInstanceId{101},
+                          ValueInstanceId{102}),
+         f.stateRecord(ValueInstanceId{110}, ValueInstanceId{111}),
+         AggregateValueRecord{ValueInstanceId{120}, innerType,
+                              {f.child(inner, 0, ValueInstanceId{121})}},
+         f.positionRecord(ValueInstanceId{100}, ValueInstanceId{131},
+                          ValueInstanceId{132})},
+        {}};
+    add("qv02/duplicate-parent-far-apart", std::move(world),
+        PredicateBits{true, false, true, true, true, true});
+  }
+
+  {
+    // Shared child (101) owned by two records at opposite span ends.
+    OracleWorld world{
+        {typedValue(100, positionType), floatValue(101), floatValue(102),
+         typedValue(110, stateType),
+         typedValue(111,
+                    SemanticType::builtin(BuiltinTypeKind::VectorFloat64)),
+         typedValue(120, innerType), floatValue(121),
+         typedValue(103, positionType), floatValue(104)},
+        {f.positionRecord(ValueInstanceId{100}, ValueInstanceId{101},
+                          ValueInstanceId{102}),
+         f.stateRecord(ValueInstanceId{110}, ValueInstanceId{111}),
+         AggregateValueRecord{ValueInstanceId{120}, innerType,
+                              {f.child(inner, 0, ValueInstanceId{121})}},
+         f.positionRecord(ValueInstanceId{103}, ValueInstanceId{101},
+                          ValueInstanceId{104})},
+        {}};
+    add("qv02/shared-child-far-apart", std::move(world),
+        PredicateBits{true, false, true, true, true, true});
+  }
+
+  {
+    // Long acyclic owner chain (8 links + terminal record). Nominal
+    // carriers keep QV3-03/QV3-04 green; the schema mismatch is confined
+    // to QV3-06. The coloring walk must accept the depth.
+    const auto outerInnerField = outer->fields[0].id;
+    const auto link = [&outerInnerField, &outerType,
+                       &semOuter](std::uint64_t from, std::uint64_t to) {
+      return AggregateValueRecord{
+          ValueInstanceId{from}, outerType,
+          {AggregateChildValue{outerInnerField, ValueInstanceId{to},
+                               outerType, semOuter}}};
+    };
+    OracleWorld world{{}, {}, {}};
+    for (std::uint64_t id = 400; id <= 408; ++id)
+      world.values.push_back(typedValue(id, outerType));
+    for (std::uint64_t id = 400; id <= 407; ++id)
+      world.graph.push_back(link(id, id + 1));
+    world.graph.push_back(
+        AggregateValueRecord{ValueInstanceId{408}, outerType, {}});
+    add("qv02/long-acyclic-owner-chain(qv06-rejects)", std::move(world),
+        PredicateBits{true, true, true, true, true, false});
+  }
+
+  {
+    // Several disjoint acyclic chains in one world (Outer-linked and
+    // Inner-linked); schema mismatches confined to QV3-06.
+    const auto outerInnerField = outer->fields[0].id;
+    const auto semInner = f.semanticsOf(innerType);
+    const auto innerField = inner->fields[0].id;
+    const auto linkOuter = [&outerInnerField, &outerType,
+                            &semOuter](std::uint64_t from,
+                                       std::uint64_t to) {
+      return AggregateValueRecord{
+          ValueInstanceId{from}, outerType,
+          {AggregateChildValue{outerInnerField, ValueInstanceId{to},
+                               outerType, semOuter}}};
+    };
+    const auto linkInner = [&innerField, &innerType,
+                            &semInner](std::uint64_t from,
+                                       std::uint64_t to) {
+      return AggregateValueRecord{
+          ValueInstanceId{from}, innerType,
+          {AggregateChildValue{innerField, ValueInstanceId{to}, innerType,
+                               semInner}}};
+    };
+    OracleWorld world{
+        {typedValue(500, outerType), typedValue(501, outerType),
+         typedValue(502, outerType), typedValue(510, innerType),
+         typedValue(511, innerType), typedValue(512, innerType)},
+        {linkOuter(500, 501), linkOuter(501, 502),
+         AggregateValueRecord{ValueInstanceId{502}, outerType, {}},
+         linkInner(510, 511), linkInner(511, 512),
+         AggregateValueRecord{ValueInstanceId{512}, innerType, {}}},
+        {}};
+    add("qv02/disjoint-acyclic-chains(qv06-rejects)", std::move(world),
+        PredicateBits{true, true, true, true, true, false});
+  }
+
+  {
+    // Owner cycle of length 5.
+    const auto outerInnerField = outer->fields[0].id;
+    const auto link = [&outerInnerField, &outerType,
+                       &semOuter](std::uint64_t from, std::uint64_t to) {
+      return AggregateValueRecord{
+          ValueInstanceId{from}, outerType,
+          {AggregateChildValue{outerInnerField, ValueInstanceId{to},
+                               outerType, semOuter}}};
+    };
+    OracleWorld world{
+        {typedValue(160, outerType), typedValue(161, outerType),
+         typedValue(162, outerType), typedValue(163, outerType),
+         typedValue(164, outerType)},
+        {link(160, 161), link(161, 162), link(162, 163), link(163, 164),
+         link(164, 160)},
+        {}};
+    add("qv02/five-node-owner-cycle", std::move(world),
+        PredicateBits{true, false, true, true, true, false});
+  }
+
+  {
+    // A 2-cycle alongside an unrelated fully valid nested tree: the
+    // cycle must be detected without the tree being misjudged.
+    const auto outerInnerField = outer->fields[0].id;
+    const auto link = [&outerInnerField, &outerType,
+                       &semOuter](std::uint64_t from, std::uint64_t to) {
+      return AggregateValueRecord{
+          ValueInstanceId{from}, outerType,
+          {AggregateChildValue{outerInnerField, ValueInstanceId{to},
+                               outerType, semOuter}}};
+    };
+    OracleWorld world{
+        {typedValue(160, outerType), typedValue(161, outerType),
+         typedValue(200, outerType), typedValue(201, innerType),
+         floatValue(202), floatValue(203)},
+        {link(160, 161), link(161, 160)},
+        {}};
+    const auto tree = f.outerRecords(ValueInstanceId{200},
+                                     ValueInstanceId{201},
+                                     ValueInstanceId{202},
+                                     ValueInstanceId{203});
+    world.graph.insert(world.graph.end(), tree.begin(), tree.end());
+    add("qv02/cycle-plus-unrelated-tree", std::move(world),
+        PredicateBits{true, false, true, true, true, false});
+  }
+
+  {
+    // The valid nested tree with registry order scrambled (inner record
+    // before its owner, values neither sorted nor publication order):
+    // every validator must still accept.
+    OracleWorld world{
+        {floatValue(202), typedValue(200, outerType), floatValue(203),
+         typedValue(201, innerType)},
+        f.outerRecords(ValueInstanceId{200}, ValueInstanceId{201},
+                       ValueInstanceId{202}, ValueInstanceId{203}),
+        {}};
+    std::swap(world.graph[0], world.graph[1]);
+    add("qv02/permuted-registry-order", std::move(world), kAllTrue);
+  }
+
   // ------------------------- QV3-03 -------------------------
   add("qv03/non-nominal-root",
       OracleWorld{{floatValue(150)},
@@ -710,6 +899,55 @@ buildPinnedCases(const Fixture &f) {
         PredicateBits{true, true, false, false, true, true});
   }
 
+  // ---------------- QV3-03 first-match hard regressions ----------------
+  // Malformed duplicate-parent worlds whose duplicate records carry
+  // DIFFERENT types. The reference linear scan sees the FIRST record in
+  // input order; the F7-3I1 sorted index must reproduce that choice in
+  // BOTH input orders. The duplicate parent itself trips QV3-02, and the
+  // type disagreement with the single ValueRecord trips QV3-04 the same
+  // way in both orders -- only the QV3-03 bit is order-sensitive.
+  const auto duplicateParentWorld =
+      [&f, outer, inner, outerType, innerType](bool matchingFirst) {
+        // A: Outer 200 -> (Inner 250, Float64 251); B1: Inner 250 ->
+        // Float64 252; B2: Position 250 -> (Float64 253, Float64 254).
+        AggregateValueRecord recordA{
+            ValueInstanceId{200}, outerType,
+            {f.child(outer, 0, ValueInstanceId{250}),
+             f.child(outer, 1, ValueInstanceId{251})}};
+        AggregateValueRecord recordB1{
+            ValueInstanceId{250}, innerType,
+            {f.child(inner, 0, ValueInstanceId{252})}};
+        AggregateValueRecord recordB2 =
+            f.positionRecord(ValueInstanceId{250}, ValueInstanceId{253},
+                             ValueInstanceId{254});
+        OracleWorld world{
+            {typedValue(200, outerType), typedValue(250, innerType),
+             floatValue(251), floatValue(252), floatValue(253),
+             floatValue(254)},
+            {},
+            {}};
+        if (matchingFirst) {
+          world.graph = {std::move(recordA), std::move(recordB1),
+                         std::move(recordB2)};
+        } else {
+          world.graph = {std::move(recordA), std::move(recordB2),
+                         std::move(recordB1)};
+        }
+        return world;
+      };
+
+  // First duplicate (Inner) matches the declared child carrier type:
+  // reference QV3-03 accepts; the fast index must not see the second.
+  add("qv03/duplicate-parent-first-match-accepts",
+      duplicateParentWorld(true),
+      PredicateBits{true, false, true, false, true, true});
+
+  // First duplicate (Position) does NOT match the declared child carrier
+  // type: reference QV3-03 rejects even though the second record matches.
+  add("qv03/duplicate-parent-first-match-rejects",
+      duplicateParentWorld(false),
+      PredicateBits{true, false, false, false, true, true});
+
   // ------------------------- QV3-04 -------------------------
   {
     auto world = f.flatWorld();
@@ -748,6 +986,75 @@ buildPinnedCases(const Fixture &f) {
         PredicateBits{true, true, true, false, true, true});
   }
 
+  // F7-3I1 binary-search lookups: coherent flat world with the
+  // ValueRecords in neither sorted nor publication order.
+  add("qv04/unsorted-value-records",
+      OracleWorld{{floatValue(102), floatValue(101),
+                   typedValue(100, positionType)},
+                  {f.positionRecord(ValueInstanceId{100},
+                                    ValueInstanceId{101},
+                                    ValueInstanceId{102})},
+                  {}},
+      kAllTrue);
+
+  {
+    // Duplicate ValueRecord at the far end of a larger registry: the
+    // internal uniqueness gate must still reject before any lookup.
+    OracleWorld world{
+        {typedValue(100, positionType), floatValue(101), floatValue(102),
+         typedValue(110, stateType),
+         typedValue(111,
+                    SemanticType::builtin(BuiltinTypeKind::VectorFloat64))},
+        {f.positionRecord(ValueInstanceId{100}, ValueInstanceId{101},
+                          ValueInstanceId{102}),
+         f.stateRecord(ValueInstanceId{110}, ValueInstanceId{111})},
+        {AggregateChildCleanupObligation{ValueInstanceId{111},
+                                         ValueInstanceId{110}, true}}};
+    world.values.push_back(floatValue(101)); // duplicate at the far end
+    add("qv04/duplicate-value-record-far-apart", std::move(world),
+        PredicateBits{false, true, true, false, true, true});
+  }
+
+  {
+    // Missing ValueRecord for the parent of the LAST record.
+    OracleWorld world{
+        {typedValue(100, positionType), floatValue(101), floatValue(102),
+         floatValue(111)},
+        {f.positionRecord(ValueInstanceId{100}, ValueInstanceId{101},
+                          ValueInstanceId{102}),
+         AggregateValueRecord{ValueInstanceId{110}, innerType,
+                              {f.child(inner, 0, ValueInstanceId{111})}}},
+        {}};
+    add("qv04/missing-parent-at-end", std::move(world),
+        PredicateBits{true, true, true, false, true, true});
+  }
+
+  {
+    // Missing ValueRecord for the child of the LAST record.
+    OracleWorld world{
+        {typedValue(100, positionType), floatValue(101), floatValue(102),
+         typedValue(110, stateType)},
+        {f.positionRecord(ValueInstanceId{100}, ValueInstanceId{101},
+                          ValueInstanceId{102}),
+         f.stateRecord(ValueInstanceId{110}, ValueInstanceId{111})},
+        {AggregateChildCleanupObligation{ValueInstanceId{111},
+                                         ValueInstanceId{110}, true}}};
+    add("qv04/missing-child-of-last-record", std::move(world),
+        PredicateBits{true, true, true, false, true, true});
+  }
+
+  {
+    // Wrong ValueRecord type under an arbitrary registry ordering.
+    OracleWorld world{
+        {floatValue(102), typedValue(101, intType),
+         typedValue(100, positionType)},
+        {f.positionRecord(ValueInstanceId{100}, ValueInstanceId{101},
+                          ValueInstanceId{102})},
+        {}};
+    add("qv04/wrong-type-under-scrambled-order", std::move(world),
+        PredicateBits{true, true, true, false, true, true});
+  }
+
   // ------------------------- QV3-05 -------------------------
   {
     OracleWorld world{
@@ -761,6 +1068,52 @@ buildPinnedCases(const Fixture &f) {
                                          ValueInstanceId{110}, true}}};
     add("qv05/duplicate-child-cleanup-obligation", std::move(world),
         PredicateBits{true, true, true, true, false, true});
+  }
+
+  {
+    // Three cleanup-bearing aggregates; duplicate obligation for child
+    // 111 separated by two other obligations (adjacent only after the
+    // sort).
+    const auto vectorType =
+        SemanticType::builtin(BuiltinTypeKind::VectorFloat64);
+    OracleWorld world{
+        {typedValue(110, stateType), typedValue(111, vectorType),
+         typedValue(120, stateType), typedValue(121, vectorType),
+         typedValue(130, stateType), typedValue(131, vectorType)},
+        {f.stateRecord(ValueInstanceId{110}, ValueInstanceId{111}),
+         f.stateRecord(ValueInstanceId{120}, ValueInstanceId{121}),
+         f.stateRecord(ValueInstanceId{130}, ValueInstanceId{131})},
+        {AggregateChildCleanupObligation{ValueInstanceId{111},
+                                         ValueInstanceId{110}, true},
+         AggregateChildCleanupObligation{ValueInstanceId{121},
+                                         ValueInstanceId{120}, true},
+         AggregateChildCleanupObligation{ValueInstanceId{131},
+                                         ValueInstanceId{130}, true},
+         AggregateChildCleanupObligation{ValueInstanceId{111},
+                                         ValueInstanceId{110}, true}}};
+    add("qv05/duplicate-cleanup-far-apart", std::move(world),
+        PredicateBits{true, true, true, true, false, true});
+  }
+
+  {
+    // The same three-aggregate world with a valid ledger in scrambled
+    // (non-publication) order.
+    const auto vectorType =
+        SemanticType::builtin(BuiltinTypeKind::VectorFloat64);
+    OracleWorld world{
+        {typedValue(110, stateType), typedValue(111, vectorType),
+         typedValue(120, stateType), typedValue(121, vectorType),
+         typedValue(130, stateType), typedValue(131, vectorType)},
+        {f.stateRecord(ValueInstanceId{110}, ValueInstanceId{111}),
+         f.stateRecord(ValueInstanceId{120}, ValueInstanceId{121}),
+         f.stateRecord(ValueInstanceId{130}, ValueInstanceId{131})},
+        {AggregateChildCleanupObligation{ValueInstanceId{131},
+                                         ValueInstanceId{130}, true},
+         AggregateChildCleanupObligation{ValueInstanceId{111},
+                                         ValueInstanceId{110}, true},
+         AggregateChildCleanupObligation{ValueInstanceId{121},
+                                         ValueInstanceId{120}, true}}};
+    add("qv05/scrambled-valid-ledger", std::move(world), kAllTrue);
   }
 
   // ------------------------- QV3-06 -------------------------
@@ -1218,13 +1571,19 @@ int main() {
   ok &= foreignAndInvalidDescriptorCases(fixture);
 
   // Deterministic random differential runs (fixed seeds; several
-  // independent streams).
+  // independent streams). F7-3I1 raised the coverage from 3 x 1200 to
+  // 5 x 2400 = 12000 generated worlds (72000 predicate comparisons);
+  // the focused suite remains far below one second in Debug.
   std::uint64_t randomComparisons = 0;
-  ok &= randomDifferential(fixture, 0xF73001ULL, 1200,
+  ok &= randomDifferential(fixture, 0xF73001ULL, 2400,
                            randomComparisons);
-  ok &= randomDifferential(fixture, 0xF73002ULL, 1200,
+  ok &= randomDifferential(fixture, 0xF73002ULL, 2400,
                            randomComparisons);
-  ok &= randomDifferential(fixture, 0xF73003ULL, 1200,
+  ok &= randomDifferential(fixture, 0xF73003ULL, 2400,
+                           randomComparisons);
+  ok &= randomDifferential(fixture, 0xF73011ULL, 2400,
+                           randomComparisons);
+  ok &= randomDifferential(fixture, 0xF73012ULL, 2400,
                            randomComparisons);
 
   if (!ok || failureCount != 0) {
