@@ -1544,6 +1544,9 @@ private:
                                           Frame &frame) {
     if (tool::PerfDetail::enabled())
       ++tool::PerfDetail::resultFieldAccesses;
+    tool::PerfDetail::countPass(tool::PerfDetail::fieldAccessesContract,
+                                tool::PerfDetail::fieldAccessesProduction,
+                                tool::PerfDetail::fieldAccessesOther, 1);
     Effect result;
     result.normalReachable = reachable;
     const auto fail = [&]() {
@@ -2335,6 +2338,13 @@ private:
     tool::PerfDetail::countPass(tool::PerfDetail::analysisFunctionRunsContract,
                                 tool::PerfDetail::analysisFunctionRunsProduction,
                                 tool::PerfDetail::analysisFunctionRunsOther, 1);
+    // F7-4R1: per-function wall time, emitted per pass for the
+    // dual-analysis distribution comparison. Manual snapshots (not the
+    // RAII Timer) because the emission happens before this scope ends.
+    const auto functionStart =
+        tool::PerfDetail::enabled()
+            ? std::optional{std::chrono::steady_clock::now()}
+            : std::nullopt;
     const auto nodesBefore = tool::PerfDetail::resultNodeVisits;
     const auto outputIndex = functions_.size();
     functions_.emplace_back();
@@ -2475,10 +2485,34 @@ private:
                                      frame.values.size(),
                                      std::move(frame.provenance),
                                      std::move(frame.callEffects)};
-    if (tool::PerfDetail::enabled())
+    if (tool::PerfDetail::enabled()) {
       tool::PerfDetail::emitFunction(
           "result", frame.lexicalCallable.value(), "nodes",
           tool::PerfDetail::resultNodeVisits - nodesBefore);
+      // F7-4R1: per-function time, tagged by analysis pass.
+      std::string_view component = "result_ns";
+      switch (tool::PerfDetail::currentAnalysisPass) {
+      case tool::PerfDetail::AnalysisPass::contractFormation:
+        component = "result_ns_contract";
+        break;
+      case tool::PerfDetail::AnalysisPass::resultProduction:
+        component = "result_ns_production";
+        break;
+      case tool::PerfDetail::AnalysisPass::none:
+        break;
+      }
+      tool::PerfDetail::emitFunction(component, frame.lexicalCallable.value(),
+                                     "ns",
+                                     functionStart.has_value()
+                                         ? static_cast<std::uint64_t>(
+                                               std::chrono::duration_cast<
+                                                   std::chrono::nanoseconds>(
+                                                   std::chrono::
+                                                       steady_clock::now() -
+                                                   *functionStart)
+                                                   .count())
+                                         : 0);
+    }
   }
 
   void diagnoseExpectation(
@@ -2841,6 +2875,9 @@ private:
                                    bool reachable, Frame &frame) {
     if (tool::PerfDetail::enabled())
       ++tool::PerfDetail::resultNodeVisits;
+    // F7-4R1: per-pass node-kind evidence (pass-routed; no-op when
+    // disabled).
+    tool::PerfDetail::countNodeKind(static_cast<std::size_t>(node.kind));
     switch (node.kind) {
     case SourceSyntaxKind::Sequence:
       return analyzeSequence(node, demanded, reachable, frame);
@@ -3460,6 +3497,15 @@ private:
                                               const TypedValue &value,
                                               SourceSpan span, Frame &frame) {
     tool::PerfDetail::Timer assignTimer(tool::PerfDetail::resultAssignNs);
+    // F7-4R1: pass-routed assignment evidence for the dual-analysis
+    // reuse study.
+    tool::PerfDetail::countPass(tool::PerfDetail::assignmentCallsContract,
+                                tool::PerfDetail::assignmentCallsProduction,
+                                tool::PerfDetail::assignmentCallsOther, 1);
+    tool::PerfDetail::PassTimer assignPassTimer(
+        tool::PerfDetail::assignmentNsContract,
+        tool::PerfDetail::assignmentNsProduction,
+        tool::PerfDetail::assignmentNsOther);
     if (value.type.kind != FunctionResultValueTypeKind::Mvm ||
         !value.sourceBinding.has_value() || !value.sourceValue.has_value()) {
       addDiagnostic(frame, SourceDiagnosticKind::AssignmentTransferUnavailable,
@@ -5273,6 +5319,9 @@ private:
                                    bool reachable, Frame &frame) {
     if (tool::PerfDetail::enabled())
       ++tool::PerfDetail::resultCallSites;
+    tool::PerfDetail::countPass(tool::PerfDetail::callSitesContract,
+                                tool::PerfDetail::callSitesProduction,
+                                tool::PerfDetail::callSitesOther, 1);
     tool::PerfDetail::Timer callTimer(tool::PerfDetail::resultCallNs);
     // Phase 5B.1-A + 5B.2: the ONE shared zero-clause classification
     // is authoritative for call RESULT semantics. ZeroFieldConstruction

@@ -2,6 +2,7 @@
 #define DUALJ_TOOL_PERFDETAIL_H
 
 #include <chrono>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -322,6 +323,50 @@ public:
   static inline std::uint64_t resultFieldWorldScanNs = 0;
   static inline std::uint64_t resultFieldChildWorldExamined = 0;
 
+  // -------------------------------------------------------------------
+  // F7-4R1 dual-analysis reuse research: per-pass operation-class
+  // evidence. Node-kind visits are indexed by
+  // static_cast<std::size_t>(SourceSyntaxKind) at the Source-layer call
+  // site (PerfDetail deliberately does not know the enum); ordinals >=
+  // 64 fold into the "other" counter.
+  // -------------------------------------------------------------------
+  static inline std::array<std::uint64_t, 64> nodeKindVisitsContract{};
+  static inline std::array<std::uint64_t, 64> nodeKindVisitsProduction{};
+  static inline std::uint64_t nodeKindVisitsOther = 0;
+
+  static void countNodeKind(std::size_t kindOrdinal) {
+    if (!enabled())
+      return;
+    switch (currentAnalysisPass) {
+    case AnalysisPass::contractFormation:
+      if (kindOrdinal < nodeKindVisitsContract.size())
+        ++nodeKindVisitsContract[kindOrdinal];
+      return;
+    case AnalysisPass::resultProduction:
+      if (kindOrdinal < nodeKindVisitsProduction.size())
+        ++nodeKindVisitsProduction[kindOrdinal];
+      return;
+    case AnalysisPass::none:
+      ++nodeKindVisitsOther;
+      return;
+    }
+  }
+
+  // Pass-routed operation counters (globals above already keep the
+  // combined totals).
+  static inline std::uint64_t callSitesContract = 0;
+  static inline std::uint64_t callSitesProduction = 0;
+  static inline std::uint64_t callSitesOther = 0;
+  static inline std::uint64_t assignmentCallsContract = 0;
+  static inline std::uint64_t assignmentCallsProduction = 0;
+  static inline std::uint64_t assignmentCallsOther = 0;
+  static inline std::uint64_t assignmentNsContract = 0;
+  static inline std::uint64_t assignmentNsProduction = 0;
+  static inline std::uint64_t assignmentNsOther = 0;
+  static inline std::uint64_t fieldAccessesContract = 0;
+  static inline std::uint64_t fieldAccessesProduction = 0;
+  static inline std::uint64_t fieldAccessesOther = 0;
+
   static void emitSummary() {
     if (!enabled())
       return;
@@ -419,6 +464,28 @@ public:
     emit("indexed_value_merged_elements", indexedValueMergedElements);
     emit("result_field_world_scan_ns", resultFieldWorldScanNs);
     emit("result_field_child_world_examined", resultFieldChildWorldExamined);
+    emit("call_sites_contract", callSitesContract);
+    emit("call_sites_production", callSitesProduction);
+    emit("call_sites_other", callSitesOther);
+    emit("assignment_calls_contract", assignmentCallsContract);
+    emit("assignment_calls_production", assignmentCallsProduction);
+    emit("assignment_calls_other", assignmentCallsOther);
+    emit("assignment_ns_contract", assignmentNsContract);
+    emit("assignment_ns_production", assignmentNsProduction);
+    emit("assignment_ns_other", assignmentNsOther);
+    emit("field_accesses_contract", fieldAccessesContract);
+    emit("field_accesses_production", fieldAccessesProduction);
+    emit("field_accesses_other", fieldAccessesOther);
+    emit("node_kind_visits_other", nodeKindVisitsOther);
+    for (std::size_t kind = 0; kind < nodeKindVisitsContract.size();
+         ++kind) {
+      if (nodeKindVisitsContract[kind] != 0)
+        emitFunction("nodekind_contract", kind, "visits",
+                     nodeKindVisitsContract[kind]);
+      if (nodeKindVisitsProduction[kind] != 0)
+        emitFunction("nodekind_production", kind, "visits",
+                     nodeKindVisitsProduction[kind]);
+    }
   }
 };
 
