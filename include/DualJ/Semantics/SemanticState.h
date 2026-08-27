@@ -2,14 +2,17 @@
 #define DUALJ_SEMANTICS_SEMANTICSTATE_H
 
 #include "DualJ/Semantics/SemanticTypes.h"
+#include "DualJ/Tool/PerfDetail.h"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdlib>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <span>
+#include <type_traits>
 #include <variant>
 #include <vector>
 
@@ -130,6 +133,7 @@ public:
       return false;
     records_.push_back(record);
     identities_.insert(position, record.value);
+    appendResearchShadow(record, records_.size() - 1);
     return true;
   }
 
@@ -158,8 +162,11 @@ public:
     merged.reserve(identities_.size() + additions.size());
     std::merge(identities_.begin(), identities_.end(), additions.begin(),
                additions.end(), std::back_inserter(merged));
+    const std::size_t firstOrdinal = records_.size();
     records_.insert(records_.end(), appended.begin(), appended.end());
     identities_ = std::move(merged);
+    for (std::size_t index = 0; index < appended.size(); ++index)
+      appendResearchShadow(appended[index], firstOrdinal + index);
     return true;
   }
 
@@ -171,6 +178,24 @@ public:
 
   [[nodiscard]] bool contains(ValueInstanceId value) const {
     return std::binary_search(identities_.begin(), identities_.end(), value);
+  }
+
+  // F7-5R1 only: a dense ValueInstanceId -> canonical registry ordinal
+  // shadow. It is absent unless DUALJ_RS009_RESEARCH is enabled and is never
+  // consulted by semantic mutation. max(size_t) denotes a consumed-but-not-
+  // published ID hole; vector reallocation cannot invalidate an ordinal.
+  [[nodiscard]] std::optional<std::size_t>
+  researchShadowOrdinal(ValueInstanceId value) const {
+    if (!tool::PerfDetail::rs009ResearchEnabled())
+      return std::nullopt;
+    const auto raw = value.value();
+    if (raw >= researchOrdinalByValue_.size())
+      return std::nullopt;
+    const auto ordinal = researchOrdinalByValue_[raw];
+    if (ordinal == noOrdinal || ordinal >= records_.size() ||
+        records_[ordinal].value != value)
+      return std::nullopt;
+    return ordinal;
   }
 
   [[nodiscard]] std::span<const ValueRecord> records() const {
@@ -187,9 +212,105 @@ public:
   [[nodiscard]] const_iterator end() const { return records_.end(); }
 
 private:
+  void appendResearchShadow(const ValueRecord& record, std::size_t ordinal) {
+    if (!tool::PerfDetail::rs009ResearchEnabled())
+      return;
+    const auto start = std::chrono::steady_clock::now();
+    const auto raw = record.value.value();
+    if (raw > researchOrdinalByValue_.max_size() - 1)
+      std::abort();
+    if (researchOrdinalByValue_.size() <= raw)
+      researchOrdinalByValue_.resize(static_cast<std::size_t>(raw + 1),
+                                     noOrdinal);
+    if (researchOrdinalByValue_[raw] != noOrdinal)
+      std::abort();
+    researchOrdinalByValue_[raw] = ordinal;
+    ++researchShadowPopulated_;
+    const auto elapsed =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - start)
+            .count();
+    tool::PerfDetail::observeRs009ShadowInsertion(
+        researchOrdinalByValue_.capacity(), researchShadowPopulated_, elapsed);
+  }
+
+  static constexpr std::size_t noOrdinal =
+      std::numeric_limits<std::size_t>::max();
   std::vector<ValueRecord> records_;
   std::vector<ValueInstanceId> identities_;
+  std::vector<std::size_t> researchOrdinalByValue_;
+  std::size_t researchShadowPopulated_ = 0;
 };
+
+struct LocatedValueRecord {
+  ValueRecord record;
+  std::size_t ordinal;
+};
+
+// The current production lookup remains this exact canonical-order linear
+// scan. For an IndexedValueRegistry only, R1 measures the loop and compares
+// its result with the opt-in derived dense ordinal shadow. The returned value
+// is always copied from the linear result; shadow data cannot affect success,
+// failure, diagnostics, cleanup, provenance, or mutation.
+[[nodiscard]] inline std::optional<LocatedValueRecord>
+findValueRecordLinearForScalarOverwrite(
+    const IndexedValueRegistry& valueRegistry, ValueInstanceId sought,
+    tool::PerfDetail::Rs009LookupKind kind) {
+  const bool observe = tool::PerfDetail::rs009LookupScopeActive();
+  const auto start = observe ? std::chrono::steady_clock::now()
+                             : std::chrono::steady_clock::time_point{};
+  std::uint64_t examined = 0;
+  std::optional<LocatedValueRecord> linear;
+  const auto records = valueRegistry.records();
+  for (std::size_t ordinal = 0; ordinal < records.size(); ++ordinal) {
+    ++examined;
+    if (records[ordinal].value == sought) {
+      linear = LocatedValueRecord{records[ordinal], ordinal};
+      break;
+    }
+  }
+  if (observe) {
+    const auto linearElapsed =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - start)
+            .count();
+    const auto shadowStart = std::chrono::steady_clock::now();
+    const auto shadow = valueRegistry.researchShadowOrdinal(sought);
+    const auto shadowElapsed =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - shadowStart)
+            .count();
+    tool::PerfDetail::observeRs009Lookup(
+        kind, records.size(), examined, linearElapsed,
+        linear.has_value()
+            ? std::optional<std::size_t>{linear->ordinal}
+            : std::nullopt,
+        shadow, shadowElapsed);
+  }
+  return linear;
+}
+
+template <typename ValueRegistry>
+[[nodiscard]] constexpr std::optional<ValueRecord>
+findValueRecordForScalarOverwrite(
+    const ValueRegistry& valueRegistry, ValueInstanceId sought,
+    tool::PerfDetail::Rs009LookupKind kind) {
+  if constexpr (std::is_same_v<std::remove_cvref_t<ValueRegistry>,
+                               IndexedValueRegistry>) {
+    const auto located =
+        findValueRecordLinearForScalarOverwrite(valueRegistry, sought, kind);
+    if (!located.has_value())
+      return std::nullopt;
+    return located->record;
+  } else {
+    // Generic/adversarial registries retain the original constexpr scan and
+    // are not claimed as Frame-lifecycle shadow evidence.
+    for (const auto& record : valueRegistry)
+      if (record.value == sought)
+        return record;
+    return std::nullopt;
+  }
+}
 
 // ValueInstanceId uniqueness over an arbitrary span. F7-3I1: same
 // predicate as the reference pairwise scan -- a duplicate identity exists
@@ -275,19 +396,10 @@ copyAssignIntoUninitialized(const ValueRegistry& valueRegistry,
   if (!sourceValue.has_value())
     return std::nullopt;
 
-  bool sourceRecordFound = false;
-  for (const auto& record : valueRegistry) {
-    if (record.value != *sourceValue)
-      continue;
-
-    if (record.type != source.type)
-      return std::nullopt;
-
-    sourceRecordFound = true;
-    break;
-  }
-
-  if (!sourceRecordFound)
+  const auto sourceRecord = findValueRecordForScalarOverwrite(
+      valueRegistry, *sourceValue,
+      tool::PerfDetail::Rs009LookupKind::sourceValue);
+  if (!sourceRecord.has_value() || sourceRecord->type != source.type)
     return std::nullopt;
 
   if (!isFreshValueInstanceId(valueRegistry, freshValue))
@@ -352,19 +464,10 @@ moveBindingIdentityIntoUninitialized(
   if (!sourceValue.has_value())
     return std::nullopt;
 
-  bool sourceRecordFound = false;
-  for (const auto& record : valueRegistry) {
-    if (record.value != *sourceValue)
-      continue;
-
-    if (record.type != source.type)
-      return std::nullopt;
-
-    sourceRecordFound = true;
-    break;
-  }
-
-  if (!sourceRecordFound)
+  const auto sourceRecord = findValueRecordForScalarOverwrite(
+      valueRegistry, *sourceValue,
+      tool::PerfDetail::Rs009LookupKind::sourceValue);
+  if (!sourceRecord.has_value() || sourceRecord->type != source.type)
     return std::nullopt;
 
   return MoveBindingResult{
@@ -530,19 +633,10 @@ retireOldDestinationForOverwrite(
   if (!overwrittenValue.has_value())
     return std::nullopt;
 
-  bool valueRecordFound = false;
-  for (const auto& record : valueRegistry) {
-    if (record.value != *overwrittenValue)
-      continue;
-
-    if (record.type != destination.type)
-      return std::nullopt;
-
-    valueRecordFound = true;
-    break;
-  }
-
-  if (!valueRecordFound)
+  const auto valueRecord = findValueRecordForScalarOverwrite(
+      valueRegistry, *overwrittenValue,
+      tool::PerfDetail::Rs009LookupKind::retireDestination);
+  if (!valueRecord.has_value() || valueRecord->type != destination.type)
     return std::nullopt;
 
   const auto retiredDestination =
@@ -784,19 +878,11 @@ stageVectorSelfAssignment(
   if (!value.has_value())
     return std::nullopt;
 
-  bool matchingValueRecord = false;
-  for (const auto& record : valueRegistry) {
-    if (record.value != *value)
-      continue;
-
-    if (record.type != binding.type)
-      return std::nullopt;
-
-    matchingValueRecord = true;
-    break;
-  }
-
-  if (!matchingValueRecord)
+  const auto matchingValueRecord = findValueRecordForScalarOverwrite(
+      valueRegistry, *value,
+      tool::PerfDetail::Rs009LookupKind::selfStage);
+  if (!matchingValueRecord.has_value() ||
+      matchingValueRecord->type != binding.type)
     return std::nullopt;
 
   for (const auto& obligation : cleanupRegistry) {
@@ -865,19 +951,11 @@ reinstallVectorSelfAssignmentFromStaging(
       !reinstallSemantics->requiresCleanup)
     return std::nullopt;
 
-  bool matchingValueRecord = false;
-  for (const auto& record : valueRegistry) {
-    if (record.value != stagedValue)
-      continue;
-
-    if (record.type != binding.type)
-      return std::nullopt;
-
-    matchingValueRecord = true;
-    break;
-  }
-
-  if (!matchingValueRecord)
+  const auto matchingValueRecord = findValueRecordForScalarOverwrite(
+      valueRegistry, stagedValue,
+      tool::PerfDetail::Rs009LookupKind::selfReinstall);
+  if (!matchingValueRecord.has_value() ||
+      matchingValueRecord->type != binding.type)
     return std::nullopt;
 
   for (const auto& obligation : cleanupRegistry) {

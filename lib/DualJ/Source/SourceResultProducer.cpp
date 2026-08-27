@@ -3565,6 +3565,7 @@ private:
                                               const TypedValue &value,
                                               SourceSpan span, Frame &frame) {
     tool::PerfDetail::Timer assignTimer(tool::PerfDetail::resultAssignNs);
+    tool::PerfDetail::Rs009ScalarOverwriteTimer rs009AssignmentTimer;
     // F7-4R1: pass-routed assignment evidence for the dual-analysis
     // reuse study.
     tool::PerfDetail::countPass(tool::PerfDetail::assignmentCallsContract,
@@ -3859,6 +3860,8 @@ private:
         *destinationPosition = destination;
       return true;
     }
+    if (destination.fact.init == InitState::Initialized)
+      rs009AssignmentTimer.mark();
     if (source.binding == destination.fact.binding) {
       if (mode == AssignmentMode::Copy) {
         const auto copied = selfAssignCopyWithFreshValue(

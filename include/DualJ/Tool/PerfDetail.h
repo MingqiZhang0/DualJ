@@ -1,8 +1,9 @@
 #ifndef DUALJ_TOOL_PERFDETAIL_H
 #define DUALJ_TOOL_PERFDETAIL_H
 
-#include <chrono>
 #include <array>
+#include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -31,6 +32,18 @@ public:
     static const bool value = [] {
       const char *raw = std::getenv("DUALJ_PERF_DETAIL");
       return raw != nullptr && raw[0] != '\0' && raw[0] != '0';
+    }();
+    return value;
+  }
+
+  // F7-5R1 RS-009 research is separately opt-in so ordinary
+  // DUALJ_PERF_DETAIL attribution does not pay for a shadow registry index.
+  // The shadow is differential evidence only: production semantics continue
+  // to consume the authoritative linear result.
+  [[nodiscard]] static bool rs009ResearchEnabled() {
+    static const bool value = [] {
+      const char *raw = std::getenv("DUALJ_RS009_RESEARCH");
+      return enabled() && raw != nullptr && raw[0] != '\0' && raw[0] != '0';
     }();
     return value;
   }
@@ -67,6 +80,129 @@ public:
     std::uint64_t &accumulator_;
     std::optional<std::chrono::steady_clock::time_point> start_;
   };
+
+  enum class Rs009LookupKind : std::size_t {
+    retireDestination,
+    sourceValue,
+    selfStage,
+    selfReinstall,
+    count,
+  };
+
+  // Times applyCanonicalAssignment from entry, but commits the sample only
+  // after the caller proves this is a non-aggregate overwrite of an
+  // initialized destination. Marking also scopes the exact ValueRecord scans
+  // below; nested semantic kernels remain authoritative and unchanged.
+  class Rs009ScalarOverwriteTimer {
+  public:
+    Rs009ScalarOverwriteTimer() {
+      if (rs009ResearchEnabled())
+        start_.emplace(std::chrono::steady_clock::now());
+    }
+    Rs009ScalarOverwriteTimer(const Rs009ScalarOverwriteTimer &) = delete;
+    Rs009ScalarOverwriteTimer &
+    operator=(const Rs009ScalarOverwriteTimer &) = delete;
+    ~Rs009ScalarOverwriteTimer() {
+      if (!marked_)
+        return;
+      --rs009LookupScopeDepth;
+      rs009ScalarOverwriteNs +=
+          std::chrono::duration_cast<std::chrono::nanoseconds>(
+              std::chrono::steady_clock::now() - *start_)
+              .count();
+    }
+
+    void mark() {
+      if (!start_.has_value() || marked_)
+        return;
+      marked_ = true;
+      ++rs009ScalarOverwrites;
+      ++rs009LookupScopeDepth;
+    }
+
+  private:
+    std::optional<std::chrono::steady_clock::time_point> start_;
+    bool marked_ = false;
+  };
+
+  [[nodiscard]] static bool rs009LookupScopeActive() {
+    return rs009ResearchEnabled() && rs009LookupScopeDepth != 0;
+  }
+
+  static void observeRs009Lookup(
+      Rs009LookupKind kind, std::uint64_t registrySize,
+      std::uint64_t examined, std::uint64_t elapsedNs,
+      std::optional<std::size_t> linearOrdinal,
+      std::optional<std::size_t> shadowOrdinal,
+      std::uint64_t shadowLookupNs) {
+    if (!rs009LookupScopeActive())
+      return;
+    const auto slot = static_cast<std::size_t>(kind);
+    ++rs009RegistryLookups;
+    rs009RecordsExamined += examined;
+    rs009LookupNs += elapsedNs;
+    rs009ShadowLookupNs += shadowLookupNs;
+    rs009RegistrySizeSum += registrySize;
+    rs009MaxRecordsExamined =
+        std::max(rs009MaxRecordsExamined, examined);
+    rs009MaxRegistrySize = std::max(rs009MaxRegistrySize, registrySize);
+    ++rs009LookupCallsByKind[slot];
+    rs009LookupExaminedByKind[slot] += examined;
+    rs009LookupNsByKind[slot] += elapsedNs;
+    if (examined <= 8)
+      ++rs009ScanHistogram[0];
+    else if (examined <= 32)
+      ++rs009ScanHistogram[1];
+    else if (examined <= 128)
+      ++rs009ScanHistogram[2];
+    else if (examined <= 512)
+      ++rs009ScanHistogram[3];
+    else
+      ++rs009ScanHistogram[4];
+    ++rs009ShadowComparisons;
+    if (linearOrdinal.has_value())
+      ++rs009LinearFound;
+    if (shadowOrdinal.has_value())
+      ++rs009ShadowFound;
+    if (linearOrdinal != shadowOrdinal) {
+      ++rs009ShadowMismatches;
+      std::abort(); // opt-in research differential invariant violation
+    }
+  }
+
+  static void observeRs009ShadowInsertion(std::uint64_t capacity,
+                                          std::uint64_t populated,
+                                          std::uint64_t elapsedNs) {
+    if (!rs009ResearchEnabled())
+      return;
+    rs009ShadowCapacityMax = std::max(rs009ShadowCapacityMax, capacity);
+    rs009ShadowPopulatedMax = std::max(rs009ShadowPopulatedMax, populated);
+    ++rs009ShadowInsertions;
+    rs009ShadowMaintenanceNs += elapsedNs;
+  }
+
+  static inline std::uint64_t rs009LookupScopeDepth = 0;
+  static inline std::uint64_t rs009ScalarOverwrites = 0;
+  static inline std::uint64_t rs009ScalarOverwriteNs = 0;
+  static inline std::uint64_t rs009RegistryLookups = 0;
+  static inline std::uint64_t rs009RecordsExamined = 0;
+  static inline std::uint64_t rs009MaxRecordsExamined = 0;
+  static inline std::uint64_t rs009RegistrySizeSum = 0;
+  static inline std::uint64_t rs009MaxRegistrySize = 0;
+  static inline std::uint64_t rs009LookupNs = 0;
+  static inline std::uint64_t rs009ShadowLookupNs = 0;
+  static inline std::uint64_t rs009ShadowComparisons = 0;
+  static inline std::uint64_t rs009ShadowMismatches = 0;
+  static inline std::uint64_t rs009LinearFound = 0;
+  static inline std::uint64_t rs009ShadowFound = 0;
+  static inline std::uint64_t rs009ShadowCapacityMax = 0;
+  static inline std::uint64_t rs009ShadowPopulatedMax = 0;
+  static inline std::uint64_t rs009ShadowInsertions = 0;
+  static inline std::uint64_t rs009ShadowMaintenanceNs = 0;
+  static inline std::array<std::uint64_t, 4> rs009LookupCallsByKind{};
+  static inline std::array<std::uint64_t, 4> rs009LookupExaminedByKind{};
+  static inline std::array<std::uint64_t, 4> rs009LookupNsByKind{};
+  static inline std::array<std::uint64_t, 5> rs009ScanHistogram{};
 
   // Contract formation (formSourceCallableContracts).
   static inline std::uint64_t contractFunctions = 0;
@@ -473,6 +609,40 @@ public:
     emit("assignment_ns_contract", assignmentNsContract);
     emit("assignment_ns_production", assignmentNsProduction);
     emit("assignment_ns_other", assignmentNsOther);
+    emit("rs009_scalar_overwrites", rs009ScalarOverwrites);
+    emit("rs009_scalar_overwrite_ns", rs009ScalarOverwriteNs);
+    emit("rs009_registry_lookups", rs009RegistryLookups);
+    emit("rs009_records_examined", rs009RecordsExamined);
+    emit("rs009_max_records_examined", rs009MaxRecordsExamined);
+    emit("rs009_registry_size_sum", rs009RegistrySizeSum);
+    emit("rs009_max_registry_size", rs009MaxRegistrySize);
+    emit("rs009_lookup_ns", rs009LookupNs);
+    emit("rs009_shadow_lookup_ns", rs009ShadowLookupNs);
+    emit("rs009_shadow_comparisons", rs009ShadowComparisons);
+    emit("rs009_shadow_mismatches", rs009ShadowMismatches);
+    emit("rs009_linear_found", rs009LinearFound);
+    emit("rs009_shadow_found", rs009ShadowFound);
+    emit("rs009_shadow_capacity_max", rs009ShadowCapacityMax);
+    emit("rs009_shadow_populated_max", rs009ShadowPopulatedMax);
+    emit("rs009_shadow_insertions", rs009ShadowInsertions);
+    emit("rs009_shadow_maintenance_ns", rs009ShadowMaintenanceNs);
+    emit("rs009_retire_calls", rs009LookupCallsByKind[0]);
+    emit("rs009_retire_examined", rs009LookupExaminedByKind[0]);
+    emit("rs009_retire_ns", rs009LookupNsByKind[0]);
+    emit("rs009_source_calls", rs009LookupCallsByKind[1]);
+    emit("rs009_source_examined", rs009LookupExaminedByKind[1]);
+    emit("rs009_source_ns", rs009LookupNsByKind[1]);
+    emit("rs009_self_stage_calls", rs009LookupCallsByKind[2]);
+    emit("rs009_self_stage_examined", rs009LookupExaminedByKind[2]);
+    emit("rs009_self_stage_ns", rs009LookupNsByKind[2]);
+    emit("rs009_self_reinstall_calls", rs009LookupCallsByKind[3]);
+    emit("rs009_self_reinstall_examined", rs009LookupExaminedByKind[3]);
+    emit("rs009_self_reinstall_ns", rs009LookupNsByKind[3]);
+    emit("rs009_scan_le_8", rs009ScanHistogram[0]);
+    emit("rs009_scan_le_32", rs009ScanHistogram[1]);
+    emit("rs009_scan_le_128", rs009ScanHistogram[2]);
+    emit("rs009_scan_le_512", rs009ScanHistogram[3]);
+    emit("rs009_scan_gt_512", rs009ScanHistogram[4]);
     emit("field_accesses_contract", fieldAccessesContract);
     emit("field_accesses_production", fieldAccessesProduction);
     emit("field_accesses_other", fieldAccessesOther);
