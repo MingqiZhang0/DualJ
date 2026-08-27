@@ -166,6 +166,7 @@ private:
 
 class SourceFlowSchema;
 class FlowStateArena;
+struct Qv006ResearchAccess;
 
 class SourceFlowEnvironment {
 public:
@@ -205,6 +206,7 @@ public:
 
 private:
   friend class FlowStateArena;
+  friend struct Qv006ResearchAccess;
   friend struct SourceFlowPoint;
   friend struct SourceControlFlowFunctionResult;
   SourceFlowEnvironment(FlowStateArena *arena, FlowStateId state,

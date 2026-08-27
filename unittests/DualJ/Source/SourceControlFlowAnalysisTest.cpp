@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "DualJ/Source/SourceControlFlowAnalysis.h"
+#include "DualJ/Tool/PerfDetail.h"
 #include "DualJ/Source/SourceProgramTypeContext.h"
 
 using namespace dualj::semantics;
@@ -463,10 +464,41 @@ end
   auto wrongBindings = wrongType.bindings();
   wrongBindings.front().core.type = MvmTypeKind::Int64;
   wrongType = SourceFlowEnvironment{std::move(wrongBindings)};
-  return expect(!joinSourceFlowEnvironmentsIntrinsicOnly(states.front(), missing)
-                     .has_value()) &&
-         expect(!joinSourceFlowEnvironmentsIntrinsicOnly(states.front(), wrongType)
-                     .has_value());
+  if (!expect(!joinSourceFlowEnvironmentsIntrinsicOnly(states.front(), missing)
+                   .has_value()) ||
+      !expect(!joinSourceFlowEnvironmentsIntrinsicOnly(states.front(), wrongType)
+                   .has_value()))
+    return false;
+
+  // F7-6R1 research certificates: raw FlowStateId is arena-local, and the
+  // supported standalone constructor can publish malformed facts. The latter
+  // is queried twice so opt-in QV-006 shadow mode proves cached false remains
+  // equal to fresh authoritative false without corrupting arena internals.
+  SourceFlowEnvironment arenaA{{SourceBindingFlowFact{
+      DataflowBindingFact{BindingId{7001}, MvmTypeKind::Int64,
+                          InitState::Initialized, IdentityState::unknown()},
+      {}, first, SourceOwnershipFlowState::NotApplicable}}};
+  SourceFlowEnvironment arenaB{{SourceBindingFlowFact{
+      DataflowBindingFact{BindingId{7002}, MvmTypeKind::Float64,
+                          InitState::Initialized, IdentityState::unknown()},
+      {}, second, SourceOwnershipFlowState::NotApplicable}}};
+  if (!expect(!arenaA.sharesArenaWith(arenaB)) ||
+      !expect(arenaA.stateId() == arenaB.stateId()) ||
+      !expect(arenaA.bindings() != arenaB.bindings()))
+    return false;
+
+  SourceFlowEnvironment malformed{{SourceBindingFlowFact{
+      DataflowBindingFact{BindingId{7003}, MvmTypeKind::Int64,
+                          InitState::Initialized, IdentityState::none()},
+      {}, first, SourceOwnershipFlowState::NotApplicable}}};
+  if (!expect(!isSourceFlowEnvironmentWellFormedIntrinsicOnly(malformed)) ||
+      !expect(!isSourceFlowEnvironmentWellFormedIntrinsicOnly(malformed)))
+    return false;
+  if (dualj::tool::PerfDetail::qv006ResearchEnabled())
+    return expect(dualj::tool::PerfDetail::qv006FalseCount >= 2) &&
+           expect(dualj::tool::PerfDetail::qv006ShadowMismatches == 0) &&
+           expect(dualj::tool::PerfDetail::qv006CacheableRepeats >= 1);
+  return true;
 }
 
 [[nodiscard]] bool resultArenaLifetimeLawsHold() {

@@ -48,6 +48,17 @@ public:
     return value;
   }
 
+  // F7-6R1 QV-006 research is independently opt-in. The authoritative
+  // source-flow well-formedness predicate is still recomputed on every call;
+  // the arena-local shadow table is differential evidence only.
+  [[nodiscard]] static bool qv006ResearchEnabled() {
+    static const bool value = [] {
+      const char *raw = std::getenv("DUALJ_QV006_RESEARCH");
+      return enabled() && raw != nullptr && raw[0] != '\0' && raw[0] != '0';
+    }();
+    return value;
+  }
+
   static void emitFunction(std::string_view component,
                            std::uint64_t functionId, std::string_view field,
                            std::uint64_t value) {
@@ -504,6 +515,51 @@ public:
   static inline std::uint64_t flowSameEnvNs = 0;
   static inline std::uint64_t flowClassifyNs = 0;
   static inline std::uint64_t flowStablePassNs = 0;
+
+  // F7-6R1 QV-006 research-only reuse census and shadow oracle. A cache key
+  // is (arena lifetime, FlowStateId, type-authority coordinate); raw state
+  // IDs are deliberately never aggregated as semantic keys across arenas.
+  static inline std::uint64_t qv006ArenaCount = 0;
+  static inline std::uint64_t qv006StatesCreated = 0;
+  static inline std::uint64_t qv006MaxStatesPerArena = 0;
+  static inline std::uint64_t qv006MaxRawStateId = 0;
+  static inline std::uint64_t qv006UniqueStateIdsChecked = 0;
+  static inline std::uint64_t qv006UniqueCacheKeys = 0;
+  static inline std::uint64_t qv006RepeatedStateChecks = 0;
+  static inline std::uint64_t qv006CacheableRepeats = 0;
+  static inline std::uint64_t qv006TotalB = 0;
+  static inline std::uint64_t qv006UniqueB = 0;
+  static inline std::uint64_t qv006TotalBSquared = 0;
+  static inline std::uint64_t qv006UniqueBSquared = 0;
+  static inline std::uint64_t qv006MaxB = 0;
+  static inline std::uint64_t qv006TrueCount = 0;
+  static inline std::uint64_t qv006FalseCount = 0;
+  static inline std::uint64_t qv006AuthoritativeNs = 0;
+  static inline std::uint64_t qv006UniqueAuthoritativeNs = 0;
+  static inline std::uint64_t qv006RepeatedAuthoritativeNs = 0;
+  static inline std::uint64_t qv006ShadowLookupNs = 0;
+  static inline std::uint64_t qv006ShadowInsertionNs = 0;
+  static inline std::uint64_t qv006ShadowSeedRecomputeNs = 0;
+  static inline std::uint64_t qv006ShadowLookups = 0;
+  static inline std::uint64_t qv006ShadowInsertions = 0;
+  static inline std::uint64_t qv006ShadowComparisons = 0;
+  static inline std::uint64_t qv006ShadowMismatches = 0;
+  static inline std::uint64_t qv006ShadowLogicalBytes = 0;
+  static inline std::uint64_t qv006ShadowDenseByteCapacity = 0;
+  static inline std::uint64_t qv006ShadowActualBytes = 0;
+  static inline std::uint64_t qv006LeftChecks = 0;
+  static inline std::uint64_t qv006RepeatedLeftStates = 0;
+  static inline std::uint64_t qv006RightChecks = 0;
+  static inline std::uint64_t qv006RepeatedRightStates = 0;
+  static inline std::uint64_t qv006DirectChecks = 0;
+  static inline std::uint64_t qv006RepeatedDirectStates = 0;
+  static inline std::uint64_t qv006PairChecks = 0;
+  static inline std::uint64_t qv006UniquePairs = 0;
+  static inline std::uint64_t qv006RepeatedPairs = 0;
+  // Current distribution by FINAL checks-per-cache-key. A key migrates
+  // between buckets as its check count increases.
+  static inline std::array<std::uint64_t, 6> qv006ChecksPerStateHistogram{};
+  static inline std::array<std::uint64_t, 5> qv006BHistogram{};
   // LM-002 concrete iteration state snapshots (result phase).
   static inline std::uint64_t lm002SaveCalls = 0;
   static inline std::uint64_t lm002SaveNs = 0;
@@ -697,6 +753,55 @@ public:
     emit("flow_same_env_ns", flowSameEnvNs);
     emit("flow_classify_ns", flowClassifyNs);
     emit("flow_stable_pass_ns", flowStablePassNs);
+    emit("qv006_arena_count", qv006ArenaCount);
+    emit("qv006_states_created", qv006StatesCreated);
+    emit("qv006_max_states_per_arena", qv006MaxStatesPerArena);
+    emit("qv006_max_raw_state_id", qv006MaxRawStateId);
+    emit("qv006_unique_state_ids_checked", qv006UniqueStateIdsChecked);
+    emit("qv006_unique_cache_keys", qv006UniqueCacheKeys);
+    emit("qv006_repeated_state_checks", qv006RepeatedStateChecks);
+    emit("qv006_cacheable_repeats", qv006CacheableRepeats);
+    emit("qv006_total_b", qv006TotalB);
+    emit("qv006_unique_b", qv006UniqueB);
+    emit("qv006_total_b_squared", qv006TotalBSquared);
+    emit("qv006_unique_b_squared", qv006UniqueBSquared);
+    emit("qv006_max_b", qv006MaxB);
+    emit("qv006_true_count", qv006TrueCount);
+    emit("qv006_false_count", qv006FalseCount);
+    emit("qv006_authoritative_ns", qv006AuthoritativeNs);
+    emit("qv006_unique_authoritative_ns", qv006UniqueAuthoritativeNs);
+    emit("qv006_repeated_authoritative_ns", qv006RepeatedAuthoritativeNs);
+    emit("qv006_shadow_lookup_ns", qv006ShadowLookupNs);
+    emit("qv006_shadow_insertion_ns", qv006ShadowInsertionNs);
+    emit("qv006_shadow_seed_recompute_ns", qv006ShadowSeedRecomputeNs);
+    emit("qv006_shadow_lookups", qv006ShadowLookups);
+    emit("qv006_shadow_insertions", qv006ShadowInsertions);
+    emit("qv006_shadow_comparisons", qv006ShadowComparisons);
+    emit("qv006_shadow_mismatches", qv006ShadowMismatches);
+    emit("qv006_shadow_logical_bytes", qv006ShadowLogicalBytes);
+    emit("qv006_shadow_dense_byte_capacity",
+         qv006ShadowDenseByteCapacity);
+    emit("qv006_shadow_actual_bytes", qv006ShadowActualBytes);
+    emit("qv006_left_checks", qv006LeftChecks);
+    emit("qv006_repeated_left_states", qv006RepeatedLeftStates);
+    emit("qv006_right_checks", qv006RightChecks);
+    emit("qv006_repeated_right_states", qv006RepeatedRightStates);
+    emit("qv006_direct_checks", qv006DirectChecks);
+    emit("qv006_repeated_direct_states", qv006RepeatedDirectStates);
+    emit("qv006_pair_checks", qv006PairChecks);
+    emit("qv006_unique_pairs", qv006UniquePairs);
+    emit("qv006_repeated_pairs", qv006RepeatedPairs);
+    emit("qv006_checks_per_state_1", qv006ChecksPerStateHistogram[0]);
+    emit("qv006_checks_per_state_2", qv006ChecksPerStateHistogram[1]);
+    emit("qv006_checks_per_state_3_4", qv006ChecksPerStateHistogram[2]);
+    emit("qv006_checks_per_state_5_8", qv006ChecksPerStateHistogram[3]);
+    emit("qv006_checks_per_state_9_16", qv006ChecksPerStateHistogram[4]);
+    emit("qv006_checks_per_state_gt_16", qv006ChecksPerStateHistogram[5]);
+    emit("qv006_b_le_8", qv006BHistogram[0]);
+    emit("qv006_b_le_32", qv006BHistogram[1]);
+    emit("qv006_b_le_128", qv006BHistogram[2]);
+    emit("qv006_b_le_512", qv006BHistogram[3]);
+    emit("qv006_b_gt_512", qv006BHistogram[4]);
     emit("lm002_save_calls", lm002SaveCalls);
     emit("lm002_save_ns", lm002SaveNs);
     emit("lm002_restore_calls", lm002RestoreCalls);

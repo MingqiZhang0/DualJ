@@ -7,12 +7,14 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
 #include <numeric>
 #include <optional>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 
 #include "DualJ/Semantics/DataflowTransfer.h"
@@ -67,6 +69,17 @@ classifySourceOwnedCurrentCleanupGuard(
 static_assert(DUALJ_FLOW_FACTS_PER_PAGE == 4 ||
               DUALJ_FLOW_FACTS_PER_PAGE == 8 ||
               DUALJ_FLOW_FACTS_PER_PAGE == 16);
+
+enum class Qv006ResearchCallSite : std::uint8_t {
+  Direct,
+  JoinLeft,
+  JoinRight,
+};
+
+struct Qv006ResearchLookup {
+  bool hit = false;
+  bool value = false;
+};
 
 class SourceFlowSchema {
 public:
@@ -125,6 +138,8 @@ class FlowStateArena {
 public:
   explicit FlowStateArena(std::vector<BindingId> bindings)
       : schema_(std::move(bindings)), primaryStatic_(schema_.size()) {
+    if (tool::PerfDetail::qv006ResearchEnabled())
+      ++tool::PerfDetail::qv006ArenaCount;
     StateRoot root;
     for (std::size_t begin = 0; begin < schema_.size();
          begin += factsPerPage)
@@ -243,6 +258,113 @@ public:
   join(const SourceFlowEnvironment &lhs,
        const SourceFlowEnvironment &rhs);
 
+  [[nodiscard]] Qv006ResearchLookup
+  researchLookup(FlowStateId state, std::uint64_t authority,
+                 std::size_t bindingCount, Qv006ResearchCallSite callSite,
+                 bool authoritative, std::uint64_t authoritativeNs) {
+    using Clock = std::chrono::steady_clock;
+    const auto lookupStart = Clock::now();
+    const auto table = qv006Shadow_.find(authority);
+    Qv006ResearchEntry *entry = nullptr;
+    if (table != qv006Shadow_.end() && state.value() < table->second.size() &&
+        table->second[state.value()].cached != 0)
+      entry = &table->second[state.value()];
+    const auto lookupElapsed =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            Clock::now() - lookupStart)
+            .count();
+    ++tool::PerfDetail::qv006ShadowLookups;
+    tool::PerfDetail::qv006ShadowLookupNs += lookupElapsed;
+    tool::PerfDetail::qv006TotalB += bindingCount;
+    const auto b = static_cast<std::uint64_t>(bindingCount);
+    tool::PerfDetail::qv006TotalBSquared += b * b;
+    tool::PerfDetail::qv006MaxB =
+        std::max(tool::PerfDetail::qv006MaxB, b);
+    if (bindingCount <= 8)
+      ++tool::PerfDetail::qv006BHistogram[0];
+    else if (bindingCount <= 32)
+      ++tool::PerfDetail::qv006BHistogram[1];
+    else if (bindingCount <= 128)
+      ++tool::PerfDetail::qv006BHistogram[2];
+    else if (bindingCount <= 512)
+      ++tool::PerfDetail::qv006BHistogram[3];
+    else
+      ++tool::PerfDetail::qv006BHistogram[4];
+    if (authoritative)
+      ++tool::PerfDetail::qv006TrueCount;
+    else
+      ++tool::PerfDetail::qv006FalseCount;
+
+    if (qv006StateSeen_.size() <= state.value())
+      qv006StateSeen_.resize(static_cast<std::size_t>(state.value()) + 1, 0);
+    if (qv006StateSeen_[state.value()] == 0) {
+      qv006StateSeen_[state.value()] = 1;
+      ++tool::PerfDetail::qv006UniqueStateIdsChecked;
+    }
+
+    if (entry == nullptr) {
+      ++tool::PerfDetail::qv006UniqueCacheKeys;
+      tool::PerfDetail::qv006UniqueB += bindingCount;
+      tool::PerfDetail::qv006UniqueBSquared += b * b;
+      tool::PerfDetail::qv006UniqueAuthoritativeNs += authoritativeNs;
+      return {};
+    }
+
+    ++tool::PerfDetail::qv006RepeatedStateChecks;
+    ++tool::PerfDetail::qv006CacheableRepeats;
+    tool::PerfDetail::qv006RepeatedAuthoritativeNs += authoritativeNs;
+    const auto oldBucket = checksBucket(entry->checks);
+    --tool::PerfDetail::qv006ChecksPerStateHistogram[oldBucket];
+    ++entry->checks;
+    ++tool::PerfDetail::qv006ChecksPerStateHistogram[
+        checksBucket(entry->checks)];
+    observeRole(*entry, callSite);
+    return Qv006ResearchLookup{true, entry->cached == 2};
+  }
+
+  void researchInsert(FlowStateId state, std::uint64_t authority,
+                      Qv006ResearchCallSite callSite, bool value) {
+    using Clock = std::chrono::steady_clock;
+    const auto insertionStart = Clock::now();
+    auto [table, insertedTable] = qv006Shadow_.try_emplace(authority);
+    if (insertedTable)
+      tool::PerfDetail::qv006ShadowActualBytes +=
+          sizeof(decltype(qv006Shadow_)::value_type);
+    const auto oldCapacity = table->second.capacity();
+    if (table->second.size() <= state.value())
+      table->second.resize(static_cast<std::size_t>(state.value()) + 1);
+    const auto newCapacity = table->second.capacity();
+    tool::PerfDetail::qv006ShadowDenseByteCapacity +=
+        newCapacity - oldCapacity;
+    tool::PerfDetail::qv006ShadowActualBytes +=
+        (newCapacity - oldCapacity) * sizeof(Qv006ResearchEntry);
+    auto &entry = table->second[state.value()];
+    entry.cached = value ? 2 : 1;
+    entry.checks = 1;
+    observeRole(entry, callSite);
+    ++tool::PerfDetail::qv006ChecksPerStateHistogram[0];
+    ++tool::PerfDetail::qv006ShadowInsertions;
+    ++tool::PerfDetail::qv006ShadowLogicalBytes;
+    tool::PerfDetail::qv006ShadowInsertionNs +=
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            Clock::now() - insertionStart)
+            .count();
+  }
+
+  void researchObservePair(const FlowStateArena &rhsArena,
+                           FlowStateId lhs, FlowStateId rhs,
+                           std::uint64_t authority) {
+    ++tool::PerfDetail::qv006PairChecks;
+    const Qv006PairKey key{&rhsArena, authority, lhs.value(), rhs.value()};
+    auto [position, inserted] = qv006PairChecks_.try_emplace(key, 1);
+    if (inserted) {
+      ++tool::PerfDetail::qv006UniquePairs;
+    } else {
+      ++position->second;
+      ++tool::PerfDetail::qv006RepeatedPairs;
+    }
+  }
+
   [[nodiscard]] std::size_t estimatedRetainedBytes() const {
     std::size_t bytes = sizeof(*this);
     bytes += schema_.estimatedRetainedBytes();
@@ -319,6 +441,63 @@ private:
     DomainId domain;
     StateRootId root;
   };
+
+  struct Qv006ResearchEntry {
+    // 0 = unknown, 1 = cached false, 2 = cached true.
+    std::uint8_t cached = 0;
+    std::uint32_t checks = 0;
+    std::uint32_t leftChecks = 0;
+    std::uint32_t rightChecks = 0;
+    std::uint32_t directChecks = 0;
+  };
+
+  struct Qv006PairKey {
+    const FlowStateArena *rhsArena;
+    std::uint64_t authority;
+    std::uint32_t lhs;
+    std::uint32_t rhs;
+    friend bool operator<(const Qv006PairKey &a, const Qv006PairKey &b) {
+      if (a.rhsArena != b.rhsArena)
+        return std::less<const FlowStateArena *>{}(a.rhsArena, b.rhsArena);
+      return std::tie(a.authority, a.lhs, a.rhs) <
+             std::tie(b.authority, b.lhs, b.rhs);
+    }
+  };
+
+  [[nodiscard]] static std::size_t checksBucket(std::uint32_t checks) {
+    if (checks <= 1)
+      return 0;
+    if (checks == 2)
+      return 1;
+    if (checks <= 4)
+      return 2;
+    if (checks <= 8)
+      return 3;
+    if (checks <= 16)
+      return 4;
+    return 5;
+  }
+
+  static void observeRole(Qv006ResearchEntry &entry,
+                          Qv006ResearchCallSite callSite) {
+    switch (callSite) {
+    case Qv006ResearchCallSite::JoinLeft:
+      ++tool::PerfDetail::qv006LeftChecks;
+      if (entry.leftChecks++ != 0)
+        ++tool::PerfDetail::qv006RepeatedLeftStates;
+      return;
+    case Qv006ResearchCallSite::JoinRight:
+      ++tool::PerfDetail::qv006RightChecks;
+      if (entry.rightChecks++ != 0)
+        ++tool::PerfDetail::qv006RepeatedRightStates;
+      return;
+    case Qv006ResearchCallSite::Direct:
+      ++tool::PerfDetail::qv006DirectChecks;
+      if (entry.directChecks++ != 0)
+        ++tool::PerfDetail::qv006RepeatedDirectStates;
+      return;
+    }
+  }
 
   struct SourceSpanLess {
     [[nodiscard]] bool operator()(SourceSpan lhs, SourceSpan rhs) const {
@@ -480,6 +659,15 @@ private:
     const auto id =
         checkedId<FlowStateId>(states_, "FlowStateId capacity exhausted");
     states_.push_back(State{domain, root});
+    if (tool::PerfDetail::qv006ResearchEnabled()) {
+      ++tool::PerfDetail::qv006StatesCreated;
+      tool::PerfDetail::qv006MaxStatesPerArena = std::max(
+          tool::PerfDetail::qv006MaxStatesPerArena,
+          static_cast<std::uint64_t>(states_.size()));
+      tool::PerfDetail::qv006MaxRawStateId = std::max(
+          tool::PerfDetail::qv006MaxRawStateId,
+          static_cast<std::uint64_t>(id.value()));
+    }
     return id;
   }
 
@@ -513,7 +701,47 @@ private:
   std::vector<StateRoot> roots_;
   std::vector<Domain> domains_;
   std::vector<State> states_;
+  std::map<std::uint64_t, std::vector<Qv006ResearchEntry>> qv006Shadow_;
+  std::vector<std::uint8_t> qv006StateSeen_;
+  std::map<Qv006PairKey, std::uint64_t> qv006PairChecks_;
   FlowStateId empty_{0};
+};
+
+struct Qv006ResearchAccess {
+  [[nodiscard]] static std::uint64_t authority(
+      const SourceProgramTypeContext *typeContext) {
+    // TypeUniverseId never issues zero, so zero is an unambiguous coordinate
+    // for the explicitly intrinsic-only validation authority.
+    return typeContext == nullptr ? 0 : typeContext->identity().value();
+  }
+
+  [[nodiscard]] static Qv006ResearchLookup
+  lookup(const SourceFlowEnvironment &environment, std::uint64_t authority,
+         std::size_t bindingCount, Qv006ResearchCallSite callSite,
+         bool authoritative, std::uint64_t authoritativeNs) {
+    return environment.arena_->researchLookup(
+        environment.state_, authority, bindingCount, callSite, authoritative,
+        authoritativeNs);
+  }
+
+  static void insert(const SourceFlowEnvironment &environment,
+                     std::uint64_t authority,
+                     Qv006ResearchCallSite callSite, bool value) {
+    environment.arena_->researchInsert(environment.state_, authority,
+                                       callSite, value);
+  }
+
+  static void observePair(const SourceFlowEnvironment &lhs,
+                          const SourceFlowEnvironment &rhs,
+                          std::uint64_t authority) {
+    lhs.arena_->researchObservePair(*rhs.arena_, lhs.state_, rhs.state_,
+                                    authority);
+  }
+
+  [[nodiscard]] static const void *arenaIdentity(
+      const SourceFlowEnvironment &environment) {
+    return environment.arena_;
+  }
 };
 
 SourceFlowEnvironment::SourceFlowEnvironment()
@@ -743,7 +971,8 @@ namespace {
 // these internal entries.
 [[nodiscard]] bool isSourceFlowEnvironmentWellFormedImpl(
     const SourceFlowEnvironment &environment,
-    const SourceProgramTypeContext *typeContext);
+    const SourceProgramTypeContext *typeContext,
+    Qv006ResearchCallSite callSite = Qv006ResearchCallSite::Direct);
 [[nodiscard]] std::optional<SourceFlowEnvironment>
 joinSourceFlowEnvironmentsImpl(const SourceFlowEnvironment &lhs,
                                const SourceFlowEnvironment &rhs,
@@ -3559,12 +3788,9 @@ authoritativeSemanticsFor(SemanticType type,
 
 namespace {
 
-bool isSourceFlowEnvironmentWellFormedImpl(
+[[nodiscard]] bool recomputeSourceFlowEnvironmentWellFormed(
     const SourceFlowEnvironment &environment,
     const SourceProgramTypeContext *typeContext) {
-  if (tool::PerfDetail::enabled())
-    ++tool::PerfDetail::flowWellformedCalls;
-  tool::PerfDetail::Timer wellformedTimer(tool::PerfDetail::flowWellformedNs);
   if (!isDataflowEnvironmentWellFormed(coreEnvironment(environment)))
     return false;
   const auto bindings = environment.bindings();
@@ -3596,6 +3822,74 @@ bool isSourceFlowEnvironmentWellFormedImpl(
   return true;
 }
 
+bool isSourceFlowEnvironmentWellFormedImpl(
+    const SourceFlowEnvironment &environment,
+    const SourceProgramTypeContext *typeContext,
+    Qv006ResearchCallSite callSite) {
+  using Clock = std::chrono::steady_clock;
+  const bool detail = tool::PerfDetail::enabled();
+  if (detail)
+    ++tool::PerfDetail::flowWellformedCalls;
+
+  std::uint64_t authoritativeNs = 0;
+  bool authoritative = false;
+  if (detail) {
+    const auto start = Clock::now();
+    authoritative =
+        recomputeSourceFlowEnvironmentWellFormed(environment, typeContext);
+    authoritativeNs =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() -
+                                                             start)
+            .count();
+    tool::PerfDetail::flowWellformedNs += authoritativeNs;
+  } else {
+    authoritative =
+        recomputeSourceFlowEnvironmentWellFormed(environment, typeContext);
+  }
+
+  if (!tool::PerfDetail::qv006ResearchEnabled())
+    return authoritative;
+
+  tool::PerfDetail::qv006AuthoritativeNs += authoritativeNs;
+  const auto authority = Qv006ResearchAccess::authority(typeContext);
+  const auto bindingCount = environment.size();
+  auto shadow = Qv006ResearchAccess::lookup(
+      environment, authority, bindingCount, callSite, authoritative,
+      authoritativeNs);
+  bool cached = shadow.value;
+  if (!shadow.hit) {
+    // The first query seeds shadow evidence from an independent full
+    // recomputation. Later queries compare this cached result against a fresh
+    // authoritative recomputation above; the cache never answers production.
+    const auto seedStart = Clock::now();
+    cached =
+        recomputeSourceFlowEnvironmentWellFormed(environment, typeContext);
+    tool::PerfDetail::qv006ShadowSeedRecomputeNs +=
+        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() -
+                                                             seedStart)
+            .count();
+    Qv006ResearchAccess::insert(environment, authority, callSite, cached);
+  }
+
+  ++tool::PerfDetail::qv006ShadowComparisons;
+  if (cached != authoritative) {
+    ++tool::PerfDetail::qv006ShadowMismatches;
+    const char *site = callSite == Qv006ResearchCallSite::JoinLeft
+                           ? "join-left"
+                           : callSite == Qv006ResearchCallSite::JoinRight
+                                 ? "join-right"
+                                 : "direct";
+    std::cerr << "DUALJ_QV006_SHADOW_MISMATCH arena="
+              << Qv006ResearchAccess::arenaIdentity(environment)
+              << " state=" << environment.stateId().value()
+              << " authority=" << authority << " B=" << bindingCount
+              << " call_site=" << site << " cached=" << cached
+              << " authoritative=" << authoritative << "\n";
+    std::abort();
+  }
+  return authoritative;
+}
+
 std::optional<SourceFlowEnvironment>
 joinSourceFlowEnvironmentsImpl(const SourceFlowEnvironment &lhs,
                                const SourceFlowEnvironment &rhs,
@@ -3603,8 +3897,13 @@ joinSourceFlowEnvironmentsImpl(const SourceFlowEnvironment &lhs,
   if (tool::PerfDetail::enabled())
     ++tool::PerfDetail::flowJoinCalls;
   tool::PerfDetail::Timer joinTimer(tool::PerfDetail::flowJoinNs);
-  if (!isSourceFlowEnvironmentWellFormedImpl(lhs, typeContext) ||
-      !isSourceFlowEnvironmentWellFormedImpl(rhs, typeContext))
+  if (tool::PerfDetail::qv006ResearchEnabled())
+    Qv006ResearchAccess::observePair(
+        lhs, rhs, Qv006ResearchAccess::authority(typeContext));
+  if (!isSourceFlowEnvironmentWellFormedImpl(
+          lhs, typeContext, Qv006ResearchCallSite::JoinLeft) ||
+      !isSourceFlowEnvironmentWellFormedImpl(
+          rhs, typeContext, Qv006ResearchCallSite::JoinRight))
     return std::nullopt;
   if (lhs.sharesArenaWith(rhs))
     return lhs.structurallyJoin(rhs);
