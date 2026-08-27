@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <type_traits>
 #include <vector>
 
 namespace dualj::semantics {
@@ -238,10 +239,13 @@ isAggregateRegistryWellFormed(
 [[nodiscard]] constexpr const AggregateValueRecord*
 findAggregateRecord(
     std::span<const AggregateValueRecord> aggregateRegistry,
-    ValueInstanceId parent) {
-  for (const auto& record : aggregateRegistry)
+    ValueInstanceId parent, std::uint64_t* examined = nullptr) {
+  for (const auto& record : aggregateRegistry) {
+    if (examined != nullptr)
+      ++*examined;
     if (record.value == parent)
       return &record;
+  }
   return nullptr;
 }
 
@@ -401,8 +405,11 @@ isAggregateValueRegistryCoherent(
 [[nodiscard]] constexpr std::optional<ValueInstanceId>
 findAggregateChild(
     std::span<const AggregateValueRecord> aggregateRegistry,
-    ValueInstanceId parent, FieldId field) {
-  const auto* record = findAggregateRecord(aggregateRegistry, parent);
+    ValueInstanceId parent, FieldId field,
+    std::uint64_t* examined = nullptr) {
+  // F7-6R0: `examined` is an optional scan-volume sink (LS-009); the
+  // parent-record scan increments it once per element inspected.
+  const auto* record = findAggregateRecord(aggregateRegistry, parent, examined);
   if (record == nullptr)
     return std::nullopt;
   for (const auto& child : record->children)
@@ -832,11 +839,19 @@ copyAggregateValue(std::span<const ValueRecord> valueRegistry,
                    ValueInstanceId sourceParent,
                    ValueInstanceId freshParent,
                    MintFreshValue&& mintFreshValue) {
-  if (!isAggregateRegistryWellFormed(aggregateRegistry) ||
-      !isAggregateRegistryTypeCoherent(aggregateRegistry) ||
-      !isAggregateValueRegistryCoherent(valueRegistry,
-                                        aggregateRegistry))
-    return std::nullopt;
+  // F7-6R0: split the whole-Copy kernel into the entry validation trio
+  // (isAggregateRegistryWellFormed + isAggregateRegistryTypeCoherent +
+  // isAggregateValueRegistryCoherent; opt-in timer) and the recursive
+  // subtree copy with its per-child freshness scans.
+  {
+    tool::PerfDetail::Timer copyValidationTimer(
+        tool::PerfDetail::aggCopyValidationNs);
+    if (!isAggregateRegistryWellFormed(aggregateRegistry) ||
+        !isAggregateRegistryTypeCoherent(aggregateRegistry) ||
+        !isAggregateValueRegistryCoherent(valueRegistry,
+                                          aggregateRegistry))
+      return std::nullopt;
+  }
 
   const auto* sourceRecord =
       findAggregateRecord(aggregateRegistry, sourceParent);
@@ -854,10 +869,13 @@ copyAggregateValue(std::span<const ValueRecord> valueRegistry,
 
   AggregateCopyResult result{};
   std::vector<ValueInstanceId> minted{freshParent};
-  if (!copyAggregateSubtree(valueRegistry, aggregateRegistry,
-                            sourceParent, freshParent, mintFreshValue,
-                            minted, result))
-    return std::nullopt;
+  {
+    tool::PerfDetail::Timer copySubtreeTimer(tool::PerfDetail::aggCopySubtreeNs);
+    if (!copyAggregateSubtree(valueRegistry, aggregateRegistry,
+                              sourceParent, freshParent, mintFreshValue,
+                              minted, result))
+      return std::nullopt;
+  }
 
   // Fresh parent first (it is pushed last by the post-order recursion;
   // rotate it to the front for a canonical result shape).

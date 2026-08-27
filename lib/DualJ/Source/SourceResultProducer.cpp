@@ -422,6 +422,9 @@ struct ConcreteIterationState {
 
 [[nodiscard]] ConcreteIterationState
 saveConcreteIterationState(const Frame &frame) {
+  if (tool::PerfDetail::enabled())
+    ++tool::PerfDetail::lm002SaveCalls;
+  tool::PerfDetail::Timer saveTimer(tool::PerfDetail::lm002SaveNs);
   return ConcreteIterationState{frame.bindings,
                                 frame.bindingIndexByOrdinal,
                                 frame.values,
@@ -432,6 +435,9 @@ saveConcreteIterationState(const Frame &frame) {
 }
 
 void restoreConcreteIterationState(Frame &frame, ConcreteIterationState state) {
+  if (tool::PerfDetail::enabled())
+    ++tool::PerfDetail::lm002RestoreCalls;
+  tool::PerfDetail::Timer restoreTimer(tool::PerfDetail::lm002RestoreNs);
   frame.bindings = std::move(state.bindings);
   frame.bindingIndexByOrdinal = std::move(state.bindingIndexByOrdinal);
   frame.values = std::move(state.values);
@@ -1753,8 +1759,16 @@ private:
     // from storage/layout, never fabricated.
     ValueInstanceId current = *parentValue;
     for (const auto &fieldId : pathResolution->path.segments()) {
-      const auto child =
-          findAggregateChild(frame.aggregateGraph, current, fieldId);
+      // F7-6R0: LS-009 scan-volume evidence at the call site (opt-in).
+      std::uint64_t ls009ExaminedHere = 0;
+      const bool ls009Observe = tool::PerfDetail::enabled();
+      const auto child = findAggregateChild(
+          frame.aggregateGraph, current, fieldId,
+          ls009Observe ? &ls009ExaminedHere : nullptr);
+      if (ls009Observe) {
+        ++tool::PerfDetail::ls009Calls;
+        tool::PerfDetail::ls009Examined += ls009ExaminedHere;
+      }
       if (!child.has_value())
         return fail();
       bool childInWorld = false;
@@ -3525,9 +3539,12 @@ private:
   void appendCopiedAggregateProvenance(
       Frame &frame, std::span<const AggregateValueRecord> records) {
     const auto recordRoot = [&frame](ValueInstanceId value) {
-      for (const auto &existing : frame.provenance)
+      for (const auto &existing : frame.provenance) {
+        if (tool::PerfDetail::enabled())
+          ++tool::PerfDetail::assignAggCopyProvenanceExamined;
         if (existing.value == value)
           return;
+      }
       frame.provenance.push_back(
           ValueLifetimeProvenance::localRoot(value));
     };
@@ -3704,6 +3721,10 @@ private:
       // fresh aggregate recursively through the frozen whole-aggregate
       // Copy. The published temporary source stays distinct under
       // Copy. No Struct-specific value channel is invented.
+      if (tool::PerfDetail::enabled())
+        ++tool::PerfDetail::assignNominalLaneCalls;
+      tool::PerfDetail::Timer nominalLaneTimer(
+          tool::PerfDetail::assignNominalLaneNs);
       const bool selfAssignment =
           source.binding == destination.fact.binding;
       if (selfAssignment && mode == AssignmentMode::Move) {
@@ -3805,23 +3826,40 @@ private:
         destination.lastMovedValue.reset();
       }
       if (mode == AssignmentMode::Copy) {
+        if (tool::PerfDetail::enabled())
+          ++tool::PerfDetail::assignAggregateCopyCalls;
+        tool::PerfDetail::Timer aggregateCopyTimer(
+            tool::PerfDetail::assignAggregateCopyNs);
         const auto freshParent = newValue(frame);
-        const auto copied = dualj::source::copyAggregateValue(
-            *typeContext_, frame.values, frame.aggregateGraph,
-            *source.identity.exactValue(), freshParent,
-            [&]() { return newValue(frame); });
+        std::optional<semantics::detail::AggregateCopyResult> copied;
+        {
+          tool::PerfDetail::Timer aggregateCopyKernelTimer(
+              tool::PerfDetail::assignAggCopyKernelNs);
+          copied = dualj::source::copyAggregateValue(
+              *typeContext_, frame.values, frame.aggregateGraph,
+              *source.identity.exactValue(), freshParent,
+              [&]() { return newValue(frame); });
+        }
         if (!copied.has_value()) {
           addDiagnostic(frame,
                         SourceDiagnosticKind::AssignmentTransferUnavailable,
                         span, "frozen whole-aggregate Copy rejected state");
           return false;
         }
-        frame.values.insert(frame.values.end(),
-                            copied->createdValues.begin(),
-                            copied->createdValues.end());
+        {
+          tool::PerfDetail::Timer aggregateCopyInsertTimer(
+              tool::PerfDetail::assignAggCopyInsertNs);
+          frame.values.insert(frame.values.end(),
+                              copied->createdValues.begin(),
+                              copied->createdValues.end());
+        }
         for (const auto &record : copied->records)
           frame.aggregateGraph.push_back(record);
-        appendCopiedAggregateProvenance(frame, copied->records);
+        {
+          tool::PerfDetail::Timer aggregateCopyProvenanceTimer(
+              tool::PerfDetail::assignAggCopyProvenanceNs);
+          appendCopiedAggregateProvenance(frame, copied->records);
+        }
         for (const auto &obligation : copied->childObligations)
           frame.aggregateChildCleanup.push_back(obligation);
         destination.fact =
@@ -3829,6 +3867,10 @@ private:
                         InitState::Initialized,
                         IdentityState::exact(freshParent)};
       } else {
+        if (tool::PerfDetail::enabled())
+          ++tool::PerfDetail::assignAggregateMoveCalls;
+        tool::PerfDetail::Timer aggregateMoveTimer(
+            tool::PerfDetail::assignAggregateMoveNs);
         const auto moved = dualj::source::moveAggregateValue(
             *typeContext_, frame.values, frame.cleanup, frame.aggregateGraph,
             source, destination.fact);
@@ -3863,6 +3905,10 @@ private:
     if (destination.fact.init == InitState::Initialized)
       rs009AssignmentTimer.mark();
     if (source.binding == destination.fact.binding) {
+      if (tool::PerfDetail::enabled())
+        ++tool::PerfDetail::assignScalarSelfCalls;
+      tool::PerfDetail::Timer scalarSelfTimer(
+          tool::PerfDetail::assignScalarSelfNs);
       if (mode == AssignmentMode::Copy) {
         const auto copied = selfAssignCopyWithFreshValue(
             frame.values, frame.cleanup, destination.fact, newValue(frame));
@@ -3898,6 +3944,10 @@ private:
     }
 
     if (destination.fact.init == InitState::Uninitialized) {
+      if (tool::PerfDetail::enabled())
+        ++tool::PerfDetail::assignScalarInitCalls;
+      tool::PerfDetail::Timer scalarInitTimer(
+          tool::PerfDetail::assignScalarInitNs);
       if (mode == AssignmentMode::Copy) {
         const auto copied = copyAssignIntoUninitialized(
             frame.values, source, destination.fact, newValue(frame));
@@ -3930,6 +3980,10 @@ private:
                           moved->movedValue);
       }
     } else if (mode == AssignmentMode::Copy) {
+      if (tool::PerfDetail::enabled())
+        ++tool::PerfDetail::assignScalarOverwriteCalls;
+      tool::PerfDetail::Timer scalarOverwriteTimer(
+          tool::PerfDetail::assignScalarOverwriteNs);
       const auto copied = copyAssignOverwritingInitializedDestination(
           frame.values, frame.cleanup, source, destination.fact,
           newValue(frame));
@@ -3945,6 +3999,10 @@ private:
       destination.lastMovedValue.reset();
       appendCopiedValue(frame, copied->createdValue);
     } else {
+      if (tool::PerfDetail::enabled())
+        ++tool::PerfDetail::assignScalarOverwriteCalls;
+      tool::PerfDetail::Timer scalarOverwriteTimer(
+          tool::PerfDetail::assignScalarOverwriteNs);
       const auto moved = moveAssignOverwritingInitializedDestination(
           frame.values, frame.cleanup, source, destination.fact);
       if (!moved.has_value() ||

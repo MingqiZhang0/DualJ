@@ -460,6 +460,76 @@ public:
   static inline std::uint64_t resultFieldChildWorldExamined = 0;
 
   // -------------------------------------------------------------------
+  // F7-6R0: narrow post-promotion attribution. All timers/counters are
+  // opt-in (DUALJ_PERF_DETAIL) and never change semantics; trace-off
+  // behavior stays byte-for-byte identical.
+  // -------------------------------------------------------------------
+  // applyCanonicalAssignment lane split (envelope = result_assign_ns):
+  // nominal/aggregate lane, its Move/Copy sub-lanes, and the three
+  // scalar kernel blocks (self / initialize / overwrite).
+  static inline std::uint64_t assignNominalLaneCalls = 0;
+  static inline std::uint64_t assignNominalLaneNs = 0;
+  static inline std::uint64_t assignAggregateMoveCalls = 0;
+  static inline std::uint64_t assignAggregateMoveNs = 0;
+  static inline std::uint64_t assignAggregateCopyCalls = 0;
+  static inline std::uint64_t assignAggregateCopyNs = 0;
+  static inline std::uint64_t assignScalarSelfCalls = 0;
+  static inline std::uint64_t assignScalarSelfNs = 0;
+  static inline std::uint64_t assignScalarInitCalls = 0;
+  static inline std::uint64_t assignScalarInitNs = 0;
+  static inline std::uint64_t assignScalarOverwriteCalls = 0;
+  static inline std::uint64_t assignScalarOverwriteNs = 0;
+  // LS-013 findCallerBinding (lives inside result_call_kernel_ns; the
+  // counters separate its scan volume from the rest of the kernel).
+  static inline std::uint64_t ls013Calls = 0;
+  static inline std::uint64_t ls013Examined = 0;
+  // LS-009 findAggregateChild (per field-access segment; outside the
+  // LS-007/LS-008 world-scan timer).
+  static inline std::uint64_t ls009Calls = 0;
+  static inline std::uint64_t ls009Examined = 0;
+
+  // F7-6R0 flow fixed-point attribution. All *_ns are INCLUSIVE
+  // envelopes along loop nesting: an outer loop's iteration-eval or
+  // stable-pass timer contains the inner loop's entire fixed point
+  // (join/wellformed/same/classify included). flow_join_ns contains
+  // flow_wellformed_ns (join calls the well-formedness gate twice).
+  static inline std::uint64_t flowLoopAnalysisCalls = 0;
+  static inline std::uint64_t flowLoopIterations = 0;
+  static inline std::uint64_t flowIterationEvalNs = 0;
+  static inline std::uint64_t flowBackedgeNs = 0;
+  static inline std::uint64_t flowJoinCalls = 0;
+  static inline std::uint64_t flowJoinNs = 0;
+  static inline std::uint64_t flowWellformedCalls = 0;
+  static inline std::uint64_t flowWellformedNs = 0;
+  static inline std::uint64_t flowSameEnvNs = 0;
+  static inline std::uint64_t flowClassifyNs = 0;
+  static inline std::uint64_t flowStablePassNs = 0;
+  // LM-002 concrete iteration state snapshots (result phase).
+  static inline std::uint64_t lm002SaveCalls = 0;
+  static inline std::uint64_t lm002SaveNs = 0;
+  static inline std::uint64_t lm002RestoreCalls = 0;
+  static inline std::uint64_t lm002RestoreNs = 0;
+  // F7-6R0: decomposition INSIDE the nominal/aggregate Copy assignment
+  // lane (envelope = assign_aggregate_copy_ns): the recursive copy
+  // kernel, the registry batch insert, and the provenance append
+  // (appendCopiedAggregateProvenance scans frame.provenance per value).
+  static inline std::uint64_t assignAggCopyKernelNs = 0;
+  static inline std::uint64_t assignAggCopyInsertNs = 0;
+  static inline std::uint64_t assignAggCopyProvenanceNs = 0;
+  static inline std::uint64_t assignAggCopyProvenanceExamined = 0;
+  // F7-6R0: QV-005 isAggregateRegistryAuthoritativelyConsistent across ALL
+  // call sites (instantiation path's aggregate_qv06_ns is a subset
+  // envelope of this timer; assignment/construction/publication lanes
+  // were previously untimed).
+  static inline std::uint64_t qv005Calls = 0;
+  static inline std::uint64_t qv005Ns = 0;
+  static inline std::uint64_t qv005RecordsExamined = 0;
+  // F7-6R0: split inside semantics::detail::copyAggregateValue — entry
+  // validation trio vs recursive subtree copy (freshness scans included).
+  static inline std::uint64_t aggCopyValidationNs = 0;
+  static inline std::uint64_t aggCopySubtreeNs = 0;
+
+  // -------------------------------------------------------------------
   // F7-4R1 dual-analysis reuse research: per-pass operation-class
   // evidence. Node-kind visits are indexed by
   // static_cast<std::size_t>(SourceSyntaxKind) at the Source-layer call
@@ -600,6 +670,46 @@ public:
     emit("indexed_value_merged_elements", indexedValueMergedElements);
     emit("result_field_world_scan_ns", resultFieldWorldScanNs);
     emit("result_field_child_world_examined", resultFieldChildWorldExamined);
+    emit("assign_nominal_lane_calls", assignNominalLaneCalls);
+    emit("assign_nominal_lane_ns", assignNominalLaneNs);
+    emit("assign_aggregate_move_calls", assignAggregateMoveCalls);
+    emit("assign_aggregate_move_ns", assignAggregateMoveNs);
+    emit("assign_aggregate_copy_calls", assignAggregateCopyCalls);
+    emit("assign_aggregate_copy_ns", assignAggregateCopyNs);
+    emit("assign_scalar_self_calls", assignScalarSelfCalls);
+    emit("assign_scalar_self_ns", assignScalarSelfNs);
+    emit("assign_scalar_init_calls", assignScalarInitCalls);
+    emit("assign_scalar_init_ns", assignScalarInitNs);
+    emit("assign_scalar_overwrite_calls", assignScalarOverwriteCalls);
+    emit("assign_scalar_overwrite_ns", assignScalarOverwriteNs);
+    emit("ls013_calls", ls013Calls);
+    emit("ls013_examined", ls013Examined);
+    emit("ls009_calls", ls009Calls);
+    emit("ls009_examined", ls009Examined);
+    emit("flow_loop_analysis_calls", flowLoopAnalysisCalls);
+    emit("flow_loop_iterations", flowLoopIterations);
+    emit("flow_iteration_eval_ns", flowIterationEvalNs);
+    emit("flow_backedge_ns", flowBackedgeNs);
+    emit("flow_join_calls", flowJoinCalls);
+    emit("flow_join_ns", flowJoinNs);
+    emit("flow_wellformed_calls", flowWellformedCalls);
+    emit("flow_wellformed_ns", flowWellformedNs);
+    emit("flow_same_env_ns", flowSameEnvNs);
+    emit("flow_classify_ns", flowClassifyNs);
+    emit("flow_stable_pass_ns", flowStablePassNs);
+    emit("lm002_save_calls", lm002SaveCalls);
+    emit("lm002_save_ns", lm002SaveNs);
+    emit("lm002_restore_calls", lm002RestoreCalls);
+    emit("lm002_restore_ns", lm002RestoreNs);
+    emit("assign_agg_copy_kernel_ns", assignAggCopyKernelNs);
+    emit("assign_agg_copy_insert_ns", assignAggCopyInsertNs);
+    emit("assign_agg_copy_provenance_ns", assignAggCopyProvenanceNs);
+    emit("assign_agg_copy_provenance_examined", assignAggCopyProvenanceExamined);
+    emit("qv005_calls", qv005Calls);
+    emit("qv005_ns", qv005Ns);
+    emit("qv005_records_examined", qv005RecordsExamined);
+    emit("agg_copy_validation_ns", aggCopyValidationNs);
+    emit("agg_copy_subtree_ns", aggCopySubtreeNs);
     emit("call_sites_contract", callSitesContract);
     emit("call_sites_production", callSitesProduction);
     emit("call_sites_other", callSitesOther);

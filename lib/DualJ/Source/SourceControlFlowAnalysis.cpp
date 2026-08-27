@@ -3272,6 +3272,8 @@ private:
 
   [[nodiscard]] Effect analyzeLoop(const SourceSyntaxNode &node,
                                    SourceNormalFlow incoming) {
+    if (tool::PerfDetail::enabled())
+      ++tool::PerfDetail::flowLoopAnalysisCalls;
     const auto target = loopTarget(node.span);
     Effect result;
     std::optional<SemanticType> binderType;
@@ -3330,11 +3332,15 @@ private:
       const bool previousRecord = record_;
       record_ = false;
       Effect condition;
-      if (node.kind == SourceSyntaxKind::While)
-        condition =
-            analyze(*node.children[0], SourceNormalFlow::reachable(head), true);
-      else
-        condition.normal = SourceNormalFlow::reachable(head);
+      {
+        tool::PerfDetail::Timer iterationEvalTimer(
+            tool::PerfDetail::flowIterationEvalNs);
+        if (node.kind == SourceSyntaxKind::While)
+          condition =
+              analyze(*node.children[0], SourceNormalFlow::reachable(head), true);
+        else
+          condition.normal = SourceNormalFlow::reachable(head);
+      }
       auto bodyEntry = condition.normal;
       if (node.kind == SourceSyntaxKind::While &&
           condition.normal.reachable()) {
@@ -3344,13 +3350,20 @@ private:
                                        bodyEntry, falseEntry);
       }
       Effect body;
-      if (bodyEntry.reachable() &&
-          (node.kind == SourceSyntaxKind::For ||
-           (condition.value.has_value() &&
-            condition.value->type ==
-                SourceFlowValueType::mvm(MvmTypeKind::Bool))))
-        body = analyzeLoopBody(node, *bodyEntry.environment, target, binderType);
-      const auto back = backedge(body, target, entry, node.span);
+      {
+        tool::PerfDetail::Timer iterationEvalTimer(
+            tool::PerfDetail::flowIterationEvalNs);
+        if (bodyEntry.reachable() &&
+            (node.kind == SourceSyntaxKind::For ||
+             (condition.value.has_value() &&
+              condition.value->type ==
+                  SourceFlowValueType::mvm(MvmTypeKind::Bool))))
+          body = analyzeLoopBody(node, *bodyEntry.environment, target, binderType);
+      }
+      const auto back = [&] {
+        tool::PerfDetail::Timer backedgeTimer(tool::PerfDetail::flowBackedgeNs);
+        return backedge(body, target, entry, node.span);
+      }();
       record_ = previousRecord;
       SourceFlowEnvironment next = entry;
       if (back.has_value()) {
@@ -3361,14 +3374,26 @@ private:
         next = *joined;
       }
       ++iterations;
-      if (sameSourceEnvironment(head, next)) {
+      if (tool::PerfDetail::enabled())
+        ++tool::PerfDetail::flowLoopIterations;
+      const bool sameEnvironment = [&] {
+        tool::PerfDetail::Timer sameEnvTimer(tool::PerfDetail::flowSameEnvNs);
+        return sameSourceEnvironment(head, next);
+      }();
+      if (sameEnvironment) {
         head = std::move(next);
         converged = true;
         break;
       }
-      const auto change = classifyDataflowEnvironmentChange(
-          coreEnvironment(head), coreEnvironment(next));
-      if (!change.has_value() || !sourceEnvironmentSubsumes(next, head))
+      bool progressFailed;
+      {
+        tool::PerfDetail::Timer classifyTimer(tool::PerfDetail::flowClassifyNs);
+        const auto change = classifyDataflowEnvironmentChange(
+            coreEnvironment(head), coreEnvironment(next));
+        progressFailed =
+            !change.has_value() || !sourceEnvironmentSubsumes(next, head);
+      }
+      if (progressFailed)
         break;
       head = std::move(next);
     }
@@ -3383,6 +3408,8 @@ private:
       result_.loops.push_back(SourceLoopFixedPointRecord{
           target, node.span, head, iterations, budget});
 
+    {
+      tool::PerfDetail::Timer stablePassTimer(tool::PerfDetail::flowStablePassNs);
     Effect condition;
     if (node.kind == SourceSyntaxKind::While) {
       condition =
@@ -3455,6 +3482,7 @@ private:
         continue;
       result.abrupt.push_back(std::move(abrupt));
     }
+    } // flowStablePassNs scope
     return result;
   }
 
@@ -3534,6 +3562,9 @@ namespace {
 bool isSourceFlowEnvironmentWellFormedImpl(
     const SourceFlowEnvironment &environment,
     const SourceProgramTypeContext *typeContext) {
+  if (tool::PerfDetail::enabled())
+    ++tool::PerfDetail::flowWellformedCalls;
+  tool::PerfDetail::Timer wellformedTimer(tool::PerfDetail::flowWellformedNs);
   if (!isDataflowEnvironmentWellFormed(coreEnvironment(environment)))
     return false;
   const auto bindings = environment.bindings();
@@ -3569,6 +3600,9 @@ std::optional<SourceFlowEnvironment>
 joinSourceFlowEnvironmentsImpl(const SourceFlowEnvironment &lhs,
                                const SourceFlowEnvironment &rhs,
                                const SourceProgramTypeContext *typeContext) {
+  if (tool::PerfDetail::enabled())
+    ++tool::PerfDetail::flowJoinCalls;
+  tool::PerfDetail::Timer joinTimer(tool::PerfDetail::flowJoinNs);
   if (!isSourceFlowEnvironmentWellFormedImpl(lhs, typeContext) ||
       !isSourceFlowEnvironmentWellFormedImpl(rhs, typeContext))
     return std::nullopt;

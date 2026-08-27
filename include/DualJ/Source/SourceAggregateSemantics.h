@@ -90,6 +90,14 @@ isAggregateRegistryAuthoritativelyConsistent(
     const SourceProgramTypeContext& context,
     std::span<const semantics::AggregateValueRecord>
         aggregateRegistry) {
+  // F7-6R0: QV-005 cross-lane attribution (opt-in; superset envelope of
+  // the instantiation-path aggregate_qv06_ns timer).
+  const bool observe = tool::PerfDetail::enabled();
+  if (observe) {
+    ++tool::PerfDetail::qv005Calls;
+    tool::PerfDetail::qv005RecordsExamined += aggregateRegistry.size();
+  }
+  tool::PerfDetail::Timer qv005Timer(tool::PerfDetail::qv005Ns);
   for (const auto& record : aggregateRegistry) {
     const auto schema =
         deriveAuthoritativeAggregateSchema(context, record.type);

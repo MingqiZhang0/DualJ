@@ -1,6 +1,7 @@
 #include "DualJ/Source/CallableInvocation.h"
 
 #include "DualJ/Semantics/SemanticState.h"
+#include "DualJ/Tool/PerfDetail.h"
 
 namespace dualj::source {
 namespace {
@@ -25,9 +26,15 @@ bool mayAlias(IdentityState lhs, IdentityState rhs) {
 
 const CallCallerBindingState *findCallerBinding(
     std::span<const CallCallerBindingState> callerState, BindingId binding) {
-  for (const auto &entry : callerState)
+  // F7-6R0: LS-013 scan-volume evidence (opt-in counters only).
+  if (tool::PerfDetail::enabled())
+    ++tool::PerfDetail::ls013Calls;
+  for (const auto &entry : callerState) {
+    if (tool::PerfDetail::enabled())
+      ++tool::PerfDetail::ls013Examined;
     if (entry.binding == binding)
       return &entry;
+  }
   return nullptr;
 }
 
