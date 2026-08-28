@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -16,6 +17,32 @@
 #include <vector>
 
 namespace dualj::source {
+
+// Immutable validation authority issued only after one program's nominal
+// formation has completed.  FlowStateArena owns this snapshot rather than a
+// SourceProgramTypeContext pointer, so a validation certificate cannot outlive
+// or observe mutation of the authority that proved it.
+class SourceFlowValidationAuthority final {
+public:
+  [[nodiscard]] std::optional<semantics::TypeSemantics>
+  typeSemantics(semantics::SemanticType type) const;
+
+  [[nodiscard]] std::optional<semantics::TypeUniverseId> identity() const {
+    return identity_;
+  }
+
+  [[nodiscard]] static std::shared_ptr<const SourceFlowValidationAuthority>
+  intrinsicOnly();
+
+private:
+  friend class SourceProgramTypeContext;
+  SourceFlowValidationAuthority(
+      std::optional<semantics::TypeUniverseId> identity,
+      std::map<semantics::SemanticType, semantics::TypeSemantics> nominal);
+
+  std::optional<semantics::TypeUniverseId> identity_;
+  std::map<semantics::SemanticType, semantics::TypeSemantics> nominal_;
+};
 
 // Nominal type formation diagnostics. Every kind here is a source
 // validity error: a program that produces any of them fails nominal type
@@ -197,11 +224,23 @@ public:
     return diagnostics_.empty();
   }
 
+  // Non-null only after formNominalTypes() has completed. The returned object
+  // is immutable and independently owned; pointer equality is therefore an
+  // identity comparison between frozen snapshots, not a mutation epoch guess.
+  [[nodiscard]] std::shared_ptr<const SourceFlowValidationAuthority>
+  flowValidationAuthority() const {
+    return flowValidationAuthority_;
+  }
+
 private:
+  void freezeFlowValidationAuthority();
+
   semantics::TypeUniverse universe_;
   std::vector<SourceNominalTypeDescriptor> descriptors_;
   std::map<std::string, std::size_t, std::less<>> declarationsByName_;
   std::vector<SourceNominalFormationDiagnostic> diagnostics_;
+  std::shared_ptr<const SourceFlowValidationAuthority>
+      flowValidationAuthority_;
   bool formationComplete_ = false;
 };
 

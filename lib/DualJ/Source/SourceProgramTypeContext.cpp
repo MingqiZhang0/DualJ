@@ -103,6 +103,45 @@ void forEachCyclicComponent(const NominalDependencyGraph& graph,
 
 } // namespace
 
+SourceFlowValidationAuthority::SourceFlowValidationAuthority(
+    std::optional<semantics::TypeUniverseId> identity,
+    std::map<semantics::SemanticType, semantics::TypeSemantics> nominal)
+    : identity_(identity), nominal_(std::move(nominal)) {}
+
+std::optional<semantics::TypeSemantics>
+SourceFlowValidationAuthority::typeSemantics(
+    semantics::SemanticType type) const {
+  if (const auto intrinsic = semantics::intrinsicTypeSemantics(type);
+      intrinsic.has_value())
+    return intrinsic;
+  const auto found = nominal_.find(type);
+  return found == nominal_.end()
+             ? std::nullopt
+             : std::optional<semantics::TypeSemantics>{found->second};
+}
+
+std::shared_ptr<const SourceFlowValidationAuthority>
+SourceFlowValidationAuthority::intrinsicOnly() {
+  static const auto authority =
+      std::shared_ptr<const SourceFlowValidationAuthority>(
+          new SourceFlowValidationAuthority(
+              std::nullopt, {}));
+  return authority;
+}
+
+void SourceProgramTypeContext::freezeFlowValidationAuthority() {
+  std::map<semantics::SemanticType, semantics::TypeSemantics> nominal;
+  for (const auto &descriptor : descriptors_) {
+    const auto type = semantics::SemanticType::nominal(descriptor.instance);
+    if (const auto resolved = universe_.typeSemantics(type);
+        resolved.has_value())
+      nominal.emplace(type, *resolved);
+  }
+  flowValidationAuthority_ =
+      std::shared_ptr<const SourceFlowValidationAuthority>(
+          new SourceFlowValidationAuthority(identity(), std::move(nominal)));
+}
+
 const SourceNominalTypeDescriptor*
 SourceProgramTypeContext::findNominalType(std::string_view name) const {
   const auto it = declarationsByName_.find(name);
@@ -133,8 +172,10 @@ void SourceProgramTypeContext::formNominalTypes(
   // No nominal identity is formed over a syntactically broken program;
   // the parser already carries those diagnostics, and every nominal
   // semantics query stays unavailable.
-  if (!parsed.complete())
+  if (!parsed.complete()) {
+    freezeFlowValidationAuthority();
     return;
+  }
 
   const auto diagnose = [this](SourceNominalFormationDiagnosticKind kind,
                                SourceSpan span, std::string message) {
@@ -394,6 +435,8 @@ void SourceProgramTypeContext::formNominalTypes(
   for (auto& descriptor : descriptors_)
     if (descriptor.state == SourceNominalFormationState::Predeclared)
       descriptor.state = SourceNominalFormationState::Invalid;
+
+  freezeFlowValidationAuthority();
 }
 
 const SourceNominalFieldSchema*

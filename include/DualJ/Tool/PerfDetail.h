@@ -560,6 +560,26 @@ public:
   // between buckets as its check count increases.
   static inline std::array<std::uint64_t, 6> qv006ChecksPerStateHistogram{};
   static inline std::array<std::uint64_t, 5> qv006BHistogram{};
+  // F7-6R2 arena-bound validation certificates. Event clocks are collected
+  // only under DUALJ_PERF_DETAIL; normal mode pays no clock reads.
+  static inline std::uint64_t qv006Queries = 0;
+  static inline std::uint64_t qv006CertificateValidHits = 0;
+  static inline std::uint64_t qv006CertificateInvalidHits = 0;
+  static inline std::uint64_t qv006UnknownFallbacks = 0;
+  static inline std::uint64_t qv006FullRecomputes = 0;
+  static inline std::uint64_t qv006VerifyRecomputes = 0;
+  static inline std::uint64_t qv006VerifyMismatches = 0;
+  static inline std::uint64_t qv006StatesPublishedValid = 0;
+  static inline std::uint64_t qv006StatesPublishedInvalid = 0;
+  static inline std::uint64_t qv006StatesPublishedUnknown = 0;
+  static inline std::array<std::uint64_t, 11> qv006ProvenanceCounts{};
+  static inline std::uint64_t qv006FactLocalValidationCount = 0;
+  static inline std::uint64_t qv006FactLocalValidationNs = 0;
+  static inline std::uint64_t qv006ReferenceFullValidationNs = 0;
+  static inline std::uint64_t qv006ValidatedQueryNs = 0;
+  static inline std::uint64_t qv006CertificateLogicalBytes = 0;
+  static inline std::uint64_t qv006CertificateCapacityBytes = 0;
+  static inline std::uint64_t qv006EmbeddedStateBytes = 0;
   // LM-002 concrete iteration state snapshots (result phase).
   static inline std::uint64_t lm002SaveCalls = 0;
   static inline std::uint64_t lm002SaveNs = 0;
@@ -802,6 +822,34 @@ public:
     emit("qv006_b_le_128", qv006BHistogram[2]);
     emit("qv006_b_le_512", qv006BHistogram[3]);
     emit("qv006_b_gt_512", qv006BHistogram[4]);
+    emit("qv006_queries", qv006Queries);
+    emit("qv006_certificate_valid_hits", qv006CertificateValidHits);
+    emit("qv006_certificate_invalid_hits", qv006CertificateInvalidHits);
+    emit("qv006_unknown_fallbacks", qv006UnknownFallbacks);
+    emit("qv006_full_recomputes", qv006FullRecomputes);
+    emit("qv006_verify_recomputes", qv006VerifyRecomputes);
+    emit("qv006_verify_mismatches", qv006VerifyMismatches);
+    emit("states_published_valid", qv006StatesPublishedValid);
+    emit("states_published_invalid", qv006StatesPublishedInvalid);
+    emit("states_published_unknown", qv006StatesPublishedUnknown);
+    emit("provenance_empty", qv006ProvenanceCounts[0]);
+    emit("provenance_insert", qv006ProvenanceCounts[1]);
+    emit("provenance_update", qv006ProvenanceCounts[2]);
+    emit("provenance_project", qv006ProvenanceCounts[3]);
+    emit("provenance_join_existing_lhs", qv006ProvenanceCounts[4]);
+    emit("provenance_join_existing_rhs", qv006ProvenanceCounts[5]);
+    emit("provenance_join_derived", qv006ProvenanceCounts[6]);
+    emit("provenance_standalone_unknown", qv006ProvenanceCounts[7]);
+    emit("provenance_cross_arena_unknown", qv006ProvenanceCounts[8]);
+    emit("provenance_unproven_unknown", qv006ProvenanceCounts[9]);
+    emit("provenance_full_recompute", qv006ProvenanceCounts[10]);
+    emit("fact_local_validation_count", qv006FactLocalValidationCount);
+    emit("fact_local_validation_ns", qv006FactLocalValidationNs);
+    emit("reference_full_validation_ns", qv006ReferenceFullValidationNs);
+    emit("validated_query_ns", qv006ValidatedQueryNs);
+    emit("qv006_certificate_logical_bytes", qv006CertificateLogicalBytes);
+    emit("qv006_certificate_capacity_bytes", qv006CertificateCapacityBytes);
+    emit("qv006_embedded_state_bytes", qv006EmbeddedStateBytes);
     emit("lm002_save_calls", lm002SaveCalls);
     emit("lm002_save_ns", lm002SaveNs);
     emit("lm002_restore_calls", lm002RestoreCalls);

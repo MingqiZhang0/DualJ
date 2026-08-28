@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <source_location>
@@ -535,6 +536,142 @@ end
   return expect(moved.normal.environment->find(binding).has_value()) &&
          expect(moved.findAfter(moved.flowPoints[*retainedPoint], binding)
                     .has_value());
+}
+
+[[nodiscard]] bool validationCertificateLawsHold() {
+  constexpr std::string_view source = R"duj(
+function certificate(Bool cond) -> Int64
+  x = 0
+  if cond
+    x = 1
+  else
+    x = 2
+  end
+  while cond
+    x = x + 1
+    break
+  end
+  x
+end
+)duj";
+  const auto syntax = parseDualJSource(source);
+  SourceProgramTypeContext context;
+  context.formNominalTypes(syntax);
+  const auto lexical = resolveSourceSyntaxLexically(syntax);
+  const auto flow = analyzeSourceControlFlow(syntax, lexical, authority,
+                                             nullptr, context);
+  const auto *result = [&]() -> const SourceControlFlowFunctionResult * {
+    for (const auto &callable : lexical.callables)
+      if (callable.name == "certificate")
+        return flow.findFunction(callable.id);
+    return nullptr;
+  }();
+  if (!expect(result != nullptr && result->normal.reachable()))
+    return false;
+  auto base = *result->normal.environment;
+  const auto x = bindingId(lexical, "x");
+  const auto cond = bindingId(lexical, "cond");
+  if (!expect(x.has_value() && cond.has_value()) ||
+      !expect(isSourceFlowEnvironmentWellFormed(base, context)))
+    return false;
+
+  const bool forcedUnknown = [] {
+    const char *raw = std::getenv("DUALJ_FLOW_VALIDATION_FORCE_UNKNOWN");
+    return raw != nullptr && raw[0] != '\0' && raw[0] != '0';
+  }();
+  const auto baseInfo = inspectSourceFlowValidationCertificate(base);
+  if (!expect(baseInfo.hasFrozenAuthority) ||
+      !expect(baseInfo.embeddedStateBytes == 8) ||
+      !expect(baseInfo.certificateBytesPerState == 2) ||
+      !expect(baseInfo.validation ==
+              (forcedUnknown ? FlowStateValidation::Unknown
+                             : FlowStateValidation::Valid)))
+    return false;
+
+  // Copy/snapshot is the exact same immutable StateID and certificate.
+  auto copied = base;
+  if (!expect(copied.stateId() == base.stateId()) ||
+      !expect(inspectSourceFlowValidationCertificate(copied).validation ==
+              baseInfo.validation))
+    return false;
+
+  // Project is an order-preserving active-slot subset. Re-inserting x uses
+  // its one canonical schema slot; both paths retain/derive Valid.
+  auto projected = base;
+  const std::array<BindingId, 1> retained{*cond};
+  projected.project(retained);
+  const auto projectedInfo = inspectSourceFlowValidationCertificate(projected);
+  if (!expect(projectedInfo.validation ==
+              (forcedUnknown ? FlowStateValidation::Unknown
+                             : FlowStateValidation::Valid)) ||
+      !expect(projectedInfo.origin == FlowStateValidationOrigin::Project))
+    return false;
+  auto xFact = *base.find(*x);
+  projected.set(xFact);
+  const auto insertedInfo = inspectSourceFlowValidationCertificate(projected);
+  if (!expect(insertedInfo.validation ==
+              (forcedUnknown ? FlowStateValidation::Unknown
+                             : FlowStateValidation::Valid)) ||
+      !expect(insertedInfo.origin == FlowStateValidationOrigin::Insert))
+    return false;
+
+  // Two exact identities join to a derived Choice fact. Every changed fact is
+  // locally validated before the intermediate state is published.
+  auto left = base;
+  auto right = base;
+  auto leftFact = *left.find(*x);
+  auto rightFact = leftFact;
+  leftFact.core.identity = IdentityState::exact(ValueInstanceId{8801});
+  rightFact.core.identity = IdentityState::exact(ValueInstanceId{8802});
+  left.set(leftFact);
+  right.set(rightFact);
+  const auto joined = joinSourceFlowEnvironments(left, right, context);
+  if (!expect(joined.has_value()) ||
+      !expect(isSourceFlowEnvironmentWellFormed(*joined, context)))
+    return false;
+  const auto joinedInfo = inspectSourceFlowValidationCertificate(*joined);
+  if (!expect(joinedInfo.validation ==
+              (forcedUnknown ? FlowStateValidation::Unknown
+                             : FlowStateValidation::Valid)) ||
+      !expect(forcedUnknown ||
+              joinedInfo.origin == FlowStateValidationOrigin::JoinDerived))
+    return false;
+
+  // A supported mutation of a bound state can prove Invalid exactly. The
+  // certificate must agree with the canonical predicate in every mode.
+  auto malformedBound = base;
+  auto malformedFact = *malformedBound.find(*x);
+  malformedFact.core.init = InitState::Initialized;
+  malformedFact.core.identity = IdentityState::none();
+  malformedBound.set(malformedFact);
+  const auto malformedBoundInfo =
+      inspectSourceFlowValidationCertificate(malformedBound);
+  if (!expect(malformedBoundInfo.validation ==
+              (forcedUnknown ? FlowStateValidation::Unknown
+                             : FlowStateValidation::Invalid)) ||
+      !expect(!isSourceFlowEnvironmentWellFormed(malformedBound, context)))
+    return false;
+
+  // Standalone and cross-arena publication fail closed to Unknown. A second
+  // frozen context is incompatible even for builtin-only facts, so its query
+  // must recompute rather than consume the first arena's certificate.
+  SourceFlowEnvironment standalone{base.bindings()};
+  if (!expect(inspectSourceFlowValidationCertificate(standalone).validation ==
+              FlowStateValidation::Unknown))
+    return false;
+  auto crossBindings = base.bindings();
+  for (auto &fact : crossBindings)
+    if (fact.core.binding == *x)
+      fact.core.identity = IdentityState::exact(ValueInstanceId{9901});
+  SourceFlowEnvironment crossOther{std::move(crossBindings)};
+  const auto cross = joinSourceFlowEnvironments(left, crossOther, context);
+  if (!expect(cross.has_value()) ||
+      !expect(inspectSourceFlowValidationCertificate(*cross).validation ==
+              FlowStateValidation::Unknown))
+    return false;
+  SourceProgramTypeContext incompatible;
+  incompatible.formNominalTypes(syntax);
+  return expect(isSourceFlowEnvironmentWellFormed(base, incompatible));
 }
 
 [[nodiscard]] bool flowPointLookupLawsHold() {
@@ -2193,6 +2330,7 @@ int main() {
   std::size_t largeSourceBytes = 0;
   std::size_t largeMaximumLoopIterations = 0;
   if (!sourceEnvironmentLawsHold() || !resultArenaLifetimeLawsHold() ||
+      !validationCertificateLawsHold() ||
       !flowPointLookupLawsHold() ||
       !cleanupGuardLawsHold() ||
       !fixtureCasesHold() || !branchCasesHold() ||

@@ -14,6 +14,7 @@
 #include <numeric>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
 #include <tuple>
 #include <utility>
 
@@ -81,6 +82,61 @@ struct Qv006ResearchLookup {
   bool value = false;
 };
 
+enum class SourceFlowValidationMode : std::uint8_t {
+  Reference,
+  Validated,
+  Verify,
+};
+
+[[nodiscard]] SourceFlowValidationMode sourceFlowValidationMode() {
+  static const auto mode = [] {
+    const char *raw = std::getenv("DUALJ_FLOW_VALIDATION");
+    if (raw == nullptr)
+      return SourceFlowValidationMode::Reference;
+    const std::string_view value{raw};
+    if (value == "validated" || value == "VALIDATED")
+      return SourceFlowValidationMode::Validated;
+    if (value == "verify" || value == "VERIFY")
+      return SourceFlowValidationMode::Verify;
+    return SourceFlowValidationMode::Reference;
+  }();
+  return mode;
+}
+
+[[nodiscard]] bool forceUnknownFlowValidation() {
+  static const bool force = [] {
+    const char *raw = std::getenv("DUALJ_FLOW_VALIDATION_FORCE_UNKNOWN");
+    return raw != nullptr && raw[0] != '\0' && raw[0] != '0';
+  }();
+  return force;
+}
+
+template <typename TypeSemanticsResolver>
+[[nodiscard]] bool isSourceBindingFlowFactWellFormedCanonical(
+    const SourceBindingFlowFact &binding,
+    TypeSemanticsResolver &&resolveSemantics) {
+  if (!isDataflowBindingFactWellFormed(binding.core))
+    return false;
+  if (binding.core.init == InitState::Initialized &&
+      binding.absentCauses.bits != 0)
+    return false;
+  if (binding.core.init != InitState::Initialized &&
+      binding.absentCauses.bits == 0)
+    return false;
+  const auto bindingSemantics = resolveSemantics(binding.core.type);
+  if (!bindingSemantics.has_value())
+    return false;
+  if (bindingSemantics->requiresCleanup) {
+    if (binding.ownership == SourceOwnershipFlowState::NotApplicable)
+      return false;
+  } else if (binding.ownership != SourceOwnershipFlowState::NotApplicable) {
+    return false;
+  }
+  return binding.capabilityValidity !=
+             CallCapabilityValidity::ExpiredConsumedRoot ||
+         binding.lifetimeRoot.kind() == IdentityState::Kind::Exact;
+}
+
 class SourceFlowSchema {
 public:
   explicit SourceFlowSchema(std::vector<BindingId> bindings)
@@ -136,8 +192,12 @@ private:
 
 class FlowStateArena {
 public:
-  explicit FlowStateArena(std::vector<BindingId> bindings)
-      : schema_(std::move(bindings)), primaryStatic_(schema_.size()) {
+  explicit FlowStateArena(
+      std::vector<BindingId> bindings,
+      std::shared_ptr<const SourceFlowValidationAuthority> authority = {},
+      std::uint64_t functionId = 0)
+      : schema_(std::move(bindings)), primaryStatic_(schema_.size()),
+        validationAuthority_(std::move(authority)), functionId_(functionId) {
     if (tool::PerfDetail::qv006ResearchEnabled())
       ++tool::PerfDetail::qv006ArenaCount;
     StateRoot root;
@@ -147,7 +207,14 @@ public:
     const auto rootId = addRoot(std::move(root));
     Domain domain;
     domain.active.assign((schema_.size() + 63) / 64, 0);
-    empty_ = addState(addDomain(std::move(domain)), rootId);
+    empty_ = addState(
+        addDomain(std::move(domain)), rootId,
+        validationAuthority_ ? FlowStateValidation::Valid
+                             : FlowStateValidation::Unknown,
+        validationAuthority_ ? FlowStateValidationOrigin::Empty
+                             : functionId_ == 0
+                                   ? FlowStateValidationOrigin::StandaloneUnknown
+                                   : FlowStateValidationOrigin::UnprovenUnknown);
   }
 
   [[nodiscard]] SourceFlowEnvironment emptyEnvironment() {
@@ -202,7 +269,10 @@ public:
     return checked(states_, state.value(), "FlowStateId").domain;
   }
 
-  void set(SourceFlowEnvironment &environment, SourceBindingFlowFact fact) {
+  void set(SourceFlowEnvironment &environment, SourceBindingFlowFact fact,
+           std::optional<FlowStateValidationOrigin> requestedOrigin =
+               std::nullopt,
+           bool publicationMustBeUnknown = false) {
     const auto slot = schema_.slot(fact.core.binding);
     if (!slot.has_value())
       throw std::invalid_argument("binding is outside immutable flow schema");
@@ -214,6 +284,28 @@ public:
     const bool active = isActive(oldDomain, *slot);
     if (active && dynamicFact(oldState, *slot) == candidate) {
       return;
+    }
+
+    FlowStateValidation validation = FlowStateValidation::Unknown;
+    if (!publicationMustBeUnknown &&
+        stateValidation(environment.state_) == FlowStateValidation::Valid &&
+        validationAuthority_) {
+      const bool detail = tool::PerfDetail::enabled();
+      const auto start = detail ? std::optional{std::chrono::steady_clock::now()}
+                                : std::nullopt;
+      if (detail)
+        ++tool::PerfDetail::qv006FactLocalValidationCount;
+      const bool valid = isSourceBindingFlowFactWellFormedCanonical(
+          materializeFact(*slot, candidate), [this](SemanticType type) {
+            return validationAuthority_->typeSemantics(type);
+          });
+      if (start.has_value())
+        tool::PerfDetail::qv006FactLocalValidationNs +=
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - *start)
+                .count();
+      validation = valid ? FlowStateValidation::Valid
+                         : FlowStateValidation::Invalid;
     }
 
     auto domainId = oldState.domain;
@@ -230,7 +322,10 @@ public:
     auto page = checked(pages_, root.pages[pageIndex].value(), "PageId");
     page.facts[pageOffset] = candidate;
     root.pages[pageIndex] = addPage(std::move(page));
-    environment.state_ = addState(domainId, addRoot(std::move(root)));
+    environment.state_ = addState(
+        domainId, addRoot(std::move(root)), validation,
+        requestedOrigin.value_or(active ? FlowStateValidationOrigin::Update
+                                        : FlowStateValidationOrigin::Insert));
   }
 
   void project(SourceFlowEnvironment &environment,
@@ -251,7 +346,28 @@ public:
     }
     if (projected.active == oldDomain.active)
       return;
-    environment.state_ = addState(addDomain(std::move(projected)), oldState.root);
+    const auto inherited = stateValidation(environment.state_);
+    environment.state_ = addState(
+        addDomain(std::move(projected)), oldState.root,
+        inherited == FlowStateValidation::Valid ? FlowStateValidation::Valid
+                                                : FlowStateValidation::Unknown,
+        FlowStateValidationOrigin::Project);
+  }
+
+  [[nodiscard]] FlowStateValidation stateValidation(FlowStateId state) const {
+    return checked(validations_, state.value(), "FlowState validation");
+  }
+
+  [[nodiscard]] FlowStateValidationOrigin
+  stateValidationOrigin(FlowStateId state) const {
+    return checked(validationOrigins_, state.value(),
+                   "FlowState validation origin");
+  }
+
+  [[nodiscard]] bool authorityMatches(
+      const std::shared_ptr<const SourceFlowValidationAuthority> &authority)
+      const {
+    return validationAuthority_ && validationAuthority_ == authority;
   }
 
   [[nodiscard]] std::optional<SourceFlowEnvironment>
@@ -382,11 +498,15 @@ public:
     for (const auto &domain : domains_)
       bytes += domain.active.capacity() * sizeof(std::uint64_t);
     bytes += states_.capacity() * sizeof(State);
+    bytes += validations_.capacity() * sizeof(FlowStateValidation);
+    bytes += validationOrigins_.capacity() *
+             sizeof(FlowStateValidationOrigin);
     return bytes;
   }
 
 private:
   friend class SourceFlowEnvironment;
+  friend struct FlowValidationAccess;
   static constexpr std::size_t factsPerPage = DUALJ_FLOW_FACTS_PER_PAGE;
   static constexpr std::uint32_t noSideId =
       std::numeric_limits<std::uint32_t>::max();
@@ -618,6 +738,11 @@ private:
   [[nodiscard]] SourceBindingFlowFact materializeFact(const State &state,
                                                        FlowSlot slot) const {
     const auto &dynamic = dynamicFact(state, slot);
+    return materializeFact(slot, dynamic);
+  }
+
+  [[nodiscard]] SourceBindingFlowFact
+  materializeFact(FlowSlot slot, const DynamicFlowFact &dynamic) const {
     const auto &info = staticInfo(slot, dynamic);
     return SourceBindingFlowFact{
         DataflowBindingFact{
@@ -655,10 +780,44 @@ private:
     return id;
   }
 
-  [[nodiscard]] FlowStateId addState(DomainId domain, StateRootId root) {
+  [[nodiscard]] FlowStateId addState(DomainId domain, StateRootId root,
+                                     FlowStateValidation validation,
+                                     FlowStateValidationOrigin origin) {
     const auto id =
         checkedId<FlowStateId>(states_, "FlowStateId capacity exhausted");
     states_.push_back(State{domain, root});
+    if (forceUnknownFlowValidation() &&
+        validation != FlowStateValidation::Unknown)
+      validation = FlowStateValidation::Unknown;
+    const auto oldValidationCapacity = validations_.capacity();
+    const auto oldOriginCapacity = validationOrigins_.capacity();
+    validations_.push_back(validation);
+    validationOrigins_.push_back(origin);
+    if (tool::PerfDetail::enabled()) {
+      tool::PerfDetail::qv006CertificateLogicalBytes +=
+          sizeof(FlowStateValidation) + sizeof(FlowStateValidationOrigin);
+      tool::PerfDetail::qv006CertificateCapacityBytes +=
+          (validations_.capacity() - oldValidationCapacity) *
+              sizeof(FlowStateValidation) +
+          (validationOrigins_.capacity() - oldOriginCapacity) *
+              sizeof(FlowStateValidationOrigin);
+      tool::PerfDetail::qv006EmbeddedStateBytes =
+          std::max(tool::PerfDetail::qv006EmbeddedStateBytes,
+                   static_cast<std::uint64_t>(sizeof(State)));
+      switch (validation) {
+      case FlowStateValidation::Valid:
+        ++tool::PerfDetail::qv006StatesPublishedValid;
+        break;
+      case FlowStateValidation::Invalid:
+        ++tool::PerfDetail::qv006StatesPublishedInvalid;
+        break;
+      case FlowStateValidation::Unknown:
+        ++tool::PerfDetail::qv006StatesPublishedUnknown;
+        break;
+      }
+      ++tool::PerfDetail::qv006ProvenanceCounts[
+          static_cast<std::size_t>(origin)];
+    }
     if (tool::PerfDetail::qv006ResearchEnabled()) {
       ++tool::PerfDetail::qv006StatesCreated;
       tool::PerfDetail::qv006MaxStatesPerArena = std::max(
@@ -701,6 +860,10 @@ private:
   std::vector<StateRoot> roots_;
   std::vector<Domain> domains_;
   std::vector<State> states_;
+  std::vector<FlowStateValidation> validations_;
+  std::vector<FlowStateValidationOrigin> validationOrigins_;
+  std::shared_ptr<const SourceFlowValidationAuthority> validationAuthority_;
+  std::uint64_t functionId_ = 0;
   std::map<std::uint64_t, std::vector<Qv006ResearchEntry>> qv006Shadow_;
   std::vector<std::uint8_t> qv006StateSeen_;
   std::map<Qv006PairKey, std::uint64_t> qv006PairChecks_;
@@ -744,6 +907,54 @@ struct Qv006ResearchAccess {
   }
 };
 
+struct FlowValidationAccess {
+  [[nodiscard]] static FlowStateValidation
+  validation(const SourceFlowEnvironment &environment) {
+    return environment.arena_->stateValidation(environment.state_);
+  }
+
+  [[nodiscard]] static FlowStateValidationOrigin
+  origin(const SourceFlowEnvironment &environment) {
+    return environment.arena_->stateValidationOrigin(environment.state_);
+  }
+
+  [[nodiscard]] static bool authorityMatches(
+      const SourceFlowEnvironment &environment,
+      const std::shared_ptr<const SourceFlowValidationAuthority> &authority) {
+    return environment.arena_->authorityMatches(authority);
+  }
+
+  [[nodiscard]] static std::uint64_t
+  functionId(const SourceFlowEnvironment &environment) {
+    return environment.arena_->functionId_;
+  }
+
+  [[nodiscard]] static bool
+  hasAuthority(const SourceFlowEnvironment &environment) {
+    return environment.arena_->validationAuthority_ != nullptr;
+  }
+
+  static void setCrossArena(SourceFlowEnvironment &environment,
+                            SourceBindingFlowFact fact) {
+    environment.arena_->set(
+        environment, std::move(fact),
+        FlowStateValidationOrigin::CrossArenaUnknown, true);
+  }
+
+  [[nodiscard]] static const void *
+  arenaIdentity(const SourceFlowEnvironment &environment) {
+    return environment.arena_;
+  }
+
+  [[nodiscard]] static constexpr std::size_t certificateBytesPerState() {
+    return sizeof(FlowStateValidation) + sizeof(FlowStateValidationOrigin);
+  }
+
+  [[nodiscard]] static constexpr std::size_t embeddedStateBytes() {
+    return sizeof(FlowStateArena::State);
+  }
+};
+
 SourceFlowEnvironment::SourceFlowEnvironment()
     : arena_(nullptr), state_(FlowStateId{0}) {
   standaloneOwner_ =
@@ -770,6 +981,19 @@ SourceFlowEnvironment::SourceFlowEnvironment(
     FlowStateArena *arena, FlowStateId state,
     std::shared_ptr<FlowStateArena> owner)
     : arena_(arena), state_(state), standaloneOwner_(std::move(owner)) {}
+
+SourceFlowValidationCertificateDebugInfo
+inspectSourceFlowValidationCertificate(
+    const SourceFlowEnvironment &environment) {
+  return SourceFlowValidationCertificateDebugInfo{
+      FlowValidationAccess::validation(environment),
+      FlowValidationAccess::origin(environment),
+      FlowValidationAccess::arenaIdentity(environment),
+      environment.stateId().value(), environment.size(),
+      FlowValidationAccess::certificateBytesPerState(),
+      FlowValidationAccess::embeddedStateBytes(),
+      FlowValidationAccess::hasAuthority(environment)};
+}
 
 std::vector<SourceBindingFlowFact> SourceFlowEnvironment::bindings() const {
   return arena_->materialize(state_);
@@ -972,7 +1196,8 @@ namespace {
 [[nodiscard]] bool isSourceFlowEnvironmentWellFormedImpl(
     const SourceFlowEnvironment &environment,
     const SourceProgramTypeContext *typeContext,
-    Qv006ResearchCallSite callSite = Qv006ResearchCallSite::Direct);
+    Qv006ResearchCallSite callSite = Qv006ResearchCallSite::Direct,
+    bool allowCertificate = true);
 [[nodiscard]] std::optional<SourceFlowEnvironment>
 joinSourceFlowEnvironmentsImpl(const SourceFlowEnvironment &lhs,
                                const SourceFlowEnvironment &rhs,
@@ -1049,6 +1274,9 @@ FlowStateArena::join(const SourceFlowEnvironment &lhs,
   if (leftDomain.active != rightDomain.active)
     return std::nullopt;
   if (lhs.state_ == rhs.state_) {
+    if (tool::PerfDetail::enabled())
+      ++tool::PerfDetail::qv006ProvenanceCounts[static_cast<std::size_t>(
+          FlowStateValidationOrigin::JoinExistingLhs)];
     return lhs;
   }
 
@@ -1076,16 +1304,21 @@ FlowStateArena::join(const SourceFlowEnvironment &lhs,
       auto causes = joinCauses(left.absentCauses, right.absentCauses);
       if (core->init == InitState::Initialized)
         causes = {};
-      result.set(SourceBindingFlowFact{
+      set(result, SourceBindingFlowFact{
           *core, causes, left.declarationSpan,
           joinOwnership(left.ownership, right.ownership),
           joinIdentityStates(left.lifetimeRoot, right.lifetimeRoot),
           joinCapabilityValidity(left.capabilityValidity,
-                                 right.capabilityValidity)});
+                                 right.capabilityValidity)},
+          FlowStateValidationOrigin::JoinDerived);
     }
   }
-  if (result == rhs)
+  if (result == rhs) {
+    if (tool::PerfDetail::enabled())
+      ++tool::PerfDetail::qv006ProvenanceCounts[static_cast<std::size_t>(
+          FlowStateValidationOrigin::JoinExistingRhs)];
     return rhs;
+  }
   return result;
 }
 
@@ -1253,7 +1486,11 @@ public:
         constructions_(constructions), typeContext_(typeContext),
         observationRecorder_(observationRecorder),
         arena_(std::make_shared<FlowStateArena>(
-            flowBindingsForCallable(lexical, callable.id))) {
+            flowBindingsForCallable(lexical, callable.id),
+            typeContext != nullptr
+                ? typeContext->flowValidationAuthority()
+                : SourceFlowValidationAuthority::intrinsicOnly(),
+            callable.id.value())) {
     collectLoopTargets(function_);
     result_.callable = callable_.id;
     result_.span = function_.span;
@@ -3797,82 +4034,70 @@ namespace {
   for (std::size_t index = 1; index < bindings.size(); ++index)
     if (!(bindings[index - 1].core.binding < bindings[index].core.binding))
       return false;
-  for (const auto &binding : bindings) {
-    if (binding.core.init == InitState::Initialized &&
-        binding.absentCauses.bits != 0)
+  for (const auto &binding : bindings)
+    if (!isSourceBindingFlowFactWellFormedCanonical(
+            binding, [typeContext](SemanticType type) {
+              return authoritativeSemanticsFor(type, typeContext);
+            }))
       return false;
-    if (binding.core.init != InitState::Initialized &&
-        binding.absentCauses.bits == 0)
-      return false;
-    const auto bindingSemantics =
-        authoritativeSemanticsFor(binding.core.type, typeContext);
-    if (!bindingSemantics.has_value())
-      return false;
-    if (bindingSemantics->requiresCleanup) {
-      if (binding.ownership == SourceOwnershipFlowState::NotApplicable)
-        return false;
-    } else if (binding.ownership != SourceOwnershipFlowState::NotApplicable) {
-      return false;
-    }
-    if (binding.capabilityValidity ==
-            CallCapabilityValidity::ExpiredConsumedRoot &&
-        binding.lifetimeRoot.kind() != IdentityState::Kind::Exact)
-      return false;
-  }
   return true;
 }
 
 bool isSourceFlowEnvironmentWellFormedImpl(
     const SourceFlowEnvironment &environment,
     const SourceProgramTypeContext *typeContext,
-    Qv006ResearchCallSite callSite) {
+    Qv006ResearchCallSite callSite,
+    bool allowCertificate) {
   using Clock = std::chrono::steady_clock;
   const bool detail = tool::PerfDetail::enabled();
-  if (detail)
-    ++tool::PerfDetail::flowWellformedCalls;
-
-  std::uint64_t authoritativeNs = 0;
-  bool authoritative = false;
+  const auto queryStart = detail ? std::optional{Clock::now()} : std::nullopt;
   if (detail) {
-    const auto start = Clock::now();
-    authoritative =
-        recomputeSourceFlowEnvironmentWellFormed(environment, typeContext);
-    authoritativeNs =
-        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() -
-                                                             start)
-            .count();
-    tool::PerfDetail::flowWellformedNs += authoritativeNs;
-  } else {
-    authoritative =
-        recomputeSourceFlowEnvironmentWellFormed(environment, typeContext);
+    ++tool::PerfDetail::flowWellformedCalls;
+    ++tool::PerfDetail::qv006Queries;
   }
 
-  if (!tool::PerfDetail::qv006ResearchEnabled())
-    return authoritative;
-
-  tool::PerfDetail::qv006AuthoritativeNs += authoritativeNs;
-  const auto authority = Qv006ResearchAccess::authority(typeContext);
-  const auto bindingCount = environment.size();
-  auto shadow = Qv006ResearchAccess::lookup(
-      environment, authority, bindingCount, callSite, authoritative,
-      authoritativeNs);
-  bool cached = shadow.value;
-  if (!shadow.hit) {
-    // The first query seeds shadow evidence from an independent full
-    // recomputation. Later queries compare this cached result against a fresh
-    // authoritative recomputation above; the cache never answers production.
-    const auto seedStart = Clock::now();
-    cached =
+  const auto fullRecompute = [&](bool verifyOnly) {
+    const auto start = detail ? std::optional{Clock::now()} : std::nullopt;
+    const bool result =
         recomputeSourceFlowEnvironmentWellFormed(environment, typeContext);
-    tool::PerfDetail::qv006ShadowSeedRecomputeNs +=
-        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() -
-                                                             seedStart)
-            .count();
-    Qv006ResearchAccess::insert(environment, authority, callSite, cached);
-  }
+    std::uint64_t elapsed = 0;
+    if (start.has_value()) {
+      elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    Clock::now() - *start)
+                    .count();
+      tool::PerfDetail::qv006ReferenceFullValidationNs += elapsed;
+      if (verifyOnly)
+        ++tool::PerfDetail::qv006VerifyRecomputes;
+      else
+        ++tool::PerfDetail::qv006FullRecomputes;
+    }
+    return std::pair{result, elapsed};
+  };
 
-  ++tool::PerfDetail::qv006ShadowComparisons;
-  if (cached != authoritative) {
+  const auto runR1Shadow = [&](bool authoritative,
+                               std::uint64_t authoritativeNs) {
+    if (!tool::PerfDetail::qv006ResearchEnabled())
+      return;
+    tool::PerfDetail::qv006AuthoritativeNs += authoritativeNs;
+    const auto authority = Qv006ResearchAccess::authority(typeContext);
+    const auto bindingCount = environment.size();
+    auto shadow = Qv006ResearchAccess::lookup(
+        environment, authority, bindingCount, callSite, authoritative,
+        authoritativeNs);
+    bool cached = shadow.value;
+    if (!shadow.hit) {
+      const auto seedStart = Clock::now();
+      cached =
+          recomputeSourceFlowEnvironmentWellFormed(environment, typeContext);
+      tool::PerfDetail::qv006ShadowSeedRecomputeNs +=
+          std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() -
+                                                               seedStart)
+              .count();
+      Qv006ResearchAccess::insert(environment, authority, callSite, cached);
+    }
+    ++tool::PerfDetail::qv006ShadowComparisons;
+    if (cached == authoritative)
+      return;
     ++tool::PerfDetail::qv006ShadowMismatches;
     const char *site = callSite == Qv006ResearchCallSite::JoinLeft
                            ? "join-left"
@@ -3886,8 +4111,105 @@ bool isSourceFlowEnvironmentWellFormedImpl(
               << " call_site=" << site << " cached=" << cached
               << " authoritative=" << authoritative << "\n";
     std::abort();
+  };
+
+  const auto mode = sourceFlowValidationMode();
+  if (mode == SourceFlowValidationMode::Reference || !allowCertificate) {
+    const auto [reference, elapsed] = fullRecompute(false);
+    runR1Shadow(reference, elapsed);
+    if (queryStart.has_value())
+      tool::PerfDetail::flowWellformedNs +=
+          std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() -
+                                                               *queryStart)
+              .count();
+    return reference;
   }
-  return authoritative;
+
+  const auto fastStart = detail ? std::optional{Clock::now()} : std::nullopt;
+  const auto queryAuthority =
+      typeContext != nullptr ? typeContext->flowValidationAuthority()
+                             : SourceFlowValidationAuthority::intrinsicOnly();
+  const bool compatible = queryAuthority &&
+                          FlowValidationAccess::authorityMatches(
+                              environment, queryAuthority);
+  const auto certificate = compatible
+                               ? FlowValidationAccess::validation(environment)
+                               : FlowStateValidation::Unknown;
+  bool fast = false;
+  std::uint64_t fastReferenceNs = 0;
+  switch (certificate) {
+  case FlowStateValidation::Valid:
+    fast = true;
+    if (detail)
+      ++tool::PerfDetail::qv006CertificateValidHits;
+    break;
+  case FlowStateValidation::Invalid:
+    fast = false;
+    if (detail)
+      ++tool::PerfDetail::qv006CertificateInvalidHits;
+    break;
+  case FlowStateValidation::Unknown: {
+    if (detail) {
+      ++tool::PerfDetail::qv006UnknownFallbacks;
+      ++tool::PerfDetail::qv006ProvenanceCounts[static_cast<std::size_t>(
+          FlowStateValidationOrigin::FullRecompute)];
+    }
+    const auto fallback = fullRecompute(false);
+    fast = fallback.first;
+    fastReferenceNs = fallback.second;
+    break;
+  }
+  }
+  if (fastStart.has_value())
+    tool::PerfDetail::qv006ValidatedQueryNs +=
+        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() -
+                                                             *fastStart)
+            .count();
+
+  if (mode == SourceFlowValidationMode::Validated) {
+    if (tool::PerfDetail::qv006ResearchEnabled() && fastReferenceNs == 0) {
+      const auto reference = fullRecompute(true);
+      runR1Shadow(reference.first, reference.second);
+      if (reference.first != fast)
+        std::abort();
+    } else if (tool::PerfDetail::qv006ResearchEnabled()) {
+      runR1Shadow(fast, fastReferenceNs);
+    }
+    if (queryStart.has_value())
+      tool::PerfDetail::flowWellformedNs +=
+          std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() -
+                                                               *queryStart)
+              .count();
+    return fast;
+  }
+
+  const auto [reference, referenceNs] = fullRecompute(true);
+  runR1Shadow(reference, referenceNs);
+  if (fast != reference) {
+    if (detail)
+      ++tool::PerfDetail::qv006VerifyMismatches;
+    const auto info = inspectSourceFlowValidationCertificate(environment);
+    const char *site = callSite == Qv006ResearchCallSite::JoinLeft
+                           ? "join-left"
+                           : callSite == Qv006ResearchCallSite::JoinRight
+                                 ? "join-right"
+                                 : "direct";
+    std::cerr << "DUALJ_QV006_VERIFY_MISMATCH function="
+              << FlowValidationAccess::functionId(environment)
+              << " arena=" << info.arenaIdentity << " state=" << info.stateId
+              << " B=" << info.bindingCount
+              << " provenance=" << static_cast<unsigned>(info.origin)
+              << " validation=" << static_cast<unsigned>(info.validation)
+              << " call_site=" << site << " fast=" << fast
+              << " reference=" << reference << "\n";
+    std::abort();
+  }
+  if (queryStart.has_value())
+    tool::PerfDetail::flowWellformedNs +=
+        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() -
+                                                             *queryStart)
+            .count();
+  return reference;
 }
 
 std::optional<SourceFlowEnvironment>
@@ -3900,12 +4222,13 @@ joinSourceFlowEnvironmentsImpl(const SourceFlowEnvironment &lhs,
   if (tool::PerfDetail::qv006ResearchEnabled())
     Qv006ResearchAccess::observePair(
         lhs, rhs, Qv006ResearchAccess::authority(typeContext));
+  const bool sameArena = lhs.sharesArenaWith(rhs);
   if (!isSourceFlowEnvironmentWellFormedImpl(
-          lhs, typeContext, Qv006ResearchCallSite::JoinLeft) ||
+          lhs, typeContext, Qv006ResearchCallSite::JoinLeft, sameArena) ||
       !isSourceFlowEnvironmentWellFormedImpl(
-          rhs, typeContext, Qv006ResearchCallSite::JoinRight))
+          rhs, typeContext, Qv006ResearchCallSite::JoinRight, sameArena))
     return std::nullopt;
-  if (lhs.sharesArenaWith(rhs))
+  if (sameArena)
     return lhs.structurallyJoin(rhs);
   const auto joinedCore =
       joinDataflowEnvironments(coreEnvironment(lhs), coreEnvironment(rhs));
@@ -3918,7 +4241,7 @@ joinSourceFlowEnvironmentsImpl(const SourceFlowEnvironment &lhs,
     auto causes = joinCauses(left->absentCauses, right->absentCauses);
     if (core.init == InitState::Initialized)
       causes = {};
-    result.set(SourceBindingFlowFact{
+    FlowValidationAccess::setCrossArena(result, SourceBindingFlowFact{
         core, causes, left->declarationSpan,
         joinOwnership(left->ownership, right->ownership),
         joinIdentityStates(left->lifetimeRoot, right->lifetimeRoot),

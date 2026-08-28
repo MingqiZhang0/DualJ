@@ -167,6 +167,41 @@ private:
 class SourceFlowSchema;
 class FlowStateArena;
 struct Qv006ResearchAccess;
+struct FlowValidationAccess;
+
+// Derived proof certificate only. The canonical environment and full
+// predicate remain semantic authority; Unknown always requires recomputation.
+enum class FlowStateValidation : std::uint8_t {
+  Unknown,
+  Valid,
+  Invalid,
+};
+
+enum class FlowStateValidationOrigin : std::uint8_t {
+  Empty,
+  Insert,
+  Update,
+  Project,
+  JoinExistingLhs,
+  JoinExistingRhs,
+  JoinDerived,
+  StandaloneUnknown,
+  CrossArenaUnknown,
+  UnprovenUnknown,
+  FullRecompute,
+};
+
+struct SourceFlowValidationCertificateDebugInfo {
+  FlowStateValidation validation = FlowStateValidation::Unknown;
+  FlowStateValidationOrigin origin =
+      FlowStateValidationOrigin::UnprovenUnknown;
+  const void *arenaIdentity = nullptr;
+  std::uint32_t stateId = 0;
+  std::size_t bindingCount = 0;
+  std::size_t certificateBytesPerState = 0;
+  std::size_t embeddedStateBytes = 0;
+  bool hasFrozenAuthority = false;
+};
 
 class SourceFlowEnvironment {
 public:
@@ -207,6 +242,7 @@ public:
 private:
   friend class FlowStateArena;
   friend struct Qv006ResearchAccess;
+  friend struct FlowValidationAccess;
   friend struct SourceFlowPoint;
   friend struct SourceControlFlowFunctionResult;
   SourceFlowEnvironment(FlowStateArena *arena, FlowStateId state,
@@ -218,6 +254,12 @@ private:
   // production FunctionResult owns its one arena at result level.
   std::shared_ptr<FlowStateArena> standaloneOwner_;
 };
+
+// Debug/research inspection only; callers must never treat this as a semantic
+// query. It intentionally exposes provenance without providing mutation.
+[[nodiscard]] SourceFlowValidationCertificateDebugInfo
+inspectSourceFlowValidationCertificate(
+    const SourceFlowEnvironment &environment);
 
 struct SourceNormalFlow {
   std::optional<SourceFlowEnvironment> environment;
