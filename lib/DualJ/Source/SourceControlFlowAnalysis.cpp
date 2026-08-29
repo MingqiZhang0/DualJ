@@ -1608,6 +1608,8 @@ public:
                     ? unavailable(SourceNormalFlow::reachable(entry))
                     : analyze(*function_.children.front(),
                               SourceNormalFlow::reachable(entry), true);
+    tool::PerfDetail::Timer materializationTimer(
+        tool::PerfDetail::flowResultMaterializationNs);
     std::optional<BindingId> stagedTail;
     if (body.normal.reachable() && body.value.has_value() &&
         body.value->sourceBinding.has_value() &&
@@ -1731,6 +1733,9 @@ private:
       const SourceFlowEnvironment &source, const SourceFlowEnvironment &domain,
       SourceSpan exitSpan,
       SourceCleanupFlowEdgeKind edge = SourceCleanupFlowEdgeKind::ScopeExit) {
+    if (tool::PerfDetail::enabled())
+      ++tool::PerfDetail::flowProjectCalls;
+    tool::PerfDetail::Timer projectTimer(tool::PerfDetail::flowProjectNs);
     SourceFlowEnvironment result = source;
     const auto domainBindings = domain.bindings();
     std::vector<BindingId> retained;
@@ -3505,6 +3510,9 @@ private:
 
   [[nodiscard]] Effect analyzeIf(const SourceSyntaxNode &node,
                                  SourceNormalFlow incoming, bool demanded) {
+    if (tool::PerfDetail::enabled())
+      ++tool::PerfDetail::flowBranchCalls;
+    tool::PerfDetail::Timer branchTimer(tool::PerfDetail::flowBranchNs);
     auto condition = analyze(*node.children[0], std::move(incoming), true);
     Effect result;
     appendAbrupt(result.abrupt, std::move(condition.abrupt));
@@ -3804,6 +3812,8 @@ private:
       {
         tool::PerfDetail::Timer iterationEvalTimer(
             tool::PerfDetail::flowIterationEvalNs);
+        tool::PerfDetail::Timer conditionTimer(
+            tool::PerfDetail::flowProbeConditionNs);
         if (node.kind == SourceSyntaxKind::While)
           condition =
               analyze(*node.children[0], SourceNormalFlow::reachable(head), true);
@@ -3822,6 +3832,7 @@ private:
       {
         tool::PerfDetail::Timer iterationEvalTimer(
             tool::PerfDetail::flowIterationEvalNs);
+        tool::PerfDetail::Timer bodyTimer(tool::PerfDetail::flowProbeBodyNs);
         if (bodyEntry.reachable() &&
             (node.kind == SourceSyntaxKind::For ||
              (condition.value.has_value() &&
@@ -3881,8 +3892,12 @@ private:
       tool::PerfDetail::Timer stablePassTimer(tool::PerfDetail::flowStablePassNs);
     Effect condition;
     if (node.kind == SourceSyntaxKind::While) {
-      condition =
-          analyze(*node.children[0], SourceNormalFlow::reachable(head), true);
+      {
+        tool::PerfDetail::Timer conditionTimer(
+            tool::PerfDetail::flowStableConditionNs);
+        condition = analyze(*node.children[0],
+                            SourceNormalFlow::reachable(head), true);
+      }
       appendAbrupt(result.abrupt, std::move(condition.abrupt));
       result.completeness =
           mergeCompleteness(result.completeness, condition.completeness);
@@ -3905,14 +3920,21 @@ private:
                                      *condition.normal.environment, bodyEntry,
                                      conditionFalseExit);
     Effect body;
-    if (bodyEntry.reachable())
-      body = analyzeLoopBody(node, *bodyEntry.environment, target, binderType);
+    {
+      tool::PerfDetail::Timer bodyTimer(tool::PerfDetail::flowStableBodyNs);
+      if (bodyEntry.reachable())
+        body = analyzeLoopBody(node, *bodyEntry.environment, target, binderType);
+    }
     result.completeness =
         mergeCompleteness(result.completeness, body.completeness);
     // Materialize the stable pass's backedge cleanup routes. Fixed-point
     // probes suppress externally visible actions, so they cannot substitute
     // for this path-correct edge summary.
-    (void)backedge(body, target, entry, node.span);
+    {
+      tool::PerfDetail::Timer stableBackedgeTimer(
+          tool::PerfDetail::flowStableBackedgeNs);
+      (void)backedge(body, target, entry, node.span);
+    }
     // While terminates from the false successor after condition transfer;
     // for terminates from iterator exhaustion at the stable head.
     if (node.kind == SourceSyntaxKind::While) {

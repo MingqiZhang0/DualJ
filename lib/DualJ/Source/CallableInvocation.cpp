@@ -26,12 +26,18 @@ bool mayAlias(IdentityState lhs, IdentityState rhs) {
 
 const CallCallerBindingState *findCallerBinding(
     std::span<const CallCallerBindingState> callerState, BindingId binding) {
-  // F7-6R0: LS-013 scan-volume evidence (opt-in counters only).
-  if (tool::PerfDetail::enabled())
+  // F7-7R0: retain scan volume and add one outer per-call timer/max.
+  const bool detail = tool::PerfDetail::enabled();
+  tool::PerfDetail::Timer timer(tool::PerfDetail::ls013Ns);
+  std::uint64_t examined = 0;
+  if (detail)
     ++tool::PerfDetail::ls013Calls;
   for (const auto &entry : callerState) {
-    if (tool::PerfDetail::enabled())
+    if (detail) {
       ++tool::PerfDetail::ls013Examined;
+      tool::PerfDetail::ls013MaxExamined =
+          std::max(tool::PerfDetail::ls013MaxExamined, ++examined);
+    }
     if (entry.binding == binding)
       return &entry;
   }

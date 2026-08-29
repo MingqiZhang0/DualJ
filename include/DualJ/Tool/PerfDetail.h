@@ -244,6 +244,8 @@ public:
   // Whole-program linear scans inside per-function analysis.
   static inline std::uint64_t lexicalDeclScanCalls = 0;
   static inline std::uint64_t lexicalDeclScanExamined = 0;
+  static inline std::uint64_t lexicalDeclScanMaxExamined = 0;
+  static inline std::uint64_t lexicalDeclScanNs = 0;
   static inline std::uint64_t prepareFrameScanCalls = 0;
   static inline std::uint64_t prepareFrameScanExamined = 0;
   static inline std::uint64_t importDiagScanExamined = 0;
@@ -251,14 +253,24 @@ public:
   // Lexical resolution container lookups (linear helpers).
   static inline std::uint64_t lexicalFindScopeCalls = 0;
   static inline std::uint64_t lexicalFindScopeExamined = 0;
+  static inline std::uint64_t lexicalFindScopeMaxExamined = 0;
+  static inline std::uint64_t lexicalFindScopeNs = 0;
   static inline std::uint64_t lexicalFindDeclarationCalls = 0;
   static inline std::uint64_t lexicalFindDeclarationExamined = 0;
+  static inline std::uint64_t lexicalFindDeclarationMaxExamined = 0;
+  static inline std::uint64_t lexicalFindDeclarationNs = 0;
   static inline std::uint64_t lexicalFindBindingCalls = 0;
   static inline std::uint64_t lexicalFindBindingExamined = 0;
+  static inline std::uint64_t lexicalFindBindingMaxExamined = 0;
+  static inline std::uint64_t lexicalFindBindingNs = 0;
   static inline std::uint64_t lexicalFindCallableCalls = 0;
   static inline std::uint64_t lexicalFindCallableExamined = 0;
+  static inline std::uint64_t lexicalFindCallableMaxExamined = 0;
+  static inline std::uint64_t lexicalFindCallableNs = 0;
   static inline std::uint64_t lexicalFindMathematicalCalls = 0;
   static inline std::uint64_t lexicalFindMathematicalExamined = 0;
+  static inline std::uint64_t lexicalFindMathematicalMaxExamined = 0;
+  static inline std::uint64_t lexicalFindMathematicalNs = 0;
 
   // -------------------------------------------------------------------
   // F7-3I2 post-I1 aggregate-result instantiation attribution.
@@ -288,6 +300,22 @@ public:
     accumulator += std::chrono::duration_cast<std::chrono::nanoseconds>(
                        std::chrono::steady_clock::now() - start)
                        .count();
+    return result;
+  }
+
+  template <typename F>
+  [[nodiscard]] static bool timeBoolPair(std::uint64_t &total,
+                                         std::uint64_t &lane, F &&fn) {
+    if (!enabled())
+      return fn();
+    const auto start = std::chrono::steady_clock::now();
+    const bool result = fn();
+    const auto elapsed =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - start)
+            .count();
+    total += elapsed;
+    lane += elapsed;
     return result;
   }
 
@@ -469,6 +497,8 @@ public:
   // examined elements are counted per loop.
   static inline std::uint64_t resultFieldWorldScanNs = 0;
   static inline std::uint64_t resultFieldChildWorldExamined = 0;
+  static inline std::uint64_t resultFieldParentWorldMaxExamined = 0;
+  static inline std::uint64_t resultFieldChildWorldMaxExamined = 0;
 
   // -------------------------------------------------------------------
   // F7-6R0: narrow post-promotion attribution. All timers/counters are
@@ -494,10 +524,14 @@ public:
   // counters separate its scan volume from the rest of the kernel).
   static inline std::uint64_t ls013Calls = 0;
   static inline std::uint64_t ls013Examined = 0;
+  static inline std::uint64_t ls013MaxExamined = 0;
+  static inline std::uint64_t ls013Ns = 0;
   // LS-009 findAggregateChild (per field-access segment; outside the
   // LS-007/LS-008 world-scan timer).
   static inline std::uint64_t ls009Calls = 0;
   static inline std::uint64_t ls009Examined = 0;
+  static inline std::uint64_t ls009MaxExamined = 0;
+  static inline std::uint64_t ls009Ns = 0;
 
   // F7-6R0 flow fixed-point attribution. All *_ns are INCLUSIVE
   // envelopes along loop nesting: an outer loop's iteration-eval or
@@ -515,6 +549,18 @@ public:
   static inline std::uint64_t flowSameEnvNs = 0;
   static inline std::uint64_t flowClassifyNs = 0;
   static inline std::uint64_t flowStablePassNs = 0;
+  // F7-7R0 post-QV006 split. Probe/stable child timers are EXCLUSIVE
+  // siblings but remain contained by iteration-eval/stable-pass envelopes.
+  static inline std::uint64_t flowBranchCalls = 0;
+  static inline std::uint64_t flowBranchNs = 0;
+  static inline std::uint64_t flowProjectCalls = 0;
+  static inline std::uint64_t flowProjectNs = 0;
+  static inline std::uint64_t flowProbeConditionNs = 0;
+  static inline std::uint64_t flowProbeBodyNs = 0;
+  static inline std::uint64_t flowStableConditionNs = 0;
+  static inline std::uint64_t flowStableBodyNs = 0;
+  static inline std::uint64_t flowStableBackedgeNs = 0;
+  static inline std::uint64_t flowResultMaterializationNs = 0;
 
   // F7-6R1 QV-006 research-only reuse census and shadow oracle. A cache key
   // is (arena lifetime, FlowStateId, type-authority coordinate); raw state
@@ -604,6 +650,56 @@ public:
   // validation trio vs recursive subtree copy (freshness scans included).
   static inline std::uint64_t aggCopyValidationNs = 0;
   static inline std::uint64_t aggCopySubtreeNs = 0;
+  // QV-011 exact entry-cluster decomposition. These predicates remain
+  // authoritative and short-circuit in their original order.
+  static inline std::uint64_t qv011Calls = 0;
+  static inline std::uint64_t qv011AuthorityNs = 0;
+  static inline std::uint64_t qv011TopologyNs = 0;
+  static inline std::uint64_t qv011TypeCoherenceNs = 0;
+  static inline std::uint64_t qv011ValueCoherenceNs = 0;
+  static inline std::uint64_t qv011ValueRecords = 0;
+  static inline std::uint64_t qv011AggregateRecords = 0;
+  static inline std::uint64_t qv011ChildEdges = 0;
+  static inline std::uint64_t qv011MaxValueRecords = 0;
+  static inline std::uint64_t qv011MaxAggregateRecords = 0;
+  static inline std::uint64_t qv011MaxChildEdges = 0;
+  static inline std::uint64_t qv011AssignmentScopeDepth = 0;
+  static inline std::uint64_t qv011AssignmentCalls = 0;
+  static inline std::uint64_t qv011OtherCalls = 0;
+  static inline std::uint64_t qv011AssignmentAuthorityNs = 0;
+  static inline std::uint64_t qv011OtherAuthorityNs = 0;
+  static inline std::uint64_t qv011AssignmentTopologyNs = 0;
+  static inline std::uint64_t qv011OtherTopologyNs = 0;
+  static inline std::uint64_t qv011AssignmentTypeCoherenceNs = 0;
+  static inline std::uint64_t qv011OtherTypeCoherenceNs = 0;
+  static inline std::uint64_t qv011AssignmentValueCoherenceNs = 0;
+  static inline std::uint64_t qv011OtherValueCoherenceNs = 0;
+
+  class Qv011AssignmentScope {
+  public:
+    Qv011AssignmentScope() {
+      if (enabled()) {
+        ++qv011AssignmentScopeDepth;
+        engaged_ = true;
+      }
+    }
+    Qv011AssignmentScope(const Qv011AssignmentScope &) = delete;
+    Qv011AssignmentScope &operator=(const Qv011AssignmentScope &) = delete;
+    ~Qv011AssignmentScope() {
+      if (engaged_)
+        --qv011AssignmentScopeDepth;
+    }
+
+  private:
+    bool engaged_ = false;
+  };
+
+  // Post-production fixed overhead and run-only preparation/readiness.
+  static inline std::uint64_t programUnitStatusNs = 0;
+  static inline std::uint64_t programCallGraphNs = 0;
+  static inline std::uint64_t programAssemblyNs = 0;
+  static inline std::uint64_t referencePreparationNs = 0;
+  static inline std::uint64_t readinessNs = 0;
 
   // -------------------------------------------------------------------
   // F7-4R1 dual-analysis reuse research: per-pass operation-class
@@ -676,19 +772,34 @@ public:
     emit("result_assign_retire_ns", resultAssignRetireNs);
     emit("lexical_decl_scan_calls", lexicalDeclScanCalls);
     emit("lexical_decl_scan_examined", lexicalDeclScanExamined);
+    emit("lexical_decl_scan_max_examined", lexicalDeclScanMaxExamined);
+    emit("lexical_decl_scan_ns", lexicalDeclScanNs);
     emit("prepare_frame_scan_calls", prepareFrameScanCalls);
     emit("prepare_frame_scan_examined", prepareFrameScanExamined);
     emit("import_diag_scan_examined", importDiagScanExamined);
     emit("lexical_find_scope_calls", lexicalFindScopeCalls);
     emit("lexical_find_scope_examined", lexicalFindScopeExamined);
+    emit("lexical_find_scope_max_examined", lexicalFindScopeMaxExamined);
+    emit("lexical_find_scope_ns", lexicalFindScopeNs);
     emit("lexical_find_declaration_calls", lexicalFindDeclarationCalls);
     emit("lexical_find_declaration_examined", lexicalFindDeclarationExamined);
+    emit("lexical_find_declaration_max_examined",
+         lexicalFindDeclarationMaxExamined);
+    emit("lexical_find_declaration_ns", lexicalFindDeclarationNs);
     emit("lexical_find_binding_calls", lexicalFindBindingCalls);
     emit("lexical_find_binding_examined", lexicalFindBindingExamined);
+    emit("lexical_find_binding_max_examined", lexicalFindBindingMaxExamined);
+    emit("lexical_find_binding_ns", lexicalFindBindingNs);
     emit("lexical_find_callable_calls", lexicalFindCallableCalls);
     emit("lexical_find_callable_examined", lexicalFindCallableExamined);
+    emit("lexical_find_callable_max_examined",
+         lexicalFindCallableMaxExamined);
+    emit("lexical_find_callable_ns", lexicalFindCallableNs);
     emit("lexical_find_mathematical_calls", lexicalFindMathematicalCalls);
     emit("lexical_find_mathematical_examined", lexicalFindMathematicalExamined);
+    emit("lexical_find_mathematical_max_examined",
+         lexicalFindMathematicalMaxExamined);
+    emit("lexical_find_mathematical_ns", lexicalFindMathematicalNs);
     emit("aggregate_instantiation_calls", aggregateInstantiationCalls);
     emit("aggregate_instantiation_total_ns", aggregateInstantiationTotalNs);
     emit("aggregate_prepare_ns", aggregatePrepareNs);
@@ -746,6 +857,10 @@ public:
     emit("indexed_value_merged_elements", indexedValueMergedElements);
     emit("result_field_world_scan_ns", resultFieldWorldScanNs);
     emit("result_field_child_world_examined", resultFieldChildWorldExamined);
+    emit("result_field_parent_world_max_examined",
+         resultFieldParentWorldMaxExamined);
+    emit("result_field_child_world_max_examined",
+         resultFieldChildWorldMaxExamined);
     emit("assign_nominal_lane_calls", assignNominalLaneCalls);
     emit("assign_nominal_lane_ns", assignNominalLaneNs);
     emit("assign_aggregate_move_calls", assignAggregateMoveCalls);
@@ -760,8 +875,12 @@ public:
     emit("assign_scalar_overwrite_ns", assignScalarOverwriteNs);
     emit("ls013_calls", ls013Calls);
     emit("ls013_examined", ls013Examined);
+    emit("ls013_max_examined", ls013MaxExamined);
+    emit("ls013_ns", ls013Ns);
     emit("ls009_calls", ls009Calls);
     emit("ls009_examined", ls009Examined);
+    emit("ls009_max_examined", ls009MaxExamined);
+    emit("ls009_ns", ls009Ns);
     emit("flow_loop_analysis_calls", flowLoopAnalysisCalls);
     emit("flow_loop_iterations", flowLoopIterations);
     emit("flow_iteration_eval_ns", flowIterationEvalNs);
@@ -773,6 +892,16 @@ public:
     emit("flow_same_env_ns", flowSameEnvNs);
     emit("flow_classify_ns", flowClassifyNs);
     emit("flow_stable_pass_ns", flowStablePassNs);
+    emit("flow_branch_calls", flowBranchCalls);
+    emit("flow_branch_ns", flowBranchNs);
+    emit("flow_project_calls", flowProjectCalls);
+    emit("flow_project_ns", flowProjectNs);
+    emit("flow_probe_condition_ns", flowProbeConditionNs);
+    emit("flow_probe_body_ns", flowProbeBodyNs);
+    emit("flow_stable_condition_ns", flowStableConditionNs);
+    emit("flow_stable_body_ns", flowStableBodyNs);
+    emit("flow_stable_backedge_ns", flowStableBackedgeNs);
+    emit("flow_result_materialization_ns", flowResultMaterializationNs);
     emit("qv006_arena_count", qv006ArenaCount);
     emit("qv006_states_created", qv006StatesCreated);
     emit("qv006_max_states_per_arena", qv006MaxStatesPerArena);
@@ -863,6 +992,34 @@ public:
     emit("qv005_records_examined", qv005RecordsExamined);
     emit("agg_copy_validation_ns", aggCopyValidationNs);
     emit("agg_copy_subtree_ns", aggCopySubtreeNs);
+    emit("qv011_calls", qv011Calls);
+    emit("qv011_authority_ns", qv011AuthorityNs);
+    emit("qv011_topology_ns", qv011TopologyNs);
+    emit("qv011_type_coherence_ns", qv011TypeCoherenceNs);
+    emit("qv011_value_coherence_ns", qv011ValueCoherenceNs);
+    emit("qv011_value_records", qv011ValueRecords);
+    emit("qv011_aggregate_records", qv011AggregateRecords);
+    emit("qv011_child_edges", qv011ChildEdges);
+    emit("qv011_max_value_records", qv011MaxValueRecords);
+    emit("qv011_max_aggregate_records", qv011MaxAggregateRecords);
+    emit("qv011_max_child_edges", qv011MaxChildEdges);
+    emit("qv011_assignment_calls", qv011AssignmentCalls);
+    emit("qv011_other_calls", qv011OtherCalls);
+    emit("qv011_assignment_authority_ns", qv011AssignmentAuthorityNs);
+    emit("qv011_other_authority_ns", qv011OtherAuthorityNs);
+    emit("qv011_assignment_topology_ns", qv011AssignmentTopologyNs);
+    emit("qv011_other_topology_ns", qv011OtherTopologyNs);
+    emit("qv011_assignment_type_coherence_ns",
+         qv011AssignmentTypeCoherenceNs);
+    emit("qv011_other_type_coherence_ns", qv011OtherTypeCoherenceNs);
+    emit("qv011_assignment_value_coherence_ns",
+         qv011AssignmentValueCoherenceNs);
+    emit("qv011_other_value_coherence_ns", qv011OtherValueCoherenceNs);
+    emit("program_unit_status_ns", programUnitStatusNs);
+    emit("program_call_graph_ns", programCallGraphNs);
+    emit("program_assembly_ns", programAssemblyNs);
+    emit("reference_preparation_ns", referencePreparationNs);
+    emit("readiness_ns", readinessNs);
     emit("call_sites_contract", callSitesContract);
     emit("call_sites_production", callSitesProduction);
     emit("call_sites_other", callSitesOther);

@@ -2,6 +2,7 @@
 
 #include "DualJ/Source/SourceArtifactPromotionOracle.h"
 
+#include "DualJ/Tool/PerfDetail.h"
 #include "DualJ/Tool/PerfTrace.h"
 
 #include <atomic>
@@ -387,7 +388,13 @@ SourceProgramSemanticAnalysis analyzeDualJSourceProgramSemantics(
         contractAnalysis.program, effective, contractAnalysis.typeContext.get());
     emitSourcePromotionOracleReport(report);
   }
-  const auto unitStatus = deriveCompilationUnitCheckStatus(contractAnalysis);
+  tool::PerfDetail::Timer programAssemblyTimer(
+      tool::PerfDetail::programAssemblyNs);
+  const auto unitStatus = [&] {
+    tool::PerfDetail::Timer unitStatusTimer(
+        tool::PerfDetail::programUnitStatusNs);
+    return deriveCompilationUnitCheckStatus(contractAnalysis);
+  }();
   // N1.5.1 second pass: RETAIN the canonical external contract domain this
   // lineage resolved against. Copied, not borrowed: the authorities' spans
   // may not outlive the analysis. Runtime preparation validates host
@@ -401,20 +408,23 @@ SourceProgramSemanticAnalysis analyzeDualJSourceProgramSemantics(
   // caller identity is the formation record of the analyzing function,
   // keyed by the shared function span.
   std::vector<SourceProgramCallEdge> callEdges;
-  for (const auto &function : contractAnalysis.program.functions) {
-    const SourceCallableContractFormationRecord *caller = nullptr;
-    for (const auto &record : contractAnalysis.formation.records)
-      if (record.span == function.span) {
-        caller = &record;
-        break;
-      }
-    if (caller == nullptr)
-      continue;
-    for (const auto &effect : function.callEffects) {
-      if (!effect.callable.has_value())
+  {
+    tool::PerfDetail::Timer callGraphTimer(tool::PerfDetail::programCallGraphNs);
+    for (const auto &function : contractAnalysis.program.functions) {
+      const SourceCallableContractFormationRecord *caller = nullptr;
+      for (const auto &record : contractAnalysis.formation.records)
+        if (record.span == function.span) {
+          caller = &record;
+          break;
+        }
+      if (caller == nullptr)
         continue;
-      callEdges.push_back(
-          SourceProgramCallEdge{caller->symbol, *effect.callable, effect.span});
+      for (const auto &effect : function.callEffects) {
+        if (!effect.callable.has_value())
+          continue;
+        callEdges.push_back(SourceProgramCallEdge{
+            caller->symbol, *effect.callable, effect.span});
+      }
     }
   }
   return SourceProgramSemanticAnalysis(

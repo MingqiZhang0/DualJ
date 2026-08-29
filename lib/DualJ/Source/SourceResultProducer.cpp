@@ -619,11 +619,17 @@ private:
   [[nodiscard]] const SourceLexicalDeclarationRecord *
   lexicalDeclarationAt(SourceSpan span, SourceLexicalDeclarationKind kind,
                        LexicalCallableId callable) const {
-    if (tool::PerfDetail::enabled())
+    const bool detail = tool::PerfDetail::enabled();
+    tool::PerfDetail::Timer timer(tool::PerfDetail::lexicalDeclScanNs);
+    std::uint64_t examined = 0;
+    if (detail)
       ++tool::PerfDetail::lexicalDeclScanCalls;
     for (const auto &declaration : lexical_.declarations) {
-      if (tool::PerfDetail::enabled())
+      if (detail) {
         ++tool::PerfDetail::lexicalDeclScanExamined;
+        tool::PerfDetail::lexicalDeclScanMaxExamined = std::max(
+            tool::PerfDetail::lexicalDeclScanMaxExamined, ++examined);
+      }
       if (declaration.span == span && declaration.kind == kind &&
           declaration.callableOwner == callable)
         return &declaration;
@@ -1709,9 +1715,14 @@ private:
       // scans below).
       tool::PerfDetail::Timer fieldWorldScanTimer(
           tool::PerfDetail::resultFieldWorldScanNs);
+      std::uint64_t examinedHere = 0;
       for (const auto &record : frame.values) {
-        if (tool::PerfDetail::enabled())
+        if (tool::PerfDetail::enabled()) {
           ++tool::PerfDetail::resultFieldWorldExamined;
+          tool::PerfDetail::resultFieldParentWorldMaxExamined = std::max(
+              tool::PerfDetail::resultFieldParentWorldMaxExamined,
+              ++examinedHere);
+        }
         if (record.value == *parentValue &&
             record.type == runtime->fact.type) {
           inWorld = true;
@@ -1762,12 +1773,17 @@ private:
       // F7-6R0: LS-009 scan-volume evidence at the call site (opt-in).
       std::uint64_t ls009ExaminedHere = 0;
       const bool ls009Observe = tool::PerfDetail::enabled();
-      const auto child = findAggregateChild(
-          frame.aggregateGraph, current, fieldId,
-          ls009Observe ? &ls009ExaminedHere : nullptr);
+      std::optional<ValueInstanceId> child;
+      {
+        tool::PerfDetail::Timer ls009Timer(tool::PerfDetail::ls009Ns);
+        child = findAggregateChild(frame.aggregateGraph, current, fieldId,
+                                   ls009Observe ? &ls009ExaminedHere : nullptr);
+      }
       if (ls009Observe) {
         ++tool::PerfDetail::ls009Calls;
         tool::PerfDetail::ls009Examined += ls009ExaminedHere;
+        tool::PerfDetail::ls009MaxExamined = std::max(
+            tool::PerfDetail::ls009MaxExamined, ls009ExaminedHere);
       }
       if (!child.has_value())
         return fail();
@@ -1775,9 +1791,14 @@ private:
       {
         tool::PerfDetail::Timer fieldWorldScanTimer(
             tool::PerfDetail::resultFieldWorldScanNs);
+        std::uint64_t examinedHere = 0;
         for (const auto &record : frame.values) {
-          if (tool::PerfDetail::enabled())
+          if (tool::PerfDetail::enabled()) {
             ++tool::PerfDetail::resultFieldChildWorldExamined;
+            tool::PerfDetail::resultFieldChildWorldMaxExamined = std::max(
+                tool::PerfDetail::resultFieldChildWorldMaxExamined,
+                ++examinedHere);
+          }
           if (record.value == *child) {
             childInWorld = true;
             break;
@@ -3835,6 +3856,7 @@ private:
         {
           tool::PerfDetail::Timer aggregateCopyKernelTimer(
               tool::PerfDetail::assignAggCopyKernelNs);
+          tool::PerfDetail::Qv011AssignmentScope qv011AssignmentScope;
           copied = dualj::source::copyAggregateValue(
               *typeContext_, frame.values, frame.aggregateGraph,
               *source.identity.exactValue(), freshParent,

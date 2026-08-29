@@ -83,11 +83,17 @@ void SourceLexicalResolutionResult::finalizeResolutionLookup() {
 
 const SourceLexicalScopeRecord*
 SourceLexicalResolutionResult::findScope(LexicalScopeId id) const {
-  if (tool::PerfDetail::enabled())
+  const bool detail = tool::PerfDetail::enabled();
+  tool::PerfDetail::Timer timer(tool::PerfDetail::lexicalFindScopeNs);
+  std::uint64_t examined = 0;
+  if (detail)
     ++tool::PerfDetail::lexicalFindScopeCalls;
   for (const auto& scope : scopes) {
-    if (tool::PerfDetail::enabled())
+    if (detail) {
       ++tool::PerfDetail::lexicalFindScopeExamined;
+      tool::PerfDetail::lexicalFindScopeMaxExamined = std::max(
+          tool::PerfDetail::lexicalFindScopeMaxExamined, ++examined);
+    }
     if (scope.id == id) return &scope;
   }
   return nullptr;
@@ -95,11 +101,17 @@ SourceLexicalResolutionResult::findScope(LexicalScopeId id) const {
 
 const SourceLexicalDeclarationRecord*
 SourceLexicalResolutionResult::findDeclaration(LexicalDeclarationId id) const {
-  if (tool::PerfDetail::enabled())
+  const bool detail = tool::PerfDetail::enabled();
+  tool::PerfDetail::Timer timer(tool::PerfDetail::lexicalFindDeclarationNs);
+  std::uint64_t examined = 0;
+  if (detail)
     ++tool::PerfDetail::lexicalFindDeclarationCalls;
   for (const auto& declaration : declarations) {
-    if (tool::PerfDetail::enabled())
+    if (detail) {
       ++tool::PerfDetail::lexicalFindDeclarationExamined;
+      tool::PerfDetail::lexicalFindDeclarationMaxExamined = std::max(
+          tool::PerfDetail::lexicalFindDeclarationMaxExamined, ++examined);
+    }
     if (declaration.id == id) return &declaration;
   }
   return nullptr;
@@ -108,11 +120,17 @@ SourceLexicalResolutionResult::findDeclaration(LexicalDeclarationId id) const {
 const SourceLexicalDeclarationRecord*
 SourceLexicalResolutionResult::findDeclarationForBinding(
     semantics::BindingId id) const {
-  if (tool::PerfDetail::enabled())
+  const bool detail = tool::PerfDetail::enabled();
+  tool::PerfDetail::Timer timer(tool::PerfDetail::lexicalFindBindingNs);
+  std::uint64_t examined = 0;
+  if (detail)
     ++tool::PerfDetail::lexicalFindBindingCalls;
   for (const auto& declaration : declarations) {
-    if (tool::PerfDetail::enabled())
+    if (detail) {
       ++tool::PerfDetail::lexicalFindBindingExamined;
+      tool::PerfDetail::lexicalFindBindingMaxExamined = std::max(
+          tool::PerfDetail::lexicalFindBindingMaxExamined, ++examined);
+    }
     if (declaration.binding == id) return &declaration;
   }
   return nullptr;
@@ -135,11 +153,17 @@ SourceLexicalResolutionResult::findResolution(SourceSpan span,
 
 const SourceLexicalCallableRecord*
 SourceLexicalResolutionResult::findCallable(SourceSpan functionSpan) const {
-  if (tool::PerfDetail::enabled())
+  const bool detail = tool::PerfDetail::enabled();
+  tool::PerfDetail::Timer timer(tool::PerfDetail::lexicalFindCallableNs);
+  std::uint64_t examined = 0;
+  if (detail)
     ++tool::PerfDetail::lexicalFindCallableCalls;
   for (const auto& callable : callables) {
-    if (tool::PerfDetail::enabled())
+    if (detail) {
       ++tool::PerfDetail::lexicalFindCallableExamined;
+      tool::PerfDetail::lexicalFindCallableMaxExamined = std::max(
+          tool::PerfDetail::lexicalFindCallableMaxExamined, ++examined);
+    }
     if (callable.span == functionSpan) return &callable;
   }
   return nullptr;
@@ -148,11 +172,17 @@ SourceLexicalResolutionResult::findCallable(SourceSpan functionSpan) const {
 const MathematicalPresentationDescriptor*
 SourceLexicalResolutionResult::findMathematicalOccurrence(
     SourceSpan span) const {
-  if (tool::PerfDetail::enabled())
+  const bool detail = tool::PerfDetail::enabled();
+  tool::PerfDetail::Timer timer(tool::PerfDetail::lexicalFindMathematicalNs);
+  std::uint64_t examined = 0;
+  if (detail)
     ++tool::PerfDetail::lexicalFindMathematicalCalls;
   for (const auto& occurrence : mathematicalOccurrences) {
-    if (tool::PerfDetail::enabled())
+    if (detail) {
       ++tool::PerfDetail::lexicalFindMathematicalExamined;
+      tool::PerfDetail::lexicalFindMathematicalMaxExamined = std::max(
+          tool::PerfDetail::lexicalFindMathematicalMaxExamined, ++examined);
+    }
     if (occurrence.span == span) return &occurrence;
   }
   return nullptr;

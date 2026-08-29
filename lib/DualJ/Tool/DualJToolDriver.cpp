@@ -317,10 +317,17 @@ DualJToolReport runDualJFile(const std::string &path,
   // The standard host-callable set is empty (Gate B.1 removed
   // println_int); no host bindings exist to wire.
   StdoutOutputSink sink;
-  const auto preparation = prepareReferenceProgram(program, {}, &sink);
+  const auto preparation = [&] {
+    PerfDetail::Timer preparationTimer(PerfDetail::referencePreparationNs);
+    return prepareReferenceProgram(program, {}, &sink);
+  }();
   const ReferenceEngineCapabilityAuthority capability{preparation};
-  const auto readiness = analyzeProgramExecutionReadiness(
-      program, SourceEntrySelectionRequest::defaultRootMain(), capability);
+  const auto readiness = [&] {
+    PerfDetail::Timer readinessTimer(PerfDetail::readinessNs);
+    return analyzeProgramExecutionReadiness(
+        program, SourceEntrySelectionRequest::defaultRootMain(), capability);
+  }();
+  PerfDetail::emitSummary();
   if (!readiness.ready()) {
     DualJToolReport report;
     report.kind = DualJToolOutcomeKind::NotExecutableByReferenceEngine;

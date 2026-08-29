@@ -846,10 +846,53 @@ copyAggregateValue(std::span<const ValueRecord> valueRegistry,
   {
     tool::PerfDetail::Timer copyValidationTimer(
         tool::PerfDetail::aggCopyValidationNs);
-    if (!isAggregateRegistryWellFormed(aggregateRegistry) ||
-        !isAggregateRegistryTypeCoherent(aggregateRegistry) ||
-        !isAggregateValueRegistryCoherent(valueRegistry,
-                                          aggregateRegistry))
+    if (tool::PerfDetail::enabled()) {
+      std::uint64_t childEdges = 0;
+      for (const auto& record : aggregateRegistry)
+        childEdges += record.children.size();
+      ++tool::PerfDetail::qv011Calls;
+      if (tool::PerfDetail::qv011AssignmentScopeDepth != 0)
+        ++tool::PerfDetail::qv011AssignmentCalls;
+      else
+        ++tool::PerfDetail::qv011OtherCalls;
+      tool::PerfDetail::qv011ValueRecords += valueRegistry.size();
+      tool::PerfDetail::qv011AggregateRecords += aggregateRegistry.size();
+      tool::PerfDetail::qv011ChildEdges += childEdges;
+      tool::PerfDetail::qv011MaxValueRecords = std::max(
+          tool::PerfDetail::qv011MaxValueRecords,
+          static_cast<std::uint64_t>(valueRegistry.size()));
+      tool::PerfDetail::qv011MaxAggregateRecords = std::max(
+          tool::PerfDetail::qv011MaxAggregateRecords,
+          static_cast<std::uint64_t>(aggregateRegistry.size()));
+      tool::PerfDetail::qv011MaxChildEdges =
+          std::max(tool::PerfDetail::qv011MaxChildEdges, childEdges);
+    }
+    auto& topologyLane = tool::PerfDetail::qv011AssignmentScopeDepth != 0
+                             ? tool::PerfDetail::qv011AssignmentTopologyNs
+                             : tool::PerfDetail::qv011OtherTopologyNs;
+    auto& typeLane =
+        tool::PerfDetail::qv011AssignmentScopeDepth != 0
+            ? tool::PerfDetail::qv011AssignmentTypeCoherenceNs
+            : tool::PerfDetail::qv011OtherTypeCoherenceNs;
+    auto& valueLane =
+        tool::PerfDetail::qv011AssignmentScopeDepth != 0
+            ? tool::PerfDetail::qv011AssignmentValueCoherenceNs
+            : tool::PerfDetail::qv011OtherValueCoherenceNs;
+    bool valid = tool::PerfDetail::timeBoolPair(
+        tool::PerfDetail::qv011TopologyNs, topologyLane,
+        [&] { return isAggregateRegistryWellFormed(aggregateRegistry); });
+    if (valid)
+      valid = tool::PerfDetail::timeBoolPair(
+          tool::PerfDetail::qv011TypeCoherenceNs, typeLane, [&] {
+            return isAggregateRegistryTypeCoherent(aggregateRegistry);
+          });
+    if (valid)
+      valid = tool::PerfDetail::timeBoolPair(
+          tool::PerfDetail::qv011ValueCoherenceNs, valueLane, [&] {
+            return isAggregateValueRegistryCoherent(valueRegistry,
+                                                     aggregateRegistry);
+          });
+    if (!valid)
       return std::nullopt;
   }
 

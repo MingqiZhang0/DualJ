@@ -148,8 +148,15 @@ copyAggregateValue(
     semantics::ValueInstanceId sourceParent,
     semantics::ValueInstanceId freshParent,
     MintFreshValue&& mintFreshValue) {
-  if (!isAggregateRegistryAuthoritativelyConsistent(context,
-                                                    aggregateRegistry))
+  auto &qv011AuthorityLane =
+      tool::PerfDetail::qv011AssignmentScopeDepth != 0
+          ? tool::PerfDetail::qv011AssignmentAuthorityNs
+          : tool::PerfDetail::qv011OtherAuthorityNs;
+  if (!tool::PerfDetail::timeBoolPair(tool::PerfDetail::qv011AuthorityNs,
+                                     qv011AuthorityLane, [&] {
+        return isAggregateRegistryAuthoritativelyConsistent(
+            context, aggregateRegistry);
+      }))
     return std::nullopt;
   const auto semanticsOf =
       [&context](semantics::SemanticType type) {
