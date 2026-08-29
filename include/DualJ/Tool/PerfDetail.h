@@ -9,6 +9,7 @@
 #include <iostream>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 namespace dualj::tool {
 
@@ -55,6 +56,27 @@ public:
     static const bool value = [] {
       const char *raw = std::getenv("DUALJ_QV006_RESEARCH");
       return enabled() && raw != nullptr && raw[0] != '\0' && raw[0] != '0';
+    }();
+    return value;
+  }
+
+  // F7-7R1 projection research is separately opt-in. The authoritative
+  // FunctionAnalyzer::project result remains the only result consumed by the
+  // compiler. The optional shadow records a normalized candidate and aborts
+  // on disagreement; it never answers a production query.
+  [[nodiscard]] static bool projectResearchEnabled() {
+    static const bool value = [] {
+      const char *raw = std::getenv("DUALJ_PROJECT_RESEARCH");
+      return enabled() && raw != nullptr && raw[0] != '\0' && raw[0] != '0';
+    }();
+    return value;
+  }
+
+  [[nodiscard]] static bool projectShadowEnabled() {
+    static const bool value = [] {
+      const char *raw = std::getenv("DUALJ_PROJECT_SHADOW");
+      return projectResearchEnabled() && raw != nullptr && raw[0] != '\0' &&
+             raw[0] != '0';
     }();
     return value;
   }
@@ -555,6 +577,93 @@ public:
   static inline std::uint64_t flowBranchNs = 0;
   static inline std::uint64_t flowProjectCalls = 0;
   static inline std::uint64_t flowProjectNs = 0;
+
+  // F7-7R1 project research. Site order:
+  // handler, if-then, if-else, discard-block, fallthrough-backedge,
+  // continue-backedge, while-false-exit, break-exit.
+  static inline std::array<std::uint64_t, 8> projectSiteCalls{};
+  static inline std::array<std::uint64_t, 8> projectSiteNs{};
+  static inline std::array<std::uint64_t, 8> projectSiteSourceSum{};
+  static inline std::array<std::uint64_t, 8> projectSiteDomainSum{};
+  static inline std::array<std::uint64_t, 8> projectSiteDroppedSum{};
+  // Phase order: ordinary, fixed-point probe, stable pass.
+  static inline std::array<std::uint64_t, 3> projectPhaseCalls{};
+  // Edge order matches SourceCleanupFlowEdgeKind.
+  static inline std::array<std::uint64_t, 6> projectEdgeCalls{};
+  // Geometry is an exclusive classification: no-op, retain-all non-noop,
+  // drop-one, small-suffix, large-suffix, retained-prefix,
+  // retained-interval, scattered, other.
+  static inline std::array<std::uint64_t, 9> projectGeometry{};
+  // X buckets: 0, 1, 2-4, 5-16, 17-64, >64.
+  static inline std::array<std::uint64_t, 6> projectDropHistogram{};
+  // X/S buckets: 0, (0,1%], (1%,5%], (5%,25%], (25%,50%], >50%.
+  static inline std::array<std::uint64_t, 6> projectDropRatioHistogram{};
+  static inline std::vector<std::uint64_t> projectSourceSizeSamples;
+  static inline std::vector<std::uint64_t> projectDomainSizeSamples;
+  static inline std::vector<std::uint64_t> projectRetainedSizeSamples;
+  static inline std::vector<std::uint64_t> projectDroppedSizeSamples;
+  static inline std::vector<std::uint64_t> projectSchemaSizeSamples;
+  static inline std::uint64_t projectSourceSum = 0;
+  static inline std::uint64_t projectDomainSum = 0;
+  static inline std::uint64_t projectRetainedSum = 0;
+  static inline std::uint64_t projectDroppedSum = 0;
+  static inline std::uint64_t projectSchemaSum = 0;
+  static inline std::uint64_t projectSourceMax = 0;
+  static inline std::uint64_t projectDomainMax = 0;
+  static inline std::uint64_t projectRetainedMax = 0;
+  static inline std::uint64_t projectDroppedMax = 0;
+  static inline std::uint64_t projectSchemaMax = 0;
+  static inline std::uint64_t projectSourceCopyNs = 0;
+  static inline std::uint64_t projectDomainMaterializeCalls = 0;
+  static inline std::uint64_t projectDomainMaterializedBindings = 0;
+  static inline std::uint64_t projectDomainMaterializeNs = 0;
+  static inline std::uint64_t projectWantedLoopNs = 0;
+  static inline std::uint64_t projectWantedFindCalls = 0;
+  static inline std::uint64_t projectMissingRepairs = 0;
+  static inline std::uint64_t projectTypeRepairs = 0;
+  static inline std::uint64_t projectDiagnosticCandidates = 0;
+  static inline std::uint64_t projectDiagnosticsEmitted = 0;
+  static inline std::uint64_t projectDiagnosticNs = 0;
+  static inline std::uint64_t projectSourceMaterializeCalls = 0;
+  static inline std::uint64_t projectSourceMaterializedBindings = 0;
+  static inline std::uint64_t projectSourceMaterializeNs = 0;
+  static inline std::uint64_t projectDroppedLoopNs = 0;
+  static inline std::uint64_t projectDroppedFindCalls = 0;
+  static inline std::uint64_t projectCleanupClassifyCalls = 0;
+  static inline std::uint64_t projectCleanupClassifyNs = 0;
+  static inline std::uint64_t projectCleanupCandidates = 0;
+  static inline std::uint64_t projectCleanupEmitted = 0;
+  static inline std::uint64_t projectCleanupNominalCandidates = 0;
+  static inline std::uint64_t projectCleanupInitializedDrops = 0;
+  static inline std::uint64_t projectCleanupUninitializedDrops = 0;
+  static inline std::uint64_t projectCleanupMaybeInitializedDrops = 0;
+  static inline std::uint64_t projectCleanupMovedDrops = 0;
+  static inline std::uint64_t projectCleanupExpiredDrops = 0;
+  static inline std::uint64_t projectCleanupMaybeExpiredDrops = 0;
+  static inline std::uint64_t projectPublicationNs = 0;
+  static inline std::uint64_t projectOutputStateReused = 0;
+  static inline std::uint64_t projectOutputStateNew = 0;
+  static inline std::uint64_t projectSemanticNoops = 0;
+  static inline std::uint64_t projectSameArena = 0;
+  static inline std::uint64_t projectSameStateIdentity = 0;
+  static inline std::uint64_t projectSameDomainIdentity = 0;
+  static inline std::uint64_t projectRetainedPrefix = 0;
+  static inline std::uint64_t projectDroppedSuffix = 0;
+  static inline std::uint64_t projectUniqueSourceStates = 0;
+  static inline std::uint64_t projectUniqueTargetStates = 0;
+  static inline std::uint64_t projectUniqueTargetDomains = 0;
+  static inline std::uint64_t projectUniqueSourceTargetPairs = 0;
+  static inline std::uint64_t projectUniqueCompleteKeys = 0;
+  static inline std::uint64_t projectUniqueLexicalExitScopes = 0;
+  static inline std::uint64_t projectShadowEligible = 0;
+  static inline std::uint64_t projectShadowFallback = 0;
+  static inline std::uint64_t projectShadowComparisons = 0;
+  static inline std::uint64_t projectShadowMismatches = 0;
+  static inline std::uint64_t projectShadowCleanupComparisons = 0;
+  static inline std::uint64_t projectShadowCleanupMismatches = 0;
+  static inline std::uint64_t projectShadowDiagnosticComparisons = 0;
+  static inline std::uint64_t projectShadowDiagnosticMismatches = 0;
+  static inline std::uint64_t projectShadowNs = 0;
   static inline std::uint64_t flowProbeConditionNs = 0;
   static inline std::uint64_t flowProbeBodyNs = 0;
   static inline std::uint64_t flowStableConditionNs = 0;
@@ -745,6 +854,42 @@ public:
   static inline std::uint64_t fieldAccessesProduction = 0;
   static inline std::uint64_t fieldAccessesOther = 0;
 
+  static void observeProjectSizes(std::uint64_t source,
+                                  std::uint64_t domain,
+                                  std::uint64_t retained,
+                                  std::uint64_t dropped,
+                                  std::uint64_t schema) {
+    if (!projectResearchEnabled())
+      return;
+    projectSourceSizeSamples.push_back(source);
+    projectDomainSizeSamples.push_back(domain);
+    projectRetainedSizeSamples.push_back(retained);
+    projectDroppedSizeSamples.push_back(dropped);
+    projectSchemaSizeSamples.push_back(schema);
+    projectSourceSum += source;
+    projectDomainSum += domain;
+    projectRetainedSum += retained;
+    projectDroppedSum += dropped;
+    projectSchemaSum += schema;
+    projectSourceMax = std::max(projectSourceMax, source);
+    projectDomainMax = std::max(projectDomainMax, domain);
+    projectRetainedMax = std::max(projectRetainedMax, retained);
+    projectDroppedMax = std::max(projectDroppedMax, dropped);
+    projectSchemaMax = std::max(projectSchemaMax, schema);
+  }
+
+  [[nodiscard]] static std::uint64_t
+  projectSampleMedian(std::vector<std::uint64_t> samples) {
+    if (samples.empty())
+      return 0;
+    const auto middle = samples.begin() + samples.size() / 2;
+    std::nth_element(samples.begin(), middle, samples.end());
+    if ((samples.size() & 1U) != 0)
+      return *middle;
+    const auto lower = *std::max_element(samples.begin(), middle);
+    return (lower + *middle) / 2;
+  }
+
   static void emitSummary() {
     if (!enabled())
       return;
@@ -896,6 +1041,168 @@ public:
     emit("flow_branch_ns", flowBranchNs);
     emit("flow_project_calls", flowProjectCalls);
     emit("flow_project_ns", flowProjectNs);
+    emit("project_site_handler_calls", projectSiteCalls[0]);
+    emit("project_site_handler_ns", projectSiteNs[0]);
+    emit("project_site_handler_source_sum", projectSiteSourceSum[0]);
+    emit("project_site_handler_domain_sum", projectSiteDomainSum[0]);
+    emit("project_site_handler_dropped_sum", projectSiteDroppedSum[0]);
+    emit("project_site_if_then_calls", projectSiteCalls[1]);
+    emit("project_site_if_then_ns", projectSiteNs[1]);
+    emit("project_site_if_then_source_sum", projectSiteSourceSum[1]);
+    emit("project_site_if_then_domain_sum", projectSiteDomainSum[1]);
+    emit("project_site_if_then_dropped_sum", projectSiteDroppedSum[1]);
+    emit("project_site_if_else_calls", projectSiteCalls[2]);
+    emit("project_site_if_else_ns", projectSiteNs[2]);
+    emit("project_site_if_else_source_sum", projectSiteSourceSum[2]);
+    emit("project_site_if_else_domain_sum", projectSiteDomainSum[2]);
+    emit("project_site_if_else_dropped_sum", projectSiteDroppedSum[2]);
+    emit("project_site_discard_calls", projectSiteCalls[3]);
+    emit("project_site_discard_ns", projectSiteNs[3]);
+    emit("project_site_discard_source_sum", projectSiteSourceSum[3]);
+    emit("project_site_discard_domain_sum", projectSiteDomainSum[3]);
+    emit("project_site_discard_dropped_sum", projectSiteDroppedSum[3]);
+    emit("project_site_fallthrough_backedge_calls", projectSiteCalls[4]);
+    emit("project_site_fallthrough_backedge_ns", projectSiteNs[4]);
+    emit("project_site_fallthrough_backedge_source_sum",
+         projectSiteSourceSum[4]);
+    emit("project_site_fallthrough_backedge_domain_sum",
+         projectSiteDomainSum[4]);
+    emit("project_site_fallthrough_backedge_dropped_sum",
+         projectSiteDroppedSum[4]);
+    emit("project_site_continue_backedge_calls", projectSiteCalls[5]);
+    emit("project_site_continue_backedge_ns", projectSiteNs[5]);
+    emit("project_site_continue_backedge_source_sum",
+         projectSiteSourceSum[5]);
+    emit("project_site_continue_backedge_domain_sum",
+         projectSiteDomainSum[5]);
+    emit("project_site_continue_backedge_dropped_sum",
+         projectSiteDroppedSum[5]);
+    emit("project_site_while_false_exit_calls", projectSiteCalls[6]);
+    emit("project_site_while_false_exit_ns", projectSiteNs[6]);
+    emit("project_site_while_false_exit_source_sum", projectSiteSourceSum[6]);
+    emit("project_site_while_false_exit_domain_sum", projectSiteDomainSum[6]);
+    emit("project_site_while_false_exit_dropped_sum", projectSiteDroppedSum[6]);
+    emit("project_site_break_exit_calls", projectSiteCalls[7]);
+    emit("project_site_break_exit_ns", projectSiteNs[7]);
+    emit("project_site_break_exit_source_sum", projectSiteSourceSum[7]);
+    emit("project_site_break_exit_domain_sum", projectSiteDomainSum[7]);
+    emit("project_site_break_exit_dropped_sum", projectSiteDroppedSum[7]);
+    emit("project_phase_normal_calls", projectPhaseCalls[0]);
+    emit("project_phase_probe_calls", projectPhaseCalls[1]);
+    emit("project_phase_stable_calls", projectPhaseCalls[2]);
+    emit("project_edge_normal_calls", projectEdgeCalls[0]);
+    emit("project_edge_return_calls", projectEdgeCalls[1]);
+    emit("project_edge_break_calls", projectEdgeCalls[2]);
+    emit("project_edge_continue_calls", projectEdgeCalls[3]);
+    emit("project_edge_loop_backedge_calls", projectEdgeCalls[4]);
+    emit("project_edge_scope_exit_calls", projectEdgeCalls[5]);
+    emit("project_geometry_noop", projectGeometry[0]);
+    emit("project_geometry_retain_all_nonnoop", projectGeometry[1]);
+    emit("project_geometry_drop_one", projectGeometry[2]);
+    emit("project_geometry_small_suffix", projectGeometry[3]);
+    emit("project_geometry_large_suffix", projectGeometry[4]);
+    emit("project_geometry_retained_prefix", projectGeometry[5]);
+    emit("project_geometry_retained_interval", projectGeometry[6]);
+    emit("project_geometry_scattered", projectGeometry[7]);
+    emit("project_geometry_other", projectGeometry[8]);
+    emit("project_drop_0", projectDropHistogram[0]);
+    emit("project_drop_1", projectDropHistogram[1]);
+    emit("project_drop_2_4", projectDropHistogram[2]);
+    emit("project_drop_5_16", projectDropHistogram[3]);
+    emit("project_drop_17_64", projectDropHistogram[4]);
+    emit("project_drop_gt_64", projectDropHistogram[5]);
+    emit("project_drop_ratio_0", projectDropRatioHistogram[0]);
+    emit("project_drop_ratio_le_1pct", projectDropRatioHistogram[1]);
+    emit("project_drop_ratio_le_5pct", projectDropRatioHistogram[2]);
+    emit("project_drop_ratio_le_25pct", projectDropRatioHistogram[3]);
+    emit("project_drop_ratio_le_50pct", projectDropRatioHistogram[4]);
+    emit("project_drop_ratio_gt_50pct", projectDropRatioHistogram[5]);
+    emit("project_source_sum", projectSourceSum);
+    emit("project_domain_sum", projectDomainSum);
+    emit("project_retained_sum", projectRetainedSum);
+    emit("project_dropped_sum", projectDroppedSum);
+    emit("project_schema_sum", projectSchemaSum);
+    emit("project_source_median", projectSampleMedian(projectSourceSizeSamples));
+    emit("project_domain_median", projectSampleMedian(projectDomainSizeSamples));
+    emit("project_retained_median",
+         projectSampleMedian(projectRetainedSizeSamples));
+    emit("project_dropped_median", projectSampleMedian(projectDroppedSizeSamples));
+    emit("project_schema_median", projectSampleMedian(projectSchemaSizeSamples));
+    emit("project_source_max", projectSourceMax);
+    emit("project_domain_max", projectDomainMax);
+    emit("project_retained_max", projectRetainedMax);
+    emit("project_dropped_max", projectDroppedMax);
+    emit("project_schema_max", projectSchemaMax);
+    emit("project_source_copy_ns", projectSourceCopyNs);
+    emit("project_domain_materialize_calls", projectDomainMaterializeCalls);
+    emit("project_domain_materialized_bindings",
+         projectDomainMaterializedBindings);
+    emit("project_domain_materialize_ns", projectDomainMaterializeNs);
+    emit("project_wanted_loop_ns", projectWantedLoopNs);
+    emit("project_wanted_find_calls", projectWantedFindCalls);
+    emit("project_wanted_find_examined", projectWantedFindCalls);
+    emit("project_wanted_find_max_examined",
+         projectWantedFindCalls == 0 ? 0 : 1);
+    emit("project_missing_repairs", projectMissingRepairs);
+    emit("project_type_repairs", projectTypeRepairs);
+    emit("project_diagnostic_candidates", projectDiagnosticCandidates);
+    emit("project_diagnostics_emitted", projectDiagnosticsEmitted);
+    emit("project_diagnostic_ns", projectDiagnosticNs);
+    emit("project_source_materialize_calls", projectSourceMaterializeCalls);
+    emit("project_source_materialized_bindings",
+         projectSourceMaterializedBindings);
+    emit("project_source_materialize_ns", projectSourceMaterializeNs);
+    emit("project_dropped_loop_ns", projectDroppedLoopNs);
+    emit("project_dropped_find_calls", projectDroppedFindCalls);
+    emit("project_dropped_find_examined", projectDroppedFindCalls);
+    emit("project_dropped_find_max_examined",
+         projectDroppedFindCalls == 0 ? 0 : 1);
+    emit("project_cleanup_classify_calls", projectCleanupClassifyCalls);
+    emit("project_cleanup_classify_ns", projectCleanupClassifyNs);
+    emit("project_cleanup_candidates", projectCleanupCandidates);
+    emit("project_cleanup_emitted", projectCleanupEmitted);
+    emit("project_cleanup_nominal_candidates",
+         projectCleanupNominalCandidates);
+    emit("project_cleanup_initialized_drops",
+         projectCleanupInitializedDrops);
+    emit("project_cleanup_uninitialized_drops",
+         projectCleanupUninitializedDrops);
+    emit("project_cleanup_maybe_initialized_drops",
+         projectCleanupMaybeInitializedDrops);
+    emit("project_cleanup_moved_drops", projectCleanupMovedDrops);
+    emit("project_cleanup_expired_drops", projectCleanupExpiredDrops);
+    emit("project_cleanup_maybe_expired_drops",
+         projectCleanupMaybeExpiredDrops);
+    emit("project_publication_ns", projectPublicationNs);
+    emit("project_output_state_reused", projectOutputStateReused);
+    emit("project_output_state_new", projectOutputStateNew);
+    emit("project_semantic_noops", projectSemanticNoops);
+    emit("project_same_arena", projectSameArena);
+    emit("project_same_state_identity", projectSameStateIdentity);
+    emit("project_same_domain_identity", projectSameDomainIdentity);
+    emit("project_retained_prefix", projectRetainedPrefix);
+    emit("project_dropped_suffix", projectDroppedSuffix);
+    emit("project_unique_source_states", projectUniqueSourceStates);
+    emit("project_unique_target_states", projectUniqueTargetStates);
+    emit("project_unique_target_domains", projectUniqueTargetDomains);
+    emit("project_unique_source_target_pairs",
+         projectUniqueSourceTargetPairs);
+    emit("project_unique_complete_keys", projectUniqueCompleteKeys);
+    emit("project_unique_lexical_exit_scopes",
+         projectUniqueLexicalExitScopes);
+    emit("project_shadow_eligible", projectShadowEligible);
+    emit("project_shadow_fallback", projectShadowFallback);
+    emit("project_shadow_comparisons", projectShadowComparisons);
+    emit("project_shadow_mismatches", projectShadowMismatches);
+    emit("project_shadow_cleanup_comparisons",
+         projectShadowCleanupComparisons);
+    emit("project_shadow_cleanup_mismatches",
+         projectShadowCleanupMismatches);
+    emit("project_shadow_diagnostic_comparisons",
+         projectShadowDiagnosticComparisons);
+    emit("project_shadow_diagnostic_mismatches",
+         projectShadowDiagnosticMismatches);
+    emit("project_shadow_ns", projectShadowNs);
     emit("flow_probe_condition_ns", flowProbeConditionNs);
     emit("flow_probe_body_ns", flowProbeBodyNs);
     emit("flow_stable_condition_ns", flowStableConditionNs);

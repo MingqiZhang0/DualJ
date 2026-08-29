@@ -480,6 +480,19 @@ end
   if (!expect(rich.find(BindingId{2}) == richFact))
     return false;
 
+  // F7-7R1: ExpiredConsumedRoot is a fact coordinate, not a projection-set
+  // coordinate. Projection still drops the binding exactly when the target
+  // domain omits it. Cleanup classification deliberately ignores capability
+  // validity and continues to use the frozen type, init and ownership facts.
+  auto expiredProjection = rich;
+  expiredProjection.project(std::span<const BindingId>{});
+  if (!expect(expiredProjection.bindings().empty()) ||
+      !expect(expiredProjection.stateId() != rich.stateId()) ||
+      !expect(classifySourceOwnedCurrentCleanupGuard(richFact) ==
+              SourceCleanupGuardKind::
+                  CurrentValueAndOwnedCleanupResponsibilityPresent))
+    return false;
+
   auto inactive = noOp;
   inactive.project(std::span<const BindingId>{});
   if (!expect(inactive.domainId() != noOp.domainId()) ||

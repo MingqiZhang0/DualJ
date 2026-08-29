@@ -13,6 +13,7 @@
 #include <memory>
 #include <numeric>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 #include <tuple>
@@ -932,6 +933,11 @@ struct FlowValidationAccess {
     return environment.arena_->functionId_;
   }
 
+  [[nodiscard]] static std::size_t
+  schemaSize(const SourceFlowEnvironment &environment) {
+    return environment.arena_->schema_.size();
+  }
+
   [[nodiscard]] static bool
   hasAuthority(const SourceFlowEnvironment &environment) {
     return environment.arena_->validationAuthority_ != nullptr;
@@ -1387,6 +1393,37 @@ struct Effect {
   std::vector<semantics::FunctionResultAlternative> resultAlternatives;
 };
 
+// F7-7R1 research taxonomy. Values are stable counter indices in
+// PerfDetail; they are not source semantics and never select a result.
+enum class ProjectCallSite : std::uint8_t {
+  ResultHandlerBranch,
+  IfThen,
+  IfElse,
+  DiscardBlock,
+  LoopFallthroughBackedge,
+  LoopContinueBackedge,
+  WhileFalseExit,
+  LoopBreakExit,
+};
+
+enum class ProjectAnalysisPhase : std::uint8_t {
+  Ordinary,
+  Probe,
+  Stable,
+};
+
+struct ProjectIdentityCensus {
+  std::set<std::uint32_t> sourceStates;
+  std::set<std::uint32_t> targetStates;
+  std::set<std::uint32_t> targetDomains;
+  std::set<std::pair<std::uint32_t, std::uint32_t>> sourceTargetPairs;
+  std::set<std::tuple<std::uint32_t, std::uint32_t, std::uint8_t,
+                      std::uint8_t, std::uint8_t, std::uint64_t,
+                      std::uint64_t>>
+      completeKeys;
+  std::set<std::uint64_t> lexicalExitScopes;
+};
+
 [[nodiscard]] SourceFlowCompleteness
 mergeCompleteness(SourceFlowCompleteness lhs, SourceFlowCompleteness rhs) {
   return static_cast<std::uint8_t>(lhs) >= static_cast<std::uint8_t>(rhs) ? lhs
@@ -1495,6 +1532,8 @@ public:
                 : SourceFlowValidationAuthority::intrinsicOnly(),
             callable.id.value())) {
     collectLoopTargets(function_);
+    if (tool::PerfDetail::projectResearchEnabled())
+      projectIdentityCensus_ = std::make_unique<ProjectIdentityCensus>();
     result_.callable = callable_.id;
     result_.span = function_.span;
     result_.flowStateArena = arena_;
@@ -1648,6 +1687,20 @@ public:
     // values. Keep the certificate explicit in the public result.
     result_.valueInstanceAllocations = 0;
     result_.finalizeFlowPointLookup();
+    if (projectIdentityCensus_) {
+      tool::PerfDetail::projectUniqueSourceStates +=
+          projectIdentityCensus_->sourceStates.size();
+      tool::PerfDetail::projectUniqueTargetStates +=
+          projectIdentityCensus_->targetStates.size();
+      tool::PerfDetail::projectUniqueTargetDomains +=
+          projectIdentityCensus_->targetDomains.size();
+      tool::PerfDetail::projectUniqueSourceTargetPairs +=
+          projectIdentityCensus_->sourceTargetPairs.size();
+      tool::PerfDetail::projectUniqueCompleteKeys +=
+          projectIdentityCensus_->completeKeys.size();
+      tool::PerfDetail::projectUniqueLexicalExitScopes +=
+          projectIdentityCensus_->lexicalExitScopes.size();
+    }
     return std::move(result_);
   }
 
@@ -1675,6 +1728,15 @@ private:
           declaration.callableOwner == callable_.id)
         return &declaration;
     return nullptr;
+  }
+
+  [[nodiscard]] std::optional<LexicalScopeId>
+  lexicalScope(SourceSpan span, SourceLexicalScopeKind kind) const {
+    for (const auto &scope : lexical_.scopes)
+      if (scope.span == span && scope.kind == kind &&
+          scope.callableOwner == callable_.id)
+        return scope.id;
+    return std::nullopt;
   }
 
   [[nodiscard]] const SourceLexicalResolutionRecord *
@@ -1729,39 +1791,388 @@ private:
                   SourceFlowCompleteness::Unavailable};
   }
 
+  [[nodiscard]] ProjectAnalysisPhase projectAnalysisPhase() const {
+    if (!record_)
+      return ProjectAnalysisPhase::Probe;
+    return stablePassDepth_ == 0 ? ProjectAnalysisPhase::Ordinary
+                                 : ProjectAnalysisPhase::Stable;
+  }
+
   [[nodiscard]] SourceFlowEnvironment project(
       const SourceFlowEnvironment &source, const SourceFlowEnvironment &domain,
-      SourceSpan exitSpan,
+      SourceSpan exitSpan, ProjectCallSite callSite,
+      std::optional<LexicalScopeId> lexicalExitScope = std::nullopt,
       SourceCleanupFlowEdgeKind edge = SourceCleanupFlowEdgeKind::ScopeExit) {
-    if (tool::PerfDetail::enabled())
+    using Clock = std::chrono::steady_clock;
+    const bool detail = tool::PerfDetail::enabled();
+    const bool research = tool::PerfDetail::projectResearchEnabled();
+    const bool shadow = tool::PerfDetail::projectShadowEnabled();
+    if (detail)
       ++tool::PerfDetail::flowProjectCalls;
-    tool::PerfDetail::Timer projectTimer(tool::PerfDetail::flowProjectNs);
-    SourceFlowEnvironment result = source;
-    const auto domainBindings = domain.bindings();
+
+    const auto phase = research ? projectAnalysisPhase()
+                                : ProjectAnalysisPhase::Ordinary;
+    const auto siteIndex = static_cast<std::size_t>(callSite);
+    const auto phaseIndex = static_cast<std::size_t>(phase);
+    const auto edgeIndex = static_cast<std::size_t>(edge);
+    if (research) {
+      ++tool::PerfDetail::projectSiteCalls[siteIndex];
+      ++tool::PerfDetail::projectPhaseCalls[phaseIndex];
+      ++tool::PerfDetail::projectEdgeCalls[edgeIndex];
+      if (source.sharesArenaWith(domain))
+        ++tool::PerfDetail::projectSameArena;
+      if (source.stateId() == domain.stateId())
+        ++tool::PerfDetail::projectSameStateIdentity;
+      if (source.domainId() == domain.domainId())
+        ++tool::PerfDetail::projectSameDomainIdentity;
+      projectIdentityCensus_->sourceStates.insert(source.stateId().value());
+      projectIdentityCensus_->targetStates.insert(domain.stateId().value());
+      projectIdentityCensus_->targetDomains.insert(domain.domainId().value());
+      projectIdentityCensus_->sourceTargetPairs.emplace(
+          source.stateId().value(), domain.stateId().value());
+      projectIdentityCensus_->completeKeys.emplace(
+          source.stateId().value(), domain.stateId().value(),
+          static_cast<std::uint8_t>(callSite),
+          static_cast<std::uint8_t>(phase), static_cast<std::uint8_t>(edge),
+          static_cast<std::uint64_t>(exitSpan.begin.offset),
+          static_cast<std::uint64_t>(exitSpan.end.offset));
+      if (lexicalExitScope.has_value())
+        projectIdentityCensus_->lexicalExitScopes.insert(
+            lexicalExitScope->value());
+    }
+    // Research identity bookkeeping above is not part of the authoritative
+    // current-algorithm envelope. Shadow work below is likewise excluded.
+    const auto projectStart = detail ? std::optional{Clock::now()}
+                                     : std::nullopt;
+
+    SourceFlowEnvironment result = [&] {
+      const auto start = research ? std::optional{Clock::now()} : std::nullopt;
+      SourceFlowEnvironment copy = source;
+      if (start.has_value())
+        tool::PerfDetail::projectSourceCopyNs +=
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                Clock::now() - *start)
+                .count();
+      return copy;
+    }();
+    const auto domainBindings = [&] {
+      const auto start = research ? std::optional{Clock::now()} : std::nullopt;
+      auto bindings = domain.bindings();
+      if (start.has_value()) {
+        ++tool::PerfDetail::projectDomainMaterializeCalls;
+        tool::PerfDetail::projectDomainMaterializedBindings += bindings.size();
+        tool::PerfDetail::projectDomainMaterializeNs +=
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                Clock::now() - *start)
+                .count();
+      }
+      return bindings;
+    }();
     std::vector<BindingId> retained;
     retained.reserve(domainBindings.size());
-    for (const auto &wanted : domainBindings) {
-      retained.push_back(wanted.core.binding);
-      const auto present = find(source, wanted.core.binding);
-      if (!present.has_value()) {
-        diagnose(SourceControlFlowDiagnosticKind::MissingVisibleBinding,
-                 exitSpan, "visible BindingId is absent from predecessor",
-                 wanted.core.binding);
-        result.set(wanted);
-      } else if (present->core.type != wanted.core.type) {
-        diagnose(SourceControlFlowDiagnosticKind::EnvironmentTypeMismatch,
-                 exitSpan, "one BindingId has inconsistent flow types",
-                 wanted.core.binding);
-        result.set(wanted);
+    std::vector<SourceBindingFlowFact> shadowFacts;
+    if (shadow)
+      shadowFacts.reserve(domainBindings.size());
+    std::uint64_t preserved = 0;
+    std::uint64_t missing = 0;
+    std::uint64_t typeMismatch = 0;
+    const auto diagnosticStart = result_.diagnostics.size();
+    {
+      const auto start = research ? std::optional{Clock::now()} : std::nullopt;
+      for (const auto &wanted : domainBindings) {
+        retained.push_back(wanted.core.binding);
+        if (research)
+          ++tool::PerfDetail::projectWantedFindCalls;
+        const auto present = find(source, wanted.core.binding);
+        if (!present.has_value()) {
+          ++missing;
+          const auto diagnosticTimer =
+              research ? std::optional{Clock::now()} : std::nullopt;
+          diagnose(SourceControlFlowDiagnosticKind::MissingVisibleBinding,
+                   exitSpan, "visible BindingId is absent from predecessor",
+                   wanted.core.binding);
+          if (diagnosticTimer.has_value())
+            tool::PerfDetail::projectDiagnosticNs +=
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    Clock::now() - *diagnosticTimer)
+                    .count();
+          result.set(wanted);
+        } else if (present->core.type != wanted.core.type) {
+          ++typeMismatch;
+          const auto diagnosticTimer =
+              research ? std::optional{Clock::now()} : std::nullopt;
+          diagnose(SourceControlFlowDiagnosticKind::EnvironmentTypeMismatch,
+                   exitSpan, "one BindingId has inconsistent flow types",
+                   wanted.core.binding);
+          if (diagnosticTimer.has_value())
+            tool::PerfDetail::projectDiagnosticNs +=
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    Clock::now() - *diagnosticTimer)
+                    .count();
+          result.set(wanted);
+        } else {
+          ++preserved;
+          if (shadow)
+            shadowFacts.push_back(*present);
+        }
       }
+      if (start.has_value())
+        tool::PerfDetail::projectWantedLoopNs +=
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                Clock::now() - *start)
+                .count();
     }
-    for (const auto &dropped : source.bindings()) {
-      if (find(domain, dropped.core.binding).has_value())
+
+    const auto sourceBindings = [&] {
+      const auto start = research ? std::optional{Clock::now()} : std::nullopt;
+      auto bindings = source.bindings();
+      if (start.has_value()) {
+        ++tool::PerfDetail::projectSourceMaterializeCalls;
+        tool::PerfDetail::projectSourceMaterializedBindings += bindings.size();
+        tool::PerfDetail::projectSourceMaterializeNs +=
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                Clock::now() - *start)
+                .count();
+      }
+      return bindings;
+    }();
+    std::vector<SourceBindingFlowFact> droppedFacts;
+    bool sawRetained = false;
+    bool droppedBeforeFirstRetained = false;
+    bool gapAfterRetained = false;
+    bool retainedContiguous = true;
+    const auto cleanupStart = result_.cleanup.size();
+    {
+      const auto start = research ? std::optional{Clock::now()} : std::nullopt;
+      for (const auto &candidate : sourceBindings) {
+        if (research)
+          ++tool::PerfDetail::projectDroppedFindCalls;
+        const bool keep = find(domain, candidate.core.binding).has_value();
+        if (research) {
+          if (keep) {
+            if (gapAfterRetained)
+              retainedContiguous = false;
+            sawRetained = true;
+          } else if (sawRetained) {
+            gapAfterRetained = true;
+          } else {
+            droppedBeforeFirstRetained = true;
+          }
+        }
+        if (keep)
+          continue;
+        if (research)
+          droppedFacts.push_back(candidate);
+        const auto cleanupTimer =
+            research ? std::optional{Clock::now()} : std::nullopt;
+        cleanupOwnedCurrent(SourceCleanupFlowActionKind::DischargeCurrent,
+                            edge, candidate, exitSpan);
+        if (cleanupTimer.has_value()) {
+          ++tool::PerfDetail::projectCleanupClassifyCalls;
+          tool::PerfDetail::projectCleanupClassifyNs +=
+              std::chrono::duration_cast<std::chrono::nanoseconds>(
+                  Clock::now() - *cleanupTimer)
+                  .count();
+        }
+      }
+      if (start.has_value())
+        tool::PerfDetail::projectDroppedLoopNs +=
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                Clock::now() - *start)
+                .count();
+    }
+
+    {
+      const auto start = research ? std::optional{Clock::now()} : std::nullopt;
+      result.project(retained);
+      if (start.has_value())
+        tool::PerfDetail::projectPublicationNs +=
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                Clock::now() - *start)
+                .count();
+    }
+
+    const auto authoritativeEnd = detail ? std::optional{Clock::now()}
+                                         : std::nullopt;
+    if (projectStart.has_value()) {
+      const auto elapsed =
+          std::chrono::duration_cast<std::chrono::nanoseconds>(
+              *authoritativeEnd - *projectStart)
+              .count();
+      tool::PerfDetail::flowProjectNs += elapsed;
+      if (research)
+        tool::PerfDetail::projectSiteNs[siteIndex] += elapsed;
+    }
+
+    if (!research)
+      return result;
+
+    const auto sourceSize = static_cast<std::uint64_t>(sourceBindings.size());
+    const auto domainSize = static_cast<std::uint64_t>(domainBindings.size());
+    const auto dropped = static_cast<std::uint64_t>(droppedFacts.size());
+    const auto schemaSize =
+        static_cast<std::uint64_t>(FlowValidationAccess::schemaSize(source));
+    tool::PerfDetail::observeProjectSizes(sourceSize, domainSize, preserved,
+                                          dropped, schemaSize);
+    tool::PerfDetail::projectSiteSourceSum[siteIndex] += sourceSize;
+    tool::PerfDetail::projectSiteDomainSum[siteIndex] += domainSize;
+    tool::PerfDetail::projectSiteDroppedSum[siteIndex] += dropped;
+    tool::PerfDetail::projectMissingRepairs += missing;
+    tool::PerfDetail::projectTypeRepairs += typeMismatch;
+    tool::PerfDetail::projectDiagnosticCandidates += missing + typeMismatch;
+    tool::PerfDetail::projectDiagnosticsEmitted +=
+        result_.diagnostics.size() - diagnosticStart;
+    if (result.stateId() == source.stateId())
+      ++tool::PerfDetail::projectOutputStateReused;
+    else
+      ++tool::PerfDetail::projectOutputStateNew;
+    const bool semanticNoop = missing == 0 && typeMismatch == 0 && dropped == 0 &&
+                              sourceSize == domainSize;
+    if (semanticNoop)
+      ++tool::PerfDetail::projectSemanticNoops;
+
+    const auto dropBucket = dropped == 0   ? 0U
+                            : dropped == 1 ? 1U
+                            : dropped <= 4 ? 2U
+                            : dropped <= 16 ? 3U
+                            : dropped <= 64 ? 4U
+                                            : 5U;
+    ++tool::PerfDetail::projectDropHistogram[dropBucket];
+    std::size_t ratioBucket = 0;
+    if (dropped != 0 && sourceSize != 0) {
+      const auto scaled = dropped * 100;
+      ratioBucket = scaled <= sourceSize     ? 1
+                    : scaled <= sourceSize * 5 ? 2
+                    : scaled <= sourceSize * 25 ? 3
+                    : scaled <= sourceSize * 50 ? 4
+                                                : 5;
+    }
+    ++tool::PerfDetail::projectDropRatioHistogram[ratioBucket];
+
+    bool retainedPrefix = false;
+    bool retainedInterval = false;
+    bool scattered = false;
+    if (sawRetained) {
+      retainedPrefix = retainedContiguous && !droppedBeforeFirstRetained;
+      retainedInterval = retainedContiguous && droppedBeforeFirstRetained;
+      scattered = !retainedContiguous;
+    }
+    const bool droppedSuffix = dropped != 0 && retainedPrefix;
+    if (retainedPrefix)
+      ++tool::PerfDetail::projectRetainedPrefix;
+    if (droppedSuffix)
+      ++tool::PerfDetail::projectDroppedSuffix;
+    std::size_t geometry = 8;
+    if (semanticNoop)
+      geometry = 0;
+    else if (dropped == 0)
+      geometry = 1;
+    else if (dropped == 1)
+      geometry = 2;
+    else if (droppedSuffix && dropped <= 4)
+      geometry = 3;
+    else if (droppedSuffix)
+      geometry = 4;
+    else if (retainedPrefix)
+      geometry = 5;
+    else if (retainedInterval)
+      geometry = 6;
+    else if (scattered)
+      geometry = 7;
+    ++tool::PerfDetail::projectGeometry[geometry];
+
+    const auto emittedCleanup = result_.cleanup.size() - cleanupStart;
+    tool::PerfDetail::projectCleanupEmitted += emittedCleanup;
+    std::vector<SourceCleanupFlowAction> expectedCleanup;
+    for (const auto &droppedFact : droppedFacts) {
+      switch (droppedFact.core.init) {
+      case InitState::Initialized:
+        ++tool::PerfDetail::projectCleanupInitializedDrops;
+        break;
+      case InitState::Uninitialized:
+        ++tool::PerfDetail::projectCleanupUninitializedDrops;
+        break;
+      case InitState::MaybeInitialized:
+        ++tool::PerfDetail::projectCleanupMaybeInitializedDrops;
+        break;
+      }
+      if (droppedFact.absentCauses.contains(SourceAbsentCause::MovedFrom))
+        ++tool::PerfDetail::projectCleanupMovedDrops;
+      if (droppedFact.capabilityValidity ==
+          CallCapabilityValidity::ExpiredConsumedRoot)
+        ++tool::PerfDetail::projectCleanupExpiredDrops;
+      if (droppedFact.capabilityValidity ==
+          CallCapabilityValidity::MaybeExpiredConsumedRoot)
+        ++tool::PerfDetail::projectCleanupMaybeExpiredDrops;
+      const auto guard = classifySourceOwnedCurrentCleanupGuard(
+          droppedFact, typeSemantics(droppedFact.core.type));
+      if (!guard.has_value())
         continue;
-      cleanupOwnedCurrent(SourceCleanupFlowActionKind::DischargeCurrent, edge,
-                          dropped, exitSpan);
+      ++tool::PerfDetail::projectCleanupCandidates;
+      if (droppedFact.core.type.asNominal().has_value())
+        ++tool::PerfDetail::projectCleanupNominalCandidates;
+      if (record_)
+        expectedCleanup.push_back(SourceCleanupFlowAction{
+            SourceCleanupFlowActionKind::DischargeCurrent, *guard, edge,
+            droppedFact.core.binding, std::nullopt, std::nullopt, exitSpan});
     }
-    result.project(retained);
+
+    if (!shadow)
+      return result;
+    const auto shadowStart = Clock::now();
+    const bool eligible = missing == 0 && typeMismatch == 0 &&
+                          shadowFacts.size() == domainBindings.size();
+    if (!eligible) {
+      ++tool::PerfDetail::projectShadowFallback;
+      tool::PerfDetail::projectShadowNs +=
+          std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() -
+                                                               shadowStart)
+              .count();
+      return result;
+    }
+    ++tool::PerfDetail::projectShadowEligible;
+    ++tool::PerfDetail::projectShadowComparisons;
+    const auto authoritativeFacts = result.bindings();
+    if (authoritativeFacts != shadowFacts) {
+      ++tool::PerfDetail::projectShadowMismatches;
+      std::cerr << "DUALJ_PROJECT_SHADOW_MISMATCH function="
+                << callable_.id.value() << " source_state="
+                << source.stateId().value() << " target_state="
+                << domain.stateId().value() << " site=" << siteIndex
+                << " phase=" << phaseIndex << " edge=" << edgeIndex << "\n";
+      std::abort();
+    }
+    ++tool::PerfDetail::projectShadowCleanupComparisons;
+    const auto actionEqual = [](const SourceCleanupFlowAction &lhs,
+                                const SourceCleanupFlowAction &rhs) {
+      return lhs.action == rhs.action && lhs.guard == rhs.guard &&
+             lhs.edge == rhs.edge && lhs.binding == rhs.binding &&
+             lhs.destination == rhs.destination &&
+             lhs.loopTarget == rhs.loopTarget && lhs.span == rhs.span;
+    };
+    bool cleanupMatches = emittedCleanup == expectedCleanup.size();
+    for (std::size_t index = 0;
+         cleanupMatches && index < expectedCleanup.size(); ++index)
+      cleanupMatches = actionEqual(result_.cleanup[cleanupStart + index],
+                                   expectedCleanup[index]);
+    if (!cleanupMatches) {
+      ++tool::PerfDetail::projectShadowCleanupMismatches;
+      std::cerr << "DUALJ_PROJECT_CLEANUP_SHADOW_MISMATCH function="
+                << callable_.id.value() << " site=" << siteIndex
+                << " phase=" << phaseIndex << " edge=" << edgeIndex << "\n";
+      std::abort();
+    }
+    ++tool::PerfDetail::projectShadowDiagnosticComparisons;
+    if (result_.diagnostics.size() != diagnosticStart) {
+      ++tool::PerfDetail::projectShadowDiagnosticMismatches;
+      std::cerr << "DUALJ_PROJECT_DIAGNOSTIC_SHADOW_MISMATCH function="
+                << callable_.id.value() << " site=" << siteIndex << "\n";
+      std::abort();
+    }
+    tool::PerfDetail::projectShadowNs +=
+        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() -
+                                                             shadowStart)
+            .count();
     return result;
   }
 
@@ -2935,7 +3346,10 @@ private:
           SourceNormalFlow::reachable(std::move(branchEnvironment)), false);
       if (branchEffect.normal.reachable())
         branchEffect.normal.environment =
-            project(*branchEffect.normal.environment, branchEntry, branch.span);
+            project(*branchEffect.normal.environment, branchEntry, branch.span,
+                    ProjectCallSite::ResultHandlerBranch,
+                    lexicalScope(branch.span,
+                                 SourceLexicalScopeKind::ResultCase));
       joined = joinSourceNormalFlowsImpl(joined, branchEffect.normal,
                                          typeContext_);
       appendAbrupt(result.abrupt, std::move(branchEffect.abrupt));
@@ -3537,7 +3951,10 @@ private:
           analyze(*node.children[1], std::move(trueEntry), demanded);
     if (thenEffect.normal.reachable())
       thenEffect.normal.environment =
-          project(*thenEffect.normal.environment, branchEntry, node.span);
+          project(*thenEffect.normal.environment, branchEntry, node.span,
+                  ProjectCallSite::IfThen,
+                  lexicalScope(node.children[1]->span,
+                               SourceLexicalScopeKind::IfThen));
     SourceNormalFlow elseNormal = std::move(falseEntry);
     std::optional<Value> elseValue;
     std::vector<SourceAbruptFlow> elseAbrupt;
@@ -3548,7 +3965,10 @@ private:
         elseEffect = analyze(*node.children[2], std::move(elseNormal), demanded);
       if (elseEffect.normal.reachable())
         elseEffect.normal.environment =
-            project(*elseEffect.normal.environment, branchEntry, node.span);
+            project(*elseEffect.normal.environment, branchEntry, node.span,
+                    ProjectCallSite::IfElse,
+                    lexicalScope(node.children[2]->span,
+                                 SourceLexicalScopeKind::IfElse));
       elseNormal = std::move(elseEffect.normal);
       elseValue = std::move(elseEffect.value);
       elseAbrupt = std::move(elseEffect.abrupt);
@@ -3672,7 +4092,10 @@ private:
     auto operand = analyze(*node.children.front(), std::move(incoming), true);
     if (node.blockForm && operand.normal.reachable())
       operand.normal.environment =
-          project(*operand.normal.environment, domain, node.span);
+          project(*operand.normal.environment, domain, node.span,
+                  ProjectCallSite::DiscardBlock,
+                  lexicalScope(node.children.front()->span,
+                               SourceLexicalScopeKind::DiscardBlock));
     operand.value = demanded && operand.normal.reachable()
                         ? std::optional<Value>{Value{
                               SourceFlowValueType::unit(), std::nullopt}}
@@ -3701,10 +4124,13 @@ private:
 
   [[nodiscard]] std::optional<SourceFlowEnvironment>
   backedge(const Effect &body, SourceLoopTargetId target,
-           const SourceFlowEnvironment &domain, SourceSpan span) {
+           const SourceFlowEnvironment &domain, SourceSpan span,
+           std::optional<LexicalScopeId> loopBodyScope) {
     SourceNormalFlow back = body.normal;
     if (back.reachable())
       back.environment = project(*back.environment, domain, span,
+                                 ProjectCallSite::LoopFallthroughBackedge,
+                                 loopBodyScope,
                                  SourceCleanupFlowEdgeKind::LoopBackedge);
     for (const auto &abrupt : body.abrupt) {
       if (abrupt.kind != SourceAbruptFlowKind::Continue ||
@@ -3713,6 +4139,8 @@ private:
       back = joinSourceNormalFlowsImpl(
           back, SourceNormalFlow::reachable(
                     project(abrupt.environment, domain, abrupt.span,
+                            ProjectCallSite::LoopContinueBackedge,
+                            loopBodyScope,
                             SourceCleanupFlowEdgeKind::LoopBackedge)),
           typeContext_);
     }
@@ -3752,6 +4180,11 @@ private:
     if (tool::PerfDetail::enabled())
       ++tool::PerfDetail::flowLoopAnalysisCalls;
     const auto target = loopTarget(node.span);
+    const auto loopBodyScope = lexicalScope(
+        node.children[1]->span,
+        node.kind == SourceSyntaxKind::For
+            ? SourceLexicalScopeKind::ForBody
+            : SourceLexicalScopeKind::WhileBody);
     Effect result;
     std::optional<SemanticType> binderType;
     SourceFlowEnvironment entry;
@@ -3842,7 +4275,7 @@ private:
       }
       const auto back = [&] {
         tool::PerfDetail::Timer backedgeTimer(tool::PerfDetail::flowBackedgeNs);
-        return backedge(body, target, entry, node.span);
+        return backedge(body, target, entry, node.span, loopBodyScope);
       }();
       record_ = previousRecord;
       SourceFlowEnvironment next = entry;
@@ -3890,89 +4323,107 @@ private:
 
     {
       tool::PerfDetail::Timer stablePassTimer(tool::PerfDetail::flowStablePassNs);
-    Effect condition;
-    if (node.kind == SourceSyntaxKind::While) {
-      {
-        tool::PerfDetail::Timer conditionTimer(
-            tool::PerfDetail::flowStableConditionNs);
-        condition = analyze(*node.children[0],
-                            SourceNormalFlow::reachable(head), true);
-      }
-      appendAbrupt(result.abrupt, std::move(condition.abrupt));
-      result.completeness =
-          mergeCompleteness(result.completeness, condition.completeness);
-      if (!condition.normal.reachable() || !condition.value.has_value() ||
-          condition.value->type !=
-              SourceFlowValueType::mvm(MvmTypeKind::Bool)) {
-        diagnose(SourceControlFlowDiagnosticKind::InvalidOperandType,
-                 node.children[0]->span,
-                 "while condition must normally produce Bool");
-        result.completeness = SourceFlowCompleteness::Invalid;
-        return result;
-      }
-    } else {
-      condition.normal = SourceNormalFlow::reachable(head);
-    }
-    auto bodyEntry = condition.normal;
-    auto conditionFalseExit = condition.normal;
-    if (node.kind == SourceSyntaxKind::While)
-      refineDirectTypePredicateEdges(*node.children[0],
-                                     *condition.normal.environment, bodyEntry,
-                                     conditionFalseExit);
-    Effect body;
-    {
-      tool::PerfDetail::Timer bodyTimer(tool::PerfDetail::flowStableBodyNs);
-      if (bodyEntry.reachable())
-        body = analyzeLoopBody(node, *bodyEntry.environment, target, binderType);
-    }
-    result.completeness =
-        mergeCompleteness(result.completeness, body.completeness);
-    // Materialize the stable pass's backedge cleanup routes. Fixed-point
-    // probes suppress externally visible actions, so they cannot substitute
-    // for this path-correct edge summary.
-    {
-      tool::PerfDetail::Timer stableBackedgeTimer(
-          tool::PerfDetail::flowStableBackedgeNs);
-      (void)backedge(body, target, entry, node.span);
-    }
-    // While terminates from the false successor after condition transfer;
-    // for terminates from iterator exhaustion at the stable head.
-    if (node.kind == SourceSyntaxKind::While) {
-      if (node.whileInitializer && conditionFalseExit.reachable()) {
-        // Two-clause form: the false-exit environment drops the header
-        // scope's bindings (normal loop-scope lifetime) while outer
-        // bindings keep their final loop state. The ordinary form is
-        // untouched (head already carries only enclosing bindings).
-        result.normal = SourceNormalFlow::reachable(project(
-            *conditionFalseExit.environment, exitDomain, node.span,
-            SourceCleanupFlowEdgeKind::Normal));
+      struct StablePassMarker {
+        std::size_t &depth;
+        bool active;
+        StablePassMarker(std::size_t &value, bool enabled)
+            : depth(value), active(enabled) {
+          if (active)
+            ++depth;
+        }
+        ~StablePassMarker() {
+          if (active)
+            --depth;
+        }
+      } stablePassMarker{stablePassDepth_, projectIdentityCensus_ != nullptr};
+      Effect condition;
+      if (node.kind == SourceSyntaxKind::While) {
+        {
+          tool::PerfDetail::Timer conditionTimer(
+              tool::PerfDetail::flowStableConditionNs);
+          condition = analyze(*node.children[0],
+                              SourceNormalFlow::reachable(head), true);
+        }
+        appendAbrupt(result.abrupt, std::move(condition.abrupt));
+        result.completeness =
+            mergeCompleteness(result.completeness, condition.completeness);
+        if (!condition.normal.reachable() || !condition.value.has_value() ||
+            condition.value->type !=
+                SourceFlowValueType::mvm(MvmTypeKind::Bool)) {
+          diagnose(SourceControlFlowDiagnosticKind::InvalidOperandType,
+                   node.children[0]->span,
+                   "while condition must normally produce Bool");
+          result.completeness = SourceFlowCompleteness::Invalid;
+          return result;
+        }
       } else {
-        result.normal = std::move(conditionFalseExit);
+        condition.normal = SourceNormalFlow::reachable(head);
       }
-    } else {
-      result.normal = SourceNormalFlow::reachable(head);
-    }
-    // Break exits project onto the same anchor: the pre-loop scope for
-    // the two-clause form (header bindings die at ANY loop exit), the
-    // loop entry environment otherwise (frozen behavior unchanged).
-    const SourceFlowEnvironment &breakDomain =
-        node.whileInitializer ? exitDomain : entry;
-    for (auto &abrupt : body.abrupt) {
-      if (abrupt.loopTarget == target &&
-          abrupt.kind == SourceAbruptFlowKind::Break) {
-        result.normal = joinSourceNormalFlowsImpl(
-            result.normal, SourceNormalFlow::reachable(
-                               project(abrupt.environment, breakDomain,
-                                       abrupt.span,
-                                       SourceCleanupFlowEdgeKind::Break)),
-            typeContext_);
-        continue;
+      auto bodyEntry = condition.normal;
+      auto conditionFalseExit = condition.normal;
+      if (node.kind == SourceSyntaxKind::While)
+        refineDirectTypePredicateEdges(*node.children[0],
+                                       *condition.normal.environment, bodyEntry,
+                                       conditionFalseExit);
+      Effect body;
+      {
+        tool::PerfDetail::Timer bodyTimer(tool::PerfDetail::flowStableBodyNs);
+        if (bodyEntry.reachable())
+          body = analyzeLoopBody(node, *bodyEntry.environment, target,
+                                 binderType);
       }
-      if (abrupt.loopTarget == target &&
-          abrupt.kind == SourceAbruptFlowKind::Continue)
-        continue;
-      result.abrupt.push_back(std::move(abrupt));
-    }
+      result.completeness =
+          mergeCompleteness(result.completeness, body.completeness);
+      // Materialize the stable pass's backedge cleanup routes. Fixed-point
+      // probes suppress externally visible actions, so they cannot substitute
+      // for this path-correct edge summary.
+      {
+        tool::PerfDetail::Timer stableBackedgeTimer(
+            tool::PerfDetail::flowStableBackedgeNs);
+        (void)backedge(body, target, entry, node.span, loopBodyScope);
+      }
+      // While terminates from the false successor after condition transfer;
+      // for terminates from iterator exhaustion at the stable head.
+      if (node.kind == SourceSyntaxKind::While) {
+        if (node.whileInitializer && conditionFalseExit.reachable()) {
+          // Two-clause form: the false-exit environment drops the header
+          // scope's bindings (normal loop-scope lifetime) while outer
+          // bindings keep their final loop state. The ordinary form is
+          // untouched (head already carries only enclosing bindings).
+          result.normal = SourceNormalFlow::reachable(project(
+              *conditionFalseExit.environment, exitDomain, node.span,
+              ProjectCallSite::WhileFalseExit,
+              lexicalScope(node.span, SourceLexicalScopeKind::WhileHeader),
+              SourceCleanupFlowEdgeKind::Normal));
+        } else {
+          result.normal = std::move(conditionFalseExit);
+        }
+      } else {
+        result.normal = SourceNormalFlow::reachable(head);
+      }
+      // Break exits project onto the same anchor: the pre-loop scope for
+      // the two-clause form (header bindings die at ANY loop exit), the
+      // loop entry environment otherwise (frozen behavior unchanged).
+      const SourceFlowEnvironment &breakDomain =
+          node.whileInitializer ? exitDomain : entry;
+      for (auto &abrupt : body.abrupt) {
+        if (abrupt.loopTarget == target &&
+            abrupt.kind == SourceAbruptFlowKind::Break) {
+          result.normal = joinSourceNormalFlowsImpl(
+              result.normal, SourceNormalFlow::reachable(
+                                 project(abrupt.environment, breakDomain,
+                                         abrupt.span,
+                                         ProjectCallSite::LoopBreakExit,
+                                         loopBodyScope,
+                                         SourceCleanupFlowEdgeKind::Break)),
+              typeContext_);
+          continue;
+        }
+        if (abrupt.loopTarget == target &&
+            abrupt.kind == SourceAbruptFlowKind::Continue)
+          continue;
+        result.abrupt.push_back(std::move(abrupt));
+      }
     } // flowStablePassNs scope
     return result;
   }
@@ -3989,6 +4440,8 @@ private:
   SourceControlFlowFunctionResult result_;
   std::vector<std::pair<SourceSpan, SourceLoopTargetId>> loopTargets_;
   std::vector<SourceLoopTargetId> loopStack_;
+  std::unique_ptr<ProjectIdentityCensus> projectIdentityCensus_;
+  std::size_t stablePassDepth_ = 0;
   bool record_ = true;
 };
 
