@@ -290,7 +290,42 @@ target_compile_definitions(DualJSourceControlFlowTests
 )
 
 add_custom_target(check-dualj-source-control-flow
-  COMMAND $<TARGET_FILE:DualJSourceControlFlowTests>
+  COMMAND ${CMAKE_COMMAND} -E env
+    --unset=DUALJ_FLOW_VALIDATION
+    --unset=DUALJ_FLOW_VALIDATION_FORCE_UNKNOWN
+    DUALJ_PERF_DETAIL=1
+    DUALJ_FLOW_VALIDATION_EXPECT=default-validated
+    $<TARGET_FILE:DualJSourceControlFlowTests>
+  COMMAND ${CMAKE_COMMAND} -E env
+    --unset=DUALJ_FLOW_VALIDATION_FORCE_UNKNOWN
+    DUALJ_PERF_DETAIL=1
+    DUALJ_FLOW_VALIDATION=reference
+    DUALJ_FLOW_VALIDATION_EXPECT=reference
+    $<TARGET_FILE:DualJSourceControlFlowTests>
+  COMMAND ${CMAKE_COMMAND} -E env
+    --unset=DUALJ_FLOW_VALIDATION_FORCE_UNKNOWN
+    DUALJ_PERF_DETAIL=1
+    DUALJ_FLOW_VALIDATION=unrecognized-fail-safe
+    DUALJ_FLOW_VALIDATION_EXPECT=reference
+    $<TARGET_FILE:DualJSourceControlFlowTests>
+  COMMAND ${CMAKE_COMMAND} -E env
+    --unset=DUALJ_FLOW_VALIDATION_FORCE_UNKNOWN
+    DUALJ_PERF_DETAIL=1
+    DUALJ_FLOW_VALIDATION=validated
+    DUALJ_FLOW_VALIDATION_EXPECT=validated
+    $<TARGET_FILE:DualJSourceControlFlowTests>
+  COMMAND ${CMAKE_COMMAND} -E env
+    --unset=DUALJ_FLOW_VALIDATION_FORCE_UNKNOWN
+    DUALJ_PERF_DETAIL=1
+    DUALJ_FLOW_VALIDATION=verify
+    DUALJ_FLOW_VALIDATION_EXPECT=verify
+    $<TARGET_FILE:DualJSourceControlFlowTests>
+  COMMAND ${CMAKE_COMMAND} -E env
+    DUALJ_PERF_DETAIL=1
+    DUALJ_FLOW_VALIDATION=validated
+    DUALJ_FLOW_VALIDATION_FORCE_UNKNOWN=1
+    DUALJ_FLOW_VALIDATION_EXPECT=force-unknown
+    $<TARGET_FILE:DualJSourceControlFlowTests>
   DEPENDS DualJSourceControlFlowTests
   USES_TERMINAL
 )

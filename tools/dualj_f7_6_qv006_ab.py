@@ -15,12 +15,15 @@ import time
 
 
 DETAIL = re.compile(r"^DUALJ_PERF_DETAIL ([a-z0-9_]+)=([0-9]+)$")
-MODES = ("reference", "validated")
 
 
 def invoke(binary: Path, workload: Path, mode: str, detail: bool) -> dict:
     env = os.environ.copy()
-    env["DUALJ_FLOW_VALIDATION"] = mode
+    if mode == "default":
+        env.pop("DUALJ_FLOW_VALIDATION", None)
+    else:
+        env["DUALJ_FLOW_VALIDATION"] = mode
+    env.pop("DUALJ_FLOW_VALIDATION_FORCE_UNKNOWN", None)
     env.pop("DUALJ_QV006_RESEARCH", None)
     if detail:
         env["DUALJ_PERF_DETAIL"] = "1"
@@ -53,6 +56,8 @@ def main() -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--warmup", type=int, default=1)
     parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--candidate-mode", choices=("validated", "default"),
+                        default="validated")
     parser.add_argument("workloads", nargs="+", help="label=path")
     args = parser.parse_args()
     parsed = []
@@ -67,14 +72,15 @@ def main() -> int:
 
     results: dict[str, object] = {}
     failed = False
+    modes = ("reference", args.candidate_mode)
     for label, path in parsed:
         for _ in range(args.warmup):
-            for mode in MODES:
+            for mode in modes:
                 invoke(args.dualj, path, mode, False)
-        samples = {mode: [] for mode in MODES}
+        samples = {mode: [] for mode in modes}
         semantic = None
         for iteration in range(args.repeat):
-            order = MODES if iteration % 2 == 0 else tuple(reversed(MODES))
+            order = modes if iteration % 2 == 0 else tuple(reversed(modes))
             for mode in order:
                 run = invoke(args.dualj, path, mode, False)
                 samples[mode].append(run["wall_ns"])
@@ -84,28 +90,32 @@ def main() -> int:
                 elif signature != semantic:
                     failed = True
         detail = {mode: invoke(args.dualj, path, mode, True)["counters"]
-                  for mode in MODES}
+                  for mode in modes}
         record = {
             "path": str(path),
             "samples_ns": samples,
             "median_ns": {mode: int(statistics.median(samples[mode]))
-                          for mode in MODES},
+                          for mode in modes},
             "mean_ns": {mode: int(statistics.mean(samples[mode]))
-                        for mode in MODES},
-            "min_ns": {mode: min(samples[mode]) for mode in MODES},
-            "max_ns": {mode: max(samples[mode]) for mode in MODES},
+                        for mode in modes},
+            "min_ns": {mode: min(samples[mode]) for mode in modes},
+            "max_ns": {mode: max(samples[mode]) for mode in modes},
             "detail": detail,
             "output_equivalent": not failed,
         }
         results[label] = record
         print(f"{label}: reference={record['median_ns']['reference']/1e6:.3f} ms "
-              f"validated={record['median_ns']['validated']/1e6:.3f} ms",
+              f"{args.candidate_mode}="
+              f"{record['median_ns'][args.candidate_mode]/1e6:.3f} ms",
               file=sys.stderr)
 
     payload = {
-        "schema": "dualj-f7-6r2-qv006-ab-v1",
+        "schema": ("dualj-f7-6r3-qv006-default-ab-v1"
+                   if args.candidate_mode == "default"
+                   else "dualj-f7-6r2-qv006-ab-v1"),
         "warmup": args.warmup,
         "repeat": args.repeat,
+        "candidate_mode": args.candidate_mode,
         "results": results,
     }
     args.output.write_text(json.dumps(payload, indent=2) + "\n",

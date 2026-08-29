@@ -30,6 +30,33 @@ std::size_t cleanupGuardCertificates = 0;
 std::size_t postJoinCases = 0;
 constexpr std::size_t fixtureCases = 5;
 
+enum class ExpectedFlowValidationMode {
+  DefaultValidated,
+  Reference,
+  Validated,
+  Verify,
+  ForceUnknown,
+  Unspecified,
+};
+
+[[nodiscard]] ExpectedFlowValidationMode expectedFlowValidationMode() {
+  const char *raw = std::getenv("DUALJ_FLOW_VALIDATION_EXPECT");
+  if (raw == nullptr)
+    return ExpectedFlowValidationMode::Unspecified;
+  const std::string_view value{raw};
+  if (value == "default-validated")
+    return ExpectedFlowValidationMode::DefaultValidated;
+  if (value == "reference")
+    return ExpectedFlowValidationMode::Reference;
+  if (value == "validated")
+    return ExpectedFlowValidationMode::Validated;
+  if (value == "verify")
+    return ExpectedFlowValidationMode::Verify;
+  if (value == "force-unknown")
+    return ExpectedFlowValidationMode::ForceUnknown;
+  return ExpectedFlowValidationMode::Unspecified;
+}
+
 [[nodiscard]] bool
 expect(bool condition,
        std::source_location location = std::source_location::current()) {
@@ -571,9 +598,61 @@ end
   auto base = *result->normal.environment;
   const auto x = bindingId(lexical, "x");
   const auto cond = bindingId(lexical, "cond");
+  const auto queryFullBefore =
+      dualj::tool::PerfDetail::qv006FullRecomputes;
+  const auto queryVerifyBefore =
+      dualj::tool::PerfDetail::qv006VerifyRecomputes;
+  const auto queryValidBefore =
+      dualj::tool::PerfDetail::qv006CertificateValidHits;
+  const auto queryUnknownBefore =
+      dualj::tool::PerfDetail::qv006UnknownFallbacks;
   if (!expect(x.has_value() && cond.has_value()) ||
       !expect(isSourceFlowEnvironmentWellFormed(base, context)))
     return false;
+
+  if (dualj::tool::PerfDetail::enabled()) {
+    switch (expectedFlowValidationMode()) {
+    case ExpectedFlowValidationMode::DefaultValidated:
+    case ExpectedFlowValidationMode::Validated:
+      if (!expect(dualj::tool::PerfDetail::qv006CertificateValidHits ==
+                  queryValidBefore + 1) ||
+          !expect(dualj::tool::PerfDetail::qv006FullRecomputes ==
+                  queryFullBefore) ||
+          !expect(dualj::tool::PerfDetail::qv006VerifyRecomputes ==
+                  queryVerifyBefore))
+        return false;
+      break;
+    case ExpectedFlowValidationMode::Reference:
+      if (!expect(dualj::tool::PerfDetail::qv006CertificateValidHits ==
+                  queryValidBefore) ||
+          !expect(dualj::tool::PerfDetail::qv006FullRecomputes ==
+                  queryFullBefore + 1) ||
+          !expect(dualj::tool::PerfDetail::qv006VerifyRecomputes ==
+                  queryVerifyBefore))
+        return false;
+      break;
+    case ExpectedFlowValidationMode::Verify:
+      if (!expect(dualj::tool::PerfDetail::qv006CertificateValidHits ==
+                  queryValidBefore + 1) ||
+          !expect(dualj::tool::PerfDetail::qv006FullRecomputes ==
+                  queryFullBefore) ||
+          !expect(dualj::tool::PerfDetail::qv006VerifyRecomputes ==
+                  queryVerifyBefore + 1))
+        return false;
+      break;
+    case ExpectedFlowValidationMode::ForceUnknown:
+      if (!expect(dualj::tool::PerfDetail::qv006CertificateValidHits ==
+                  queryValidBefore) ||
+          !expect(dualj::tool::PerfDetail::qv006UnknownFallbacks ==
+                  queryUnknownBefore + 1) ||
+          !expect(dualj::tool::PerfDetail::qv006FullRecomputes ==
+                  queryFullBefore + 1))
+        return false;
+      break;
+    case ExpectedFlowValidationMode::Unspecified:
+      break;
+    }
+  }
 
   const bool forcedUnknown = [] {
     const char *raw = std::getenv("DUALJ_FLOW_VALIDATION_FORCE_UNKNOWN");
@@ -672,6 +751,136 @@ end
   SourceProgramTypeContext incompatible;
   incompatible.formNominalTypes(syntax);
   return expect(isSourceFlowEnvironmentWellFormed(base, incompatible));
+}
+
+[[nodiscard]] bool nominalAuthorityLifetimeLawsHold() {
+  constexpr std::string_view source = R"duj(
+struct Holder
+  String label
+end
+
+function retain(Holder holder, Bool cond) -> Unit
+  if cond
+    ()
+  else
+    ()
+  end
+  ()
+end
+)duj";
+
+  struct EscapedResult {
+    SourceControlFlowFunctionResult function;
+    std::vector<SourceBindingFlowFact> bindings;
+    SemanticType holderType;
+  };
+
+  const auto makeEscaped = [&]() -> std::optional<EscapedResult> {
+    const auto syntax = parseDualJSource(source);
+    SourceProgramTypeContext context;
+    context.formNominalTypes(syntax);
+    if (!syntax.complete() || !context.nominalFormationSucceeded())
+      return std::nullopt;
+    const auto *holder = context.findNominalType("Holder");
+    if (holder == nullptr)
+      return std::nullopt;
+    const auto holderType = SemanticType::nominal(holder->instance);
+    const auto semantics = context.typeSemantics(holderType);
+    if (!semantics.has_value() ||
+        semantics->assignmentMode != AssignmentMode::Move ||
+        !semantics->requiresCleanup)
+      return std::nullopt;
+    const auto lexical = resolveSourceSyntaxLexically(syntax);
+    const auto flow = analyzeSourceControlFlow(syntax, lexical, authority,
+                                               nullptr, context);
+    const SourceControlFlowFunctionResult *retained = nullptr;
+    for (const auto &callable : lexical.callables)
+      if (callable.name == "retain")
+        retained = flow.findFunction(callable.id);
+    if (retained == nullptr || !retained->normal.reachable())
+      return std::nullopt;
+    return EscapedResult{*retained, retained->normal.environment->bindings(),
+                         holderType};
+  };
+
+  auto escaped = makeEscaped();
+  if (!expect(escaped.has_value()) ||
+      !expect(escaped->function.normal.reachable()))
+    return false;
+  const auto &environment = *escaped->function.normal.environment;
+  const auto info = inspectSourceFlowValidationCertificate(environment);
+  const bool forcedUnknown =
+      expectedFlowValidationMode() == ExpectedFlowValidationMode::ForceUnknown;
+  if (!expect(info.hasFrozenAuthority) ||
+      !expect(info.validation ==
+              (forcedUnknown ? FlowStateValidation::Unknown
+                             : FlowStateValidation::Valid)) ||
+      !expect(environment.bindings() == escaped->bindings))
+    return false;
+
+  // The original mutable/useful context is gone, but the result-owned arena
+  // still safely owns its immutable authority snapshot. A newly formed
+  // context has a distinct universe and must not consume that certificate;
+  // authoritative recomputation rejects the foreign nominal identity.
+  const auto syntax = parseDualJSource(source);
+  SourceProgramTypeContext incompatible;
+  incompatible.formNominalTypes(syntax);
+  const auto *newHolder = incompatible.findNominalType("Holder");
+  if (!expect(newHolder != nullptr) ||
+      !expect(SemanticType::nominal(newHolder->instance) !=
+              escaped->holderType))
+    return false;
+  const auto fallbackBefore =
+      dualj::tool::PerfDetail::qv006UnknownFallbacks;
+  const auto fullBefore = dualj::tool::PerfDetail::qv006FullRecomputes;
+  if (!expect(!isSourceFlowEnvironmentWellFormed(environment, incompatible)))
+    return false;
+  if (dualj::tool::PerfDetail::enabled() &&
+      expectedFlowValidationMode() != ExpectedFlowValidationMode::Reference &&
+      expectedFlowValidationMode() != ExpectedFlowValidationMode::Unspecified)
+    return expect(dualj::tool::PerfDetail::qv006UnknownFallbacks ==
+                  fallbackBefore + 1) &&
+           expect(dualj::tool::PerfDetail::qv006FullRecomputes ==
+                  fullBefore + 1);
+  return true;
+}
+
+[[nodiscard]] bool executionModeCountersHold() {
+  if (!dualj::tool::PerfDetail::enabled() ||
+      expectedFlowValidationMode() == ExpectedFlowValidationMode::Unspecified)
+    return true;
+  using Perf = dualj::tool::PerfDetail;
+  if (!expect(Perf::qv006Queries > 0) ||
+      !expect(Perf::qv006VerifyMismatches == 0))
+    return false;
+  switch (expectedFlowValidationMode()) {
+  case ExpectedFlowValidationMode::DefaultValidated:
+  case ExpectedFlowValidationMode::Validated:
+    return expect(Perf::qv006CertificateValidHits > 0) &&
+           expect(Perf::qv006CertificateInvalidHits > 0) &&
+           expect(Perf::qv006UnknownFallbacks > 0) &&
+           expect(Perf::qv006VerifyRecomputes == 0);
+  case ExpectedFlowValidationMode::Reference:
+    return expect(Perf::qv006CertificateValidHits == 0) &&
+           expect(Perf::qv006CertificateInvalidHits == 0) &&
+           expect(Perf::qv006UnknownFallbacks == 0) &&
+           expect(Perf::qv006FullRecomputes == Perf::qv006Queries) &&
+           expect(Perf::qv006VerifyRecomputes == 0);
+  case ExpectedFlowValidationMode::Verify:
+    return expect(Perf::qv006CertificateValidHits > 0) &&
+           expect(Perf::qv006CertificateInvalidHits > 0) &&
+           expect(Perf::qv006UnknownFallbacks > 0) &&
+           expect(Perf::qv006VerifyRecomputes > 0);
+  case ExpectedFlowValidationMode::ForceUnknown:
+    return expect(Perf::qv006CertificateValidHits == 0) &&
+           expect(Perf::qv006CertificateInvalidHits == 0) &&
+           expect(Perf::qv006UnknownFallbacks > 0) &&
+           expect(Perf::qv006FullRecomputes == Perf::qv006Queries) &&
+           expect(Perf::qv006VerifyRecomputes == 0);
+  case ExpectedFlowValidationMode::Unspecified:
+    return true;
+  }
+  return false;
 }
 
 [[nodiscard]] bool flowPointLookupLawsHold() {
@@ -2331,6 +2540,7 @@ int main() {
   std::size_t largeMaximumLoopIterations = 0;
   if (!sourceEnvironmentLawsHold() || !resultArenaLifetimeLawsHold() ||
       !validationCertificateLawsHold() ||
+      !nominalAuthorityLifetimeLawsHold() ||
       !flowPointLookupLawsHold() ||
       !cleanupGuardLawsHold() ||
       !fixtureCasesHold() || !branchCasesHold() ||
@@ -2345,7 +2555,8 @@ int main() {
       !gateGNarrowedReadAndAssignmentCasesHold() ||
       !gateGLoopNarrowingCasesHold() ||
       !generatedCasesHold() ||
-      !largeStressHolds(largeMs, largeSourceBytes, largeMaximumLoopIterations))
+      !largeStressHolds(largeMs, largeSourceBytes, largeMaximumLoopIterations) ||
+      !executionModeCountersHold())
     return 1;
   std::cout << "SOURCE_CONTROL_FLOW_ANALYSIS_TESTS_PASS assertions="
             << assertions << " fixtures=" << fixtureCases

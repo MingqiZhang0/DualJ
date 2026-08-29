@@ -91,8 +91,11 @@ enum class SourceFlowValidationMode : std::uint8_t {
 [[nodiscard]] SourceFlowValidationMode sourceFlowValidationMode() {
   static const auto mode = [] {
     const char *raw = std::getenv("DUALJ_FLOW_VALIDATION");
+    // F7-6R3 frozen interface: unset is the certificate-backed production
+    // path; explicit validated remains backward compatible; unrecognized
+    // values fail safe to the independently executable canonical oracle.
     if (raw == nullptr)
-      return SourceFlowValidationMode::Reference;
+      return SourceFlowValidationMode::Validated;
     const std::string_view value{raw};
     if (value == "validated" || value == "VALIDATED")
       return SourceFlowValidationMode::Validated;
