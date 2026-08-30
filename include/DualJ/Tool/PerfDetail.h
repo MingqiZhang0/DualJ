@@ -60,6 +60,19 @@ public:
     return value;
   }
 
+  // F7-8R1 QV-011 research is independently opt-in. Production aggregate
+  // Copy still executes the complete authority -> topology -> type -> value
+  // validator chain. The research witness only predicts eligibility for an
+  // exact SourceResultProducer-owned snapshot; the shadow then runs all four
+  // authoritative predicates independently and aborts on disagreement.
+  [[nodiscard]] static bool qv011ResearchEnabled() {
+    static const bool value = [] {
+      const char *raw = std::getenv("DUALJ_QV011_RESEARCH");
+      return enabled() && raw != nullptr && raw[0] != '\0' && raw[0] != '0';
+    }();
+    return value;
+  }
+
   // F7-7R1 projection research is separately opt-in. The authoritative
   // FunctionAnalyzer::project result remains the only result consumed by the
   // compiler. The optional shadow records a normalized candidate and aborts
@@ -362,6 +375,24 @@ public:
             .count();
     total += elapsed;
     lane += elapsed;
+    return result;
+  }
+
+  template <typename F>
+  [[nodiscard]] static bool timeBoolPair(std::uint64_t &total,
+                                         std::uint64_t &lane,
+                                         std::uint64_t &origin, F &&fn) {
+    if (!enabled())
+      return fn();
+    const auto start = std::chrono::steady_clock::now();
+    const bool result = fn();
+    const auto elapsed =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - start)
+            .count();
+    total += elapsed;
+    lane += elapsed;
+    origin += elapsed;
     return result;
   }
 
@@ -819,6 +850,115 @@ public:
   static inline std::uint64_t qv011OtherTypeCoherenceNs = 0;
   static inline std::uint64_t qv011AssignmentValueCoherenceNs = 0;
   static inline std::uint64_t qv011OtherValueCoherenceNs = 0;
+
+  enum class Qv011Origin : std::size_t {
+    assignment,
+    declarationInitialization,
+    constructionField,
+    fieldExtraction,
+    resultReturn,
+    standaloneOther,
+    count,
+  };
+
+  static inline Qv011Origin qv011CurrentOrigin = Qv011Origin::standaloneOther;
+  static inline std::array<std::uint64_t,
+                           static_cast<std::size_t>(Qv011Origin::count)>
+      qv011OriginCalls{};
+  static inline std::array<std::uint64_t,
+                           static_cast<std::size_t>(Qv011Origin::count)>
+      qv011OriginAuthorityNs{};
+  static inline std::array<std::uint64_t,
+                           static_cast<std::size_t>(Qv011Origin::count)>
+      qv011OriginTopologyNs{};
+  static inline std::array<std::uint64_t,
+                           static_cast<std::size_t>(Qv011Origin::count)>
+      qv011OriginTypeNs{};
+  static inline std::array<std::uint64_t,
+                           static_cast<std::size_t>(Qv011Origin::count)>
+      qv011OriginValueNs{};
+
+  [[nodiscard]] static std::size_t qv011OriginIndex() {
+    return static_cast<std::size_t>(qv011CurrentOrigin);
+  }
+
+  class Qv011OriginScope {
+  public:
+    explicit Qv011OriginScope(Qv011Origin origin) {
+      if (!enabled())
+        return;
+      previous_ = qv011CurrentOrigin;
+      qv011CurrentOrigin = origin;
+    }
+    Qv011OriginScope(const Qv011OriginScope &) = delete;
+    Qv011OriginScope &operator=(const Qv011OriginScope &) = delete;
+    ~Qv011OriginScope() {
+      if (previous_.has_value())
+        qv011CurrentOrigin = *previous_;
+    }
+
+  private:
+    std::optional<Qv011Origin> previous_;
+  };
+
+  struct Qv011ResearchWitness {
+    const void *context = nullptr;
+    const void *valueData = nullptr;
+    std::size_t valueSize = 0;
+    const void *graphData = nullptr;
+    std::size_t graphSize = 0;
+    Qv011Origin origin = Qv011Origin::standaloneOther;
+  };
+
+  static inline std::optional<Qv011ResearchWitness>
+      qv011CurrentResearchWitness;
+  static inline std::uint64_t qv011ShadowEligibleCalls = 0;
+  static inline std::uint64_t qv011ShadowFallbackCalls = 0;
+  static inline std::uint64_t qv011ShadowPredicateComparisons = 0;
+  static inline std::uint64_t qv011ShadowMismatches = 0;
+
+  class Qv011ResearchEligibilityScope {
+  public:
+    Qv011ResearchEligibilityScope(const void *context,
+                                  const void *valueData,
+                                  std::size_t valueSize,
+                                  const void *graphData,
+                                  std::size_t graphSize) {
+      if (!qv011ResearchEnabled())
+        return;
+      previous_ = qv011CurrentResearchWitness;
+      qv011CurrentResearchWitness = Qv011ResearchWitness{
+          context, valueData, valueSize, graphData, graphSize,
+          qv011CurrentOrigin};
+      engaged_ = true;
+    }
+    Qv011ResearchEligibilityScope(
+        const Qv011ResearchEligibilityScope &) = delete;
+    Qv011ResearchEligibilityScope &operator=(
+        const Qv011ResearchEligibilityScope &) = delete;
+    ~Qv011ResearchEligibilityScope() {
+      if (engaged_)
+        qv011CurrentResearchWitness = previous_;
+    }
+
+  private:
+    std::optional<Qv011ResearchWitness> previous_;
+    bool engaged_ = false;
+  };
+
+  [[nodiscard]] static bool qv011ResearchWitnessMatches(
+      const void *context, const void *valueData, std::size_t valueSize,
+      const void *graphData, std::size_t graphSize) {
+    if (!qv011ResearchEnabled() ||
+        !qv011CurrentResearchWitness.has_value())
+      return false;
+    const auto &witness = *qv011CurrentResearchWitness;
+    return witness.context == context && witness.valueData == valueData &&
+           witness.valueSize == valueSize &&
+           witness.graphData == graphData && witness.graphSize == graphSize &&
+           witness.origin == qv011CurrentOrigin &&
+           witness.origin != Qv011Origin::standaloneOther;
+  }
 
   class Qv011AssignmentScope {
   public:
@@ -1380,6 +1520,54 @@ public:
     emit("qv011_assignment_value_coherence_ns",
          qv011AssignmentValueCoherenceNs);
     emit("qv011_other_value_coherence_ns", qv011OtherValueCoherenceNs);
+    emit("qv011_origin_assignment_calls", qv011OriginCalls[0]);
+    emit("qv011_origin_declaration_initialization_calls",
+         qv011OriginCalls[1]);
+    emit("qv011_origin_construction_field_calls", qv011OriginCalls[2]);
+    emit("qv011_origin_field_extraction_calls", qv011OriginCalls[3]);
+    emit("qv011_origin_result_return_calls", qv011OriginCalls[4]);
+    emit("qv011_origin_standalone_other_calls", qv011OriginCalls[5]);
+    emit("qv011_origin_assignment_authority_ns", qv011OriginAuthorityNs[0]);
+    emit("qv011_origin_declaration_initialization_authority_ns",
+         qv011OriginAuthorityNs[1]);
+    emit("qv011_origin_construction_field_authority_ns",
+         qv011OriginAuthorityNs[2]);
+    emit("qv011_origin_field_extraction_authority_ns",
+         qv011OriginAuthorityNs[3]);
+    emit("qv011_origin_result_return_authority_ns",
+         qv011OriginAuthorityNs[4]);
+    emit("qv011_origin_standalone_other_authority_ns",
+         qv011OriginAuthorityNs[5]);
+    emit("qv011_origin_assignment_topology_ns", qv011OriginTopologyNs[0]);
+    emit("qv011_origin_declaration_initialization_topology_ns",
+         qv011OriginTopologyNs[1]);
+    emit("qv011_origin_construction_field_topology_ns",
+         qv011OriginTopologyNs[2]);
+    emit("qv011_origin_field_extraction_topology_ns",
+         qv011OriginTopologyNs[3]);
+    emit("qv011_origin_result_return_topology_ns",
+         qv011OriginTopologyNs[4]);
+    emit("qv011_origin_standalone_other_topology_ns",
+         qv011OriginTopologyNs[5]);
+    emit("qv011_origin_assignment_type_ns", qv011OriginTypeNs[0]);
+    emit("qv011_origin_declaration_initialization_type_ns",
+         qv011OriginTypeNs[1]);
+    emit("qv011_origin_construction_field_type_ns", qv011OriginTypeNs[2]);
+    emit("qv011_origin_field_extraction_type_ns", qv011OriginTypeNs[3]);
+    emit("qv011_origin_result_return_type_ns", qv011OriginTypeNs[4]);
+    emit("qv011_origin_standalone_other_type_ns", qv011OriginTypeNs[5]);
+    emit("qv011_origin_assignment_value_ns", qv011OriginValueNs[0]);
+    emit("qv011_origin_declaration_initialization_value_ns",
+         qv011OriginValueNs[1]);
+    emit("qv011_origin_construction_field_value_ns", qv011OriginValueNs[2]);
+    emit("qv011_origin_field_extraction_value_ns", qv011OriginValueNs[3]);
+    emit("qv011_origin_result_return_value_ns", qv011OriginValueNs[4]);
+    emit("qv011_origin_standalone_other_value_ns", qv011OriginValueNs[5]);
+    emit("qv011_shadow_eligible_calls", qv011ShadowEligibleCalls);
+    emit("qv011_shadow_fallback_calls", qv011ShadowFallbackCalls);
+    emit("qv011_shadow_predicate_comparisons",
+         qv011ShadowPredicateComparisons);
+    emit("qv011_shadow_mismatches", qv011ShadowMismatches);
     emit("program_unit_status_ns", programUnitStatusNs);
     emit("program_call_graph_ns", programCallGraphNs);
     emit("program_assembly_ns", programAssemblyNs);

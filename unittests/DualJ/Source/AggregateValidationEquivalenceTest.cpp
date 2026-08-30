@@ -1338,6 +1338,142 @@ buildPinnedCases(const Fixture &f) {
   return ok;
 }
 
+// F7-8R1 opt-in research-shadow boundary cases. The shadow is deliberately
+// absent for every arbitrary/malformed span below, so each call remains an
+// authoritative fallback. Only the exact canonical valid snapshot receives a
+// SourceResultProducer-shaped witness; its prediction is four true bits and
+// the production Copy still executes the frozen validator chain afterwards.
+[[nodiscard]] bool qv011ResearchShadowCases(const Fixture &fixture) {
+  if (!dualj::tool::PerfDetail::qv011ResearchEnabled())
+    return true;
+
+  bool ok = true;
+  const auto attempt = [](const SourceProgramTypeContext &context,
+                          const OracleWorld &world,
+                          ValueInstanceId sourceParent,
+                          ValueInstanceId freshParent) {
+    std::uint64_t next = freshParent.value() + 1;
+    return copyAggregateValue(context, world.values, world.graph,
+                              sourceParent, freshParent, [&] {
+                                return ValueInstanceId{next++};
+                              });
+  };
+
+  const auto eligibleBefore =
+      dualj::tool::PerfDetail::qv011ShadowEligibleCalls;
+  const auto fallbackBefore =
+      dualj::tool::PerfDetail::qv011ShadowFallbackCalls;
+  const auto comparisonsBefore =
+      dualj::tool::PerfDetail::qv011ShadowPredicateComparisons;
+  const auto mismatchesBefore =
+      dualj::tool::PerfDetail::qv011ShadowMismatches;
+
+  {
+    const auto world = fixture.flatWorld();
+    dualj::tool::PerfDetail::Qv011OriginScope origin(
+        dualj::tool::PerfDetail::Qv011Origin::fieldExtraction);
+    dualj::tool::PerfDetail::Qv011ResearchEligibilityScope witness(
+        &fixture.context, world.values.data(), world.values.size(),
+        world.graph.data(), world.graph.size());
+    ok &= expect(attempt(fixture.context, world, ValueInstanceId{100},
+                         ValueInstanceId{9000})
+                     .has_value());
+  }
+
+  // Authority-only: schema-valid foreign-domain world under this context.
+  {
+    Fixture foreign;
+    const auto world = foreign.flatWorld();
+    ok &= expect(!attempt(fixture.context, world, ValueInstanceId{100},
+                          ValueInstanceId{9100})
+                      .has_value());
+  }
+
+  // Topology-only: two individually authoritative Position records share one
+  // child; type and ValueRecord coherence remain true.
+  {
+    auto world = fixture.flatWorld();
+    const auto positionType = fixture.type(fixture.desc("Position"));
+    world.values.push_back(typedValue(103, positionType));
+    world.values.push_back(floatValue(104));
+    world.graph.push_back(fixture.positionRecord(
+        ValueInstanceId{103}, ValueInstanceId{101}, ValueInstanceId{104}));
+    ok &= expect(!attempt(fixture.context, world, ValueInstanceId{100},
+                          ValueInstanceId{9200})
+                      .has_value());
+  }
+
+  // Type-only: an authoritative Outer carrier names an Inner child, but the
+  // nested aggregate record is missing. The child's ValueRecord is present.
+  {
+    const auto *outer = fixture.desc("Outer");
+    const auto *inner = fixture.desc("Inner");
+    const auto outerType = fixture.type(outer);
+    const auto innerType = fixture.type(inner);
+    OracleWorld world{
+        {typedValue(200, outerType), typedValue(201, innerType),
+         floatValue(203)},
+        {AggregateValueRecord{
+            ValueInstanceId{200}, outerType,
+            {fixture.child(outer, 0, ValueInstanceId{201}),
+             fixture.child(outer, 1, ValueInstanceId{203})}}},
+        {}};
+    ok &= expect(!attempt(fixture.context, world, ValueInstanceId{200},
+                          ValueInstanceId{9300})
+                      .has_value());
+  }
+
+  // Value-only: the graph is authoritative/topological/type-coherent but its
+  // parent ValueRecord is absent.
+  {
+    auto world = fixture.flatWorld();
+    world.values.erase(world.values.begin());
+    ok &= expect(!attempt(fixture.context, world, ValueInstanceId{100},
+                          ValueInstanceId{9400})
+                      .has_value());
+  }
+
+  // Registry-copy firewall: a witness for one exact snapshot cannot follow
+  // an otherwise byte-equivalent copy into different containers.
+  {
+    const auto original = fixture.flatWorld();
+    const auto copied = original;
+    dualj::tool::PerfDetail::Qv011OriginScope origin(
+        dualj::tool::PerfDetail::Qv011Origin::fieldExtraction);
+    dualj::tool::PerfDetail::Qv011ResearchEligibilityScope witness(
+        &fixture.context, original.values.data(), original.values.size(),
+        original.graph.data(), original.graph.size());
+    ok &= expect(attempt(fixture.context, copied, ValueInstanceId{100},
+                         ValueInstanceId{9500})
+                     .has_value());
+  }
+
+  // Stale-snapshot firewall: even a validity-preserving append changes the
+  // exact span coordinate, so the older witness is ineligible.
+  {
+    auto world = fixture.flatWorld();
+    dualj::tool::PerfDetail::Qv011OriginScope origin(
+        dualj::tool::PerfDetail::Qv011Origin::fieldExtraction);
+    dualj::tool::PerfDetail::Qv011ResearchEligibilityScope witness(
+        &fixture.context, world.values.data(), world.values.size(),
+        world.graph.data(), world.graph.size());
+    world.values.push_back(floatValue(999));
+    ok &= expect(attempt(fixture.context, world, ValueInstanceId{100},
+                         ValueInstanceId{9600})
+                     .has_value());
+  }
+
+  ok &= expect(dualj::tool::PerfDetail::qv011ShadowEligibleCalls ==
+               eligibleBefore + 1);
+  ok &= expect(dualj::tool::PerfDetail::qv011ShadowFallbackCalls ==
+               fallbackBefore + 6);
+  ok &= expect(dualj::tool::PerfDetail::qv011ShadowPredicateComparisons ==
+               comparisonsBefore + 4);
+  ok &= expect(dualj::tool::PerfDetail::qv011ShadowMismatches ==
+               mismatchesBefore);
+  return ok;
+}
+
 // =====================================================================
 // Deterministic random differential testing.
 //
@@ -1686,6 +1822,7 @@ int main() {
   }
 
   ok &= foreignAndInvalidDescriptorCases(fixture);
+  ok &= qv011ResearchShadowCases(fixture);
 
   // Deterministic random differential runs (fixed seeds; several
   // independent streams). F7-3I1 raised the coverage from 3 x 1200 to

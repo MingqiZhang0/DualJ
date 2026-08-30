@@ -1817,6 +1817,11 @@ private:
       // child; the source child and the whole chain stay unchanged.
       if (terminalType.asNominal().has_value()) {
         const auto freshParent = newValue(frame);
+        tool::PerfDetail::Qv011OriginScope qv011Origin(
+            tool::PerfDetail::Qv011Origin::fieldExtraction);
+        tool::PerfDetail::Qv011ResearchEligibilityScope qv011Research(
+            typeContext_, frame.values.records().data(), frame.values.size(),
+            frame.aggregateGraph.data(), frame.aggregateGraph.size());
         const auto copied = dualj::source::copyAggregateValue(
             *typeContext_, frame.values, frame.aggregateGraph,
             terminalChild, freshParent,
@@ -2169,6 +2174,11 @@ private:
       }
 
       if (expected->semantics.assignmentMode == AssignmentMode::Copy) {
+        tool::PerfDetail::Qv011OriginScope qv011Origin(
+            tool::PerfDetail::Qv011Origin::constructionField);
+        tool::PerfDetail::Qv011ResearchEligibilityScope qv011Research(
+            typeContext_, frame.values.records().data(), frame.values.size(),
+            frame.aggregateGraph.data(), frame.aggregateGraph.size());
         const auto kernelResult =
             dualj::source::detail::
                 copyPrepareAndActivateNextAggregateFieldKernel(
@@ -2899,6 +2909,11 @@ private:
           return std::nullopt;
         }
         const auto freshParent = newValue(frame);
+        tool::PerfDetail::Qv011OriginScope qv011Origin(
+            tool::PerfDetail::Qv011Origin::resultReturn);
+        tool::PerfDetail::Qv011ResearchEligibilityScope qv011Research(
+            typeContext_, frame.values.records().data(), frame.values.size(),
+            frame.aggregateGraph.data(), frame.aggregateGraph.size());
         const auto copied = dualj::source::copyAggregateValue(
             *typeContext_, frame.values, frame.aggregateGraph,
             *value.sourceValue, freshParent,
@@ -3639,7 +3654,11 @@ private:
                                               std::string_view destinationName,
                                               LexicalScopeId destinationScope,
                                               const TypedValue &value,
-                                              SourceSpan span, Frame &frame) {
+                                              SourceSpan span, Frame &frame,
+                                              tool::PerfDetail::Qv011Origin
+                                                  qv011OriginKind =
+                                                      tool::PerfDetail::
+                                                          Qv011Origin::assignment) {
     tool::PerfDetail::Timer assignTimer(tool::PerfDetail::resultAssignNs);
     tool::PerfDetail::Rs009ScalarOverwriteTimer rs009AssignmentTimer;
     // F7-4R1: pass-routed assignment evidence for the dual-analysis
@@ -3895,6 +3914,11 @@ private:
           tool::PerfDetail::Timer aggregateCopyKernelTimer(
               tool::PerfDetail::assignAggCopyKernelNs);
           tool::PerfDetail::Qv011AssignmentScope qv011AssignmentScope;
+          tool::PerfDetail::Qv011OriginScope qv011Origin(qv011OriginKind);
+          tool::PerfDetail::Qv011ResearchEligibilityScope qv011Research(
+              typeContext_, frame.values.records().data(),
+              frame.values.size(), frame.aggregateGraph.data(),
+              frame.aggregateGraph.size());
           copied = dualj::source::copyAggregateValue(
               *typeContext_, frame.values, frame.aggregateGraph,
               *source.identity.exactValue(), freshParent,
@@ -4434,7 +4458,8 @@ private:
           else
             initialized = applyCanonicalAssignment(
                 *declaration->binding, declarator.name, declaration->scope,
-                rhs.normals.front(), declarator.nameSpan, frame);
+                rhs.normals.front(), declarator.nameSpan, frame,
+                tool::PerfDetail::Qv011Origin::declarationInitialization);
         }
         rhs.normals.clear();
         mergeAbrupt(item, std::move(rhs));

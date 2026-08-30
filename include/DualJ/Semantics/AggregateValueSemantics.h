@@ -855,6 +855,8 @@ copyAggregateValue(std::span<const ValueRecord> valueRegistry,
         ++tool::PerfDetail::qv011AssignmentCalls;
       else
         ++tool::PerfDetail::qv011OtherCalls;
+      ++tool::PerfDetail::qv011OriginCalls[
+          tool::PerfDetail::qv011OriginIndex()];
       tool::PerfDetail::qv011ValueRecords += valueRegistry.size();
       tool::PerfDetail::qv011AggregateRecords += aggregateRegistry.size();
       tool::PerfDetail::qv011ChildEdges += childEdges;
@@ -880,15 +882,21 @@ copyAggregateValue(std::span<const ValueRecord> valueRegistry,
             : tool::PerfDetail::qv011OtherValueCoherenceNs;
     bool valid = tool::PerfDetail::timeBoolPair(
         tool::PerfDetail::qv011TopologyNs, topologyLane,
+        tool::PerfDetail::qv011OriginTopologyNs[
+            tool::PerfDetail::qv011OriginIndex()],
         [&] { return isAggregateRegistryWellFormed(aggregateRegistry); });
     if (valid)
       valid = tool::PerfDetail::timeBoolPair(
-          tool::PerfDetail::qv011TypeCoherenceNs, typeLane, [&] {
+          tool::PerfDetail::qv011TypeCoherenceNs, typeLane,
+          tool::PerfDetail::qv011OriginTypeNs[
+              tool::PerfDetail::qv011OriginIndex()], [&] {
             return isAggregateRegistryTypeCoherent(aggregateRegistry);
           });
     if (valid)
       valid = tool::PerfDetail::timeBoolPair(
-          tool::PerfDetail::qv011ValueCoherenceNs, valueLane, [&] {
+          tool::PerfDetail::qv011ValueCoherenceNs, valueLane,
+          tool::PerfDetail::qv011OriginValueNs[
+              tool::PerfDetail::qv011OriginIndex()], [&] {
             return isAggregateValueRegistryCoherent(valueRegistry,
                                                      aggregateRegistry);
           });

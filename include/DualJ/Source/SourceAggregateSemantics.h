@@ -148,12 +148,47 @@ copyAggregateValue(
     semantics::ValueInstanceId sourceParent,
     semantics::ValueInstanceId freshParent,
     MintFreshValue&& mintFreshValue) {
+  // F7-8R1 research shadow. An eligibility witness is issued only by a
+  // canonical SourceResultProducer call site and is tied to this exact
+  // context plus the exact input spans. It predicts the four-bit vector
+  // {true,true,true,true}; every authoritative predicate is still run here
+  // independently, and the ordinary production chain below still runs in
+  // its frozen short-circuit order and controls the returned result.
+  if (tool::PerfDetail::qv011ResearchEnabled()) {
+    const bool eligible = tool::PerfDetail::qv011ResearchWitnessMatches(
+        &context, valueRegistry.data(), valueRegistry.size(),
+        aggregateRegistry.data(), aggregateRegistry.size());
+    if (eligible) {
+      ++tool::PerfDetail::qv011ShadowEligibleCalls;
+      const bool authority = isAggregateRegistryAuthoritativelyConsistent(
+          context, aggregateRegistry);
+      const bool topology = semantics::isAggregateRegistryWellFormed(
+          aggregateRegistry);
+      const bool type = semantics::isAggregateRegistryTypeCoherent(
+          aggregateRegistry);
+      const bool value = semantics::isAggregateValueRegistryCoherent(
+          valueRegistry, aggregateRegistry);
+      tool::PerfDetail::qv011ShadowPredicateComparisons += 4;
+      const std::uint64_t mismatches =
+          static_cast<std::uint64_t>(!authority) +
+          static_cast<std::uint64_t>(!topology) +
+          static_cast<std::uint64_t>(!type) +
+          static_cast<std::uint64_t>(!value);
+      tool::PerfDetail::qv011ShadowMismatches += mismatches;
+      if (mismatches != 0)
+        std::abort();
+    } else {
+      ++tool::PerfDetail::qv011ShadowFallbackCalls;
+    }
+  }
+  const auto origin = tool::PerfDetail::qv011OriginIndex();
   auto &qv011AuthorityLane =
       tool::PerfDetail::qv011AssignmentScopeDepth != 0
           ? tool::PerfDetail::qv011AssignmentAuthorityNs
           : tool::PerfDetail::qv011OtherAuthorityNs;
-  if (!tool::PerfDetail::timeBoolPair(tool::PerfDetail::qv011AuthorityNs,
-                                     qv011AuthorityLane, [&] {
+  if (!tool::PerfDetail::timeBoolPair(
+          tool::PerfDetail::qv011AuthorityNs, qv011AuthorityLane,
+          tool::PerfDetail::qv011OriginAuthorityNs[origin], [&] {
         return isAggregateRegistryAuthoritativelyConsistent(
             context, aggregateRegistry);
       }))
