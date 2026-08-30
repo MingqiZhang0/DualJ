@@ -2453,68 +2453,87 @@ private:
     functions_.emplace_back();
 
     Frame frame;
-    const bool signatureComplete = prepareFrame(function, frame);
+    bool signatureComplete = false;
+    {
+      tool::PerfDetail::PassTimer timer(
+          tool::PerfDetail::resultPrepareContractNs,
+          tool::PerfDetail::resultPrepareProductionNs,
+          tool::PerfDetail::resultPrepareOtherNs);
+      signatureComplete = prepareFrame(function, frame);
+    }
 
     Effect body;
-    if (!function.children.empty())
-      body = analyzeNode(*function.children.front(), true, true, frame);
-    else
-      body.incomplete = true;
-    if (frame.flow != nullptr &&
-        (frame.flow->completeness == SourceFlowCompleteness::Unavailable ||
-         frame.flow->completeness == SourceFlowCompleteness::Incomplete))
-      body.incomplete = true;
-
-    if (body.unresolved.has_value()) {
-      for (const auto &source : body.unresolved->alternatives) {
-        bool targetFound = false;
-        for (const auto &target : frame.resultAlternatives)
-          if (target.payloadType == source.payloadType &&
-              target.role == source.role) {
-            targetFound = true;
-            break;
-          }
-        if (!targetFound) {
-          addDiagnostic(
-              frame, SourceDiagnosticKind::DirectResultForwardingMismatch,
-              body.unresolved->span,
-              "tail direct forwarding requires exact canonical payload and role targets");
-          body.incomplete = true;
-          continue;
-        }
-        auto payload = materializeAlternativePayload(
-            frame, source.payloadType, body.unresolved->span);
-        if (!payload.has_value()) {
-          body.incomplete = true;
-          continue;
-        }
-        auto observation =
-            adaptResult(*payload, SourceResultOrigin::NormalTail, frame);
-        if (!observation.has_value()) {
-          body.incomplete = true;
-          continue;
-        }
-        observation->role = source.role;
-        body.exits.push_back(std::move(*observation));
-      }
-      body.normals.clear();
-    }
-
-    for (const auto &value : body.normals) {
-      const auto observation =
-          adaptProducedResult(value, SourceResultOrigin::NormalTail, frame);
-      if (observation.has_value())
-        body.exits.push_back(*observation);
+    {
+      tool::PerfDetail::PassTimer timer(
+          tool::PerfDetail::resultBodyContractNs,
+          tool::PerfDetail::resultBodyProductionNs,
+          tool::PerfDetail::resultBodyOtherNs);
+      if (!function.children.empty())
+        body = analyzeNode(*function.children.front(), true, true, frame);
       else
         body.incomplete = true;
+      if (frame.flow != nullptr &&
+          (frame.flow->completeness == SourceFlowCompleteness::Unavailable ||
+           frame.flow->completeness == SourceFlowCompleteness::Incomplete))
+        body.incomplete = true;
     }
-    if (body.diverges) {
-      body.exits.push_back(SourceResultObservation{
-          SourceResultOrigin::ProvenDivergence, function.span,
-          FunctionResultExitObservation::diverges(),
-          SourceResultObservation::CarrierKind::None,
-          SourceResultObservation::CarrierTransfer::None, std::nullopt,
-          std::nullopt});
+
+    {
+      tool::PerfDetail::PassTimer timer(
+          tool::PerfDetail::resultExitAggregationContractNs,
+          tool::PerfDetail::resultExitAggregationProductionNs,
+          tool::PerfDetail::resultExitAggregationOtherNs);
+      if (body.unresolved.has_value()) {
+        for (const auto &source : body.unresolved->alternatives) {
+          bool targetFound = false;
+          for (const auto &target : frame.resultAlternatives)
+            if (target.payloadType == source.payloadType &&
+                target.role == source.role) {
+              targetFound = true;
+              break;
+            }
+          if (!targetFound) {
+            addDiagnostic(
+                frame, SourceDiagnosticKind::DirectResultForwardingMismatch,
+                body.unresolved->span,
+                "tail direct forwarding requires exact canonical payload and role targets");
+            body.incomplete = true;
+            continue;
+          }
+          auto payload = materializeAlternativePayload(
+              frame, source.payloadType, body.unresolved->span);
+          if (!payload.has_value()) {
+            body.incomplete = true;
+            continue;
+          }
+          auto observation =
+              adaptResult(*payload, SourceResultOrigin::NormalTail, frame);
+          if (!observation.has_value()) {
+            body.incomplete = true;
+            continue;
+          }
+          observation->role = source.role;
+          body.exits.push_back(std::move(*observation));
+        }
+        body.normals.clear();
+      }
+
+      for (const auto &value : body.normals) {
+        const auto observation =
+            adaptProducedResult(value, SourceResultOrigin::NormalTail, frame);
+        if (observation.has_value())
+          body.exits.push_back(*observation);
+        else
+          body.incomplete = true;
+      }
+      if (body.diverges) {
+        body.exits.push_back(SourceResultObservation{
+            SourceResultOrigin::ProvenDivergence, function.span,
+            FunctionResultExitObservation::diverges(),
+            SourceResultObservation::CarrierKind::None,
+            SourceResultObservation::CarrierTransfer::None, std::nullopt,
+            std::nullopt});
+      }
     }
 
     if (body.discipline.usesExplicitReturn &&
@@ -2525,40 +2544,53 @@ private:
           "one callable frame cannot use explicit return and discard");
     }
 
-    const auto coverage =
-        syntaxComplete_ && signatureComplete && !body.incomplete
-            ? FunctionExitCoverage::Complete
-            : FunctionExitCoverage::Incomplete;
-    std::vector<FunctionResultExitObservation> exitObservations;
-    exitObservations.reserve(body.exits.size());
-    for (const auto &observation : body.exits)
-      exitObservations.push_back(observation.exitObservation);
-    auto evidence =
-        analyzeFunctionResultExitObservations(exitObservations, coverage);
+    FunctionExitCoverage coverage = FunctionExitCoverage::Incomplete;
+    std::optional<FunctionResultEvidence> evidence;
     std::optional<FunctionResultExpectationCheck> check;
-    const bool alternativeContract =
-        frame.resultAlternatives.size() != 1 ||
-        (!frame.resultAlternatives.empty() &&
-         frame.resultAlternatives.front().role ==
-             FunctionResultAlternativeRole::Error);
-    if (evidence.has_value() && !alternativeContract)
-      check = checkFunctionResultExpectation(frame.expectation,
-                                             evidence->completion);
-    if (!alternativeContract)
-      diagnoseExpectation(check, frame.expectation, body.exits, frame);
+    {
+      tool::PerfDetail::PassTimer timer(
+          tool::PerfDetail::resultEvidenceContractNs,
+          tool::PerfDetail::resultEvidenceProductionNs,
+          tool::PerfDetail::resultEvidenceOtherNs);
+      coverage = syntaxComplete_ && signatureComplete && !body.incomplete
+                     ? FunctionExitCoverage::Complete
+                     : FunctionExitCoverage::Incomplete;
+      std::vector<FunctionResultExitObservation> exitObservations;
+      exitObservations.reserve(body.exits.size());
+      for (const auto &observation : body.exits)
+        exitObservations.push_back(observation.exitObservation);
+      evidence =
+          analyzeFunctionResultExitObservations(exitObservations, coverage);
+      const bool alternativeContract =
+          frame.resultAlternatives.size() != 1 ||
+          (!frame.resultAlternatives.empty() &&
+           frame.resultAlternatives.front().role ==
+               FunctionResultAlternativeRole::Error);
+      if (evidence.has_value() && !alternativeContract)
+        check = checkFunctionResultExpectation(frame.expectation,
+                                               evidence->completion);
+      if (!alternativeContract)
+        diagnoseExpectation(check, frame.expectation, body.exits, frame);
 
-    // TD-04 closure: when the parse is incomplete the syntax stream already
-    // owns every user-facing primary; a coverage-derived diagnostic here
-    // would be a causally downstream cascade. Likewise a frame that already
-    // carries its own primary needs no completeness summary.
-    if (coverage == FunctionExitCoverage::Incomplete && syntaxComplete_ &&
-        frame.diagnostics.empty())
-      addDiagnostic(frame, SourceDiagnosticKind::AnalysisIncomplete,
-                    function.span, "source result coverage is incomplete");
+      // TD-04 closure: when the parse is incomplete the syntax stream already
+      // owns every user-facing primary; a coverage-derived diagnostic here
+      // would be a causally downstream cascade. Likewise a frame that already
+      // carries its own primary needs no completeness summary.
+      if (coverage == FunctionExitCoverage::Incomplete && syntaxComplete_ &&
+          frame.diagnostics.empty())
+        addDiagnostic(frame, SourceDiagnosticKind::AnalysisIncomplete,
+                      function.span, "source result coverage is incomplete");
+    }
 
-    auto finalBindings = frame.abstractFlowMode
-                             ? snapshotAbstractBindings(frame)
-                             : snapshotBindings(frame);
+    std::vector<SourceBindingStateSnapshot> finalBindings;
+    {
+      tool::PerfDetail::PassTimer timer(
+          tool::PerfDetail::resultSnapshotContractNs,
+          tool::PerfDetail::resultSnapshotProductionNs,
+          tool::PerfDetail::resultSnapshotOtherNs);
+      finalBindings = frame.abstractFlowMode ? snapshotAbstractBindings(frame)
+                                            : snapshotBindings(frame);
+    }
     std::size_t activeCleanupCount = 0;
     std::size_t retiredCleanupCount = 0;
     for (const auto &obligation : frame.cleanup) {
@@ -2568,8 +2600,13 @@ private:
         ++retiredCleanupCount;
     }
 
-    functions_[outputIndex] =
-        SourceFunctionResultAnalysis{function.text,
+    {
+      tool::PerfDetail::PassTimer timer(
+          tool::PerfDetail::resultAssemblyContractNs,
+          tool::PerfDetail::resultAssemblyProductionNs,
+          tool::PerfDetail::resultAssemblyOtherNs);
+      functions_[outputIndex] =
+          SourceFunctionResultAnalysis{function.text,
                                      function.span,
                                      body.discipline,
                                      frame.expectation,
@@ -2587,7 +2624,8 @@ private:
                                      retiredCleanupCount,
                                      frame.values.size(),
                                      std::move(frame.provenance),
-                                     std::move(frame.callEffects)};
+                                       std::move(frame.callEffects)};
+    }
     if (tool::PerfDetail::enabled()) {
       tool::PerfDetail::emitFunction(
           "result", frame.lexicalCallable.value(), "nodes",

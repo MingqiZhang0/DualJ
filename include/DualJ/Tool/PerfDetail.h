@@ -263,6 +263,30 @@ public:
   static inline std::uint64_t resultAssignNs = 0;
   static inline std::uint64_t resultAssignRetireNs = 0;
 
+  // F7-8R0 contract-result envelope decomposition. These are real stages of
+  // Analyzer::analyzeFunction, routed by AnalysisPass below so formation and
+  // any authoritative production replay never contaminate one another.
+  // The stages are siblings; their sum is comparable with the enclosing
+  // contract_result_ns but does not include caller-side contract projection.
+  static inline std::uint64_t resultPrepareContractNs = 0;
+  static inline std::uint64_t resultPrepareProductionNs = 0;
+  static inline std::uint64_t resultPrepareOtherNs = 0;
+  static inline std::uint64_t resultBodyContractNs = 0;
+  static inline std::uint64_t resultBodyProductionNs = 0;
+  static inline std::uint64_t resultBodyOtherNs = 0;
+  static inline std::uint64_t resultExitAggregationContractNs = 0;
+  static inline std::uint64_t resultExitAggregationProductionNs = 0;
+  static inline std::uint64_t resultExitAggregationOtherNs = 0;
+  static inline std::uint64_t resultEvidenceContractNs = 0;
+  static inline std::uint64_t resultEvidenceProductionNs = 0;
+  static inline std::uint64_t resultEvidenceOtherNs = 0;
+  static inline std::uint64_t resultSnapshotContractNs = 0;
+  static inline std::uint64_t resultSnapshotProductionNs = 0;
+  static inline std::uint64_t resultSnapshotOtherNs = 0;
+  static inline std::uint64_t resultAssemblyContractNs = 0;
+  static inline std::uint64_t resultAssemblyProductionNs = 0;
+  static inline std::uint64_t resultAssemblyOtherNs = 0;
+
   // Whole-program linear scans inside per-function analysis.
   static inline std::uint64_t lexicalDeclScanCalls = 0;
   static inline std::uint64_t lexicalDeclScanExamined = 0;
@@ -927,6 +951,20 @@ public:
     emit("result_call_result_ns", resultCallResultNs);
     emit("result_assign_ns", resultAssignNs);
     emit("result_assign_retire_ns", resultAssignRetireNs);
+    emit("result_prepare_contract_ns", resultPrepareContractNs);
+    emit("result_prepare_production_ns", resultPrepareProductionNs);
+    emit("result_body_contract_ns", resultBodyContractNs);
+    emit("result_body_production_ns", resultBodyProductionNs);
+    emit("result_exit_aggregation_contract_ns",
+         resultExitAggregationContractNs);
+    emit("result_exit_aggregation_production_ns",
+         resultExitAggregationProductionNs);
+    emit("result_evidence_contract_ns", resultEvidenceContractNs);
+    emit("result_evidence_production_ns", resultEvidenceProductionNs);
+    emit("result_snapshot_contract_ns", resultSnapshotContractNs);
+    emit("result_snapshot_production_ns", resultSnapshotProductionNs);
+    emit("result_assembly_contract_ns", resultAssemblyContractNs);
+    emit("result_assembly_production_ns", resultAssemblyProductionNs);
     emit("lexical_decl_scan_calls", lexicalDeclScanCalls);
     emit("lexical_decl_scan_examined", lexicalDeclScanExamined);
     emit("lexical_decl_scan_max_examined", lexicalDeclScanMaxExamined);
