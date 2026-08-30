@@ -89,6 +89,30 @@ enum class SourceFlowValidationMode : std::uint8_t {
   Verify,
 };
 
+enum class SourceScopeProjectionMode : std::uint8_t {
+  Reference,
+  Fast,
+  Verify,
+};
+
+[[nodiscard]] SourceScopeProjectionMode sourceScopeProjectionMode() {
+  static const auto mode = [] {
+    const char *raw = std::getenv("DUALJ_PROJECT_MODE");
+    // F7-7R2 qualified production default. Explicit reference permanently
+    // preserves the independently executable authoritative oracle, and
+    // unrecognized values continue to fail safe to it.
+    if (raw == nullptr)
+      return SourceScopeProjectionMode::Fast;
+    const std::string_view value{raw};
+    if (value == "fast" || value == "FAST")
+      return SourceScopeProjectionMode::Fast;
+    if (value == "verify" || value == "VERIFY")
+      return SourceScopeProjectionMode::Verify;
+    return SourceScopeProjectionMode::Reference;
+  }();
+  return mode;
+}
+
 [[nodiscard]] SourceFlowValidationMode sourceFlowValidationMode() {
   static const auto mode = [] {
     const char *raw = std::getenv("DUALJ_FLOW_VALIDATION");
@@ -1036,6 +1060,13 @@ bool SourceFlowEnvironment::sharesArenaWith(
   return arena_ == other.arena_;
 }
 
+bool isSourceFlowProjectionIdentityNoop(
+    const SourceFlowEnvironment &source,
+    const SourceFlowEnvironment &domain) {
+  return source.sharesArenaWith(domain) &&
+         source.stateId() == domain.stateId();
+}
+
 std::optional<SourceFlowEnvironment> SourceFlowEnvironment::structurallyJoin(
     const SourceFlowEnvironment &other) const {
   if (arena_ != other.arena_)
@@ -1807,8 +1838,13 @@ private:
     const bool detail = tool::PerfDetail::enabled();
     const bool research = tool::PerfDetail::projectResearchEnabled();
     const bool shadow = tool::PerfDetail::projectShadowEnabled();
-    if (detail)
+    const auto mode = sourceScopeProjectionMode();
+    if (detail) {
       ++tool::PerfDetail::flowProjectCalls;
+      ++tool::PerfDetail::projectQueries;
+      if (mode == SourceScopeProjectionMode::Verify)
+        ++tool::PerfDetail::projectVerifyExecutions;
+    }
 
     const auto phase = research ? projectAnalysisPhase()
                                 : ProjectAnalysisPhase::Ordinary;
@@ -1821,7 +1857,7 @@ private:
       ++tool::PerfDetail::projectEdgeCalls[edgeIndex];
       if (source.sharesArenaWith(domain))
         ++tool::PerfDetail::projectSameArena;
-      if (source.stateId() == domain.stateId())
+      if (isSourceFlowProjectionIdentityNoop(source, domain))
         ++tool::PerfDetail::projectSameStateIdentity;
       if (source.domainId() == domain.domainId())
         ++tool::PerfDetail::projectSameDomainIdentity;
@@ -1844,6 +1880,46 @@ private:
     // current-algorithm envelope. Shadow work below is likewise excluded.
     const auto projectStart = detail ? std::optional{Clock::now()}
                                      : std::nullopt;
+    const auto fastStart = detail && mode != SourceScopeProjectionMode::Reference
+                               ? std::optional{Clock::now()}
+                               : std::nullopt;
+    const bool identityNoop =
+        isSourceFlowProjectionIdentityNoop(source, domain);
+    if (detail && mode != SourceScopeProjectionMode::Reference) {
+      if (identityNoop) {
+        ++tool::PerfDetail::projectFastHits;
+        tool::PerfDetail::projectFastNs +=
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                Clock::now() - *fastStart)
+                .count();
+      } else {
+        ++tool::PerfDetail::projectFastFallbacks;
+      }
+    }
+    if (identityNoop && mode == SourceScopeProjectionMode::Fast) {
+      if (projectStart.has_value()) {
+        const auto elapsed =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                Clock::now() - *projectStart)
+                .count();
+        tool::PerfDetail::flowProjectNs += elapsed;
+        if (research)
+          tool::PerfDetail::projectSiteNs[siteIndex] += elapsed;
+      }
+      return source;
+    }
+
+    const bool verifyIdentityNoop =
+        identityNoop && mode == SourceScopeProjectionMode::Verify;
+    const auto verifyCleanupStart = result_.cleanup.size();
+    const auto verifyDiagnosticStart = result_.diagnostics.size();
+    if (detail)
+      ++tool::PerfDetail::projectReferenceExecutions;
+    const auto fallbackStart =
+        detail && !identityNoop &&
+                mode != SourceScopeProjectionMode::Reference
+            ? std::optional{Clock::now()}
+            : std::nullopt;
 
     SourceFlowEnvironment result = [&] {
       const auto start = research ? std::optional{Clock::now()} : std::nullopt;
@@ -2004,8 +2080,49 @@ private:
         tool::PerfDetail::projectSiteNs[siteIndex] += elapsed;
     }
 
+    if (fallbackStart.has_value())
+      tool::PerfDetail::projectFallbackNs +=
+          std::chrono::duration_cast<std::chrono::nanoseconds>(
+              *authoritativeEnd - *fallbackStart)
+              .count();
+
+    if (verifyIdentityNoop) {
+      const auto fastFacts = source.bindings();
+      const auto referenceFacts = result.bindings();
+      const auto cleanupCount = result_.cleanup.size() - verifyCleanupStart;
+      const auto diagnosticCount =
+          result_.diagnostics.size() - verifyDiagnosticStart;
+      const bool matches = result.sharesArenaWith(source) &&
+                           result.stateId() == source.stateId() &&
+                           referenceFacts == fastFacts && cleanupCount == 0 &&
+                           diagnosticCount == 0;
+      if (!matches) {
+        if (detail)
+          ++tool::PerfDetail::projectVerifyMismatches;
+        std::cerr << "DUALJ_PROJECT_VERIFY_MISMATCH function="
+                  << callable_.id.value() << " call_site=" << siteIndex
+                  << " phase=" << phaseIndex << " edge=" << edgeIndex
+                  << " source_arena="
+                  << FlowValidationAccess::arenaIdentity(source)
+                  << " domain_arena="
+                  << FlowValidationAccess::arenaIdentity(domain)
+                  << " source_state=" << source.stateId().value()
+                  << " domain_state=" << domain.stateId().value()
+                  << " domain_id=" << domain.domainId().value()
+                  << " source_span_begin=" << function_.span.begin.offset
+                  << " source_span_end=" << function_.span.end.offset
+                  << " exit_span_begin=" << exitSpan.begin.offset
+                  << " exit_span_end=" << exitSpan.end.offset
+                  << " fast_state=" << source.stateId().value()
+                  << " reference_state=" << result.stateId().value()
+                  << " cleanup_count=" << cleanupCount
+                  << " diagnostic_count=" << diagnosticCount << "\n";
+        std::abort();
+      }
+    }
+
     if (!research)
-      return result;
+      return verifyIdentityNoop ? source : result;
 
     const auto sourceSize = static_cast<std::uint64_t>(sourceBindings.size());
     const auto domainSize = static_cast<std::uint64_t>(domainBindings.size());
@@ -2118,7 +2235,7 @@ private:
     }
 
     if (!shadow)
-      return result;
+      return verifyIdentityNoop ? source : result;
     const auto shadowStart = Clock::now();
     const bool eligible = missing == 0 && typeMismatch == 0 &&
                           shadowFacts.size() == domainBindings.size();
@@ -2128,7 +2245,7 @@ private:
           std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() -
                                                                shadowStart)
               .count();
-      return result;
+      return verifyIdentityNoop ? source : result;
     }
     ++tool::PerfDetail::projectShadowEligible;
     ++tool::PerfDetail::projectShadowComparisons;
@@ -2173,7 +2290,7 @@ private:
         std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() -
                                                              shadowStart)
             .count();
-    return result;
+    return verifyIdentityNoop ? source : result;
   }
 
   [[nodiscard]] Effect analyze(const SourceSyntaxNode &node,

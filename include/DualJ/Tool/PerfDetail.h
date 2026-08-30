@@ -578,6 +578,18 @@ public:
   static inline std::uint64_t flowProjectCalls = 0;
   static inline std::uint64_t flowProjectNs = 0;
 
+  // F7-7R2 production projection-mode qualification. Counters and clocks are
+  // collected only under DUALJ_PERF_DETAIL; the fast path itself has no
+  // persistent state.
+  static inline std::uint64_t projectQueries = 0;
+  static inline std::uint64_t projectFastHits = 0;
+  static inline std::uint64_t projectFastFallbacks = 0;
+  static inline std::uint64_t projectReferenceExecutions = 0;
+  static inline std::uint64_t projectVerifyExecutions = 0;
+  static inline std::uint64_t projectVerifyMismatches = 0;
+  static inline std::uint64_t projectFastNs = 0;
+  static inline std::uint64_t projectFallbackNs = 0;
+
   // F7-7R1 project research. Site order:
   // handler, if-then, if-else, discard-block, fallthrough-backedge,
   // continue-backedge, while-false-exit, break-exit.
@@ -1041,6 +1053,14 @@ public:
     emit("flow_branch_ns", flowBranchNs);
     emit("flow_project_calls", flowProjectCalls);
     emit("flow_project_ns", flowProjectNs);
+    emit("project_queries", projectQueries);
+    emit("project_fast_hits", projectFastHits);
+    emit("project_fast_fallbacks", projectFastFallbacks);
+    emit("project_reference_executions", projectReferenceExecutions);
+    emit("project_verify_executions", projectVerifyExecutions);
+    emit("project_verify_mismatches", projectVerifyMismatches);
+    emit("project_fast_ns", projectFastNs);
+    emit("project_fallback_ns", projectFallbackNs);
     emit("project_site_handler_calls", projectSiteCalls[0]);
     emit("project_site_handler_ns", projectSiteNs[0]);
     emit("project_site_handler_source_sum", projectSiteSourceSum[0]);

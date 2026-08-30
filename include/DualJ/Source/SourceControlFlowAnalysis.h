@@ -255,6 +255,13 @@ private:
   std::shared_ptr<FlowStateArena> standaloneOwner_;
 };
 
+// F7-7R2: the complete production eligibility predicate for identity scope
+// projection. FlowStateId is arena-local, so the arena firewall must remain
+// the left operand and no caller may trust raw identity without it.
+[[nodiscard]] bool isSourceFlowProjectionIdentityNoop(
+    const SourceFlowEnvironment &source,
+    const SourceFlowEnvironment &domain);
+
 // Debug/research inspection only; callers must never treat this as a semantic
 // query. It intentionally exposes provenance without providing mutation.
 [[nodiscard]] SourceFlowValidationCertificateDebugInfo

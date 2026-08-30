@@ -39,6 +39,33 @@ enum class ExpectedFlowValidationMode {
   Unspecified,
 };
 
+enum class ExpectedProjectMode {
+  DefaultReference,
+  DefaultFast,
+  Reference,
+  Fast,
+  Verify,
+  Unspecified,
+};
+
+[[nodiscard]] ExpectedProjectMode expectedProjectMode() {
+  const char *raw = std::getenv("DUALJ_PROJECT_MODE_EXPECT");
+  if (raw == nullptr)
+    return ExpectedProjectMode::Unspecified;
+  const std::string_view value{raw};
+  if (value == "default-reference")
+    return ExpectedProjectMode::DefaultReference;
+  if (value == "default-fast")
+    return ExpectedProjectMode::DefaultFast;
+  if (value == "reference")
+    return ExpectedProjectMode::Reference;
+  if (value == "fast")
+    return ExpectedProjectMode::Fast;
+  if (value == "verify")
+    return ExpectedProjectMode::Verify;
+  return ExpectedProjectMode::Unspecified;
+}
+
 [[nodiscard]] ExpectedFlowValidationMode expectedFlowValidationMode() {
   const char *raw = std::getenv("DUALJ_FLOW_VALIDATION_EXPECT");
   if (raw == nullptr)
@@ -426,16 +453,34 @@ end
     return false;
   auto noOp = states[2];
   const auto beforeNoOp = noOp.stateId();
+  const auto beforeNoOpCertificate =
+      inspectSourceFlowValidationCertificate(noOp);
+  if (!expect(isSourceFlowProjectionIdentityNoop(noOp, noOp)))
+    return false;
   noOp.set(*noOp.find(BindingId{1}));
-  if (!expect(noOp.stateId() == beforeNoOp))
+  if (!expect(noOp.stateId() == beforeNoOp) ||
+      !expect(inspectSourceFlowValidationCertificate(noOp).stateId ==
+              beforeNoOpCertificate.stateId) ||
+      !expect(inspectSourceFlowValidationCertificate(noOp).validation ==
+              beforeNoOpCertificate.validation))
     return false;
   auto changed = noOp;
   auto changedFact = *changed.find(BindingId{1});
   changedFact.core.identity = IdentityState::exact(ValueInstanceId{99});
   changed.set(changedFact);
   if (!expect(changed.stateId() != noOp.stateId()) ||
+      !expect(changed.domainId() == noOp.domainId()) ||
+      !expect(!isSourceFlowProjectionIdentityNoop(changed, noOp)) ||
       !expect(noOp.find(BindingId{1})->core.identity ==
               IdentityState::exact(ValueInstanceId{1})))
+    return false;
+  auto semanticEqualDifferentState = changed;
+  semanticEqualDifferentState.set(*noOp.find(BindingId{1}));
+  if (!expect(semanticEqualDifferentState.stateId() != noOp.stateId()) ||
+      !expect(semanticEqualDifferentState.domainId() == noOp.domainId()) ||
+      !expect(semanticEqualDifferentState.bindings() == noOp.bindings()) ||
+      !expect(!isSourceFlowProjectionIdentityNoop(
+          semanticEqualDifferentState, noOp)))
     return false;
 
   // A same-arena identity join returns the input state, while a join whose
@@ -497,7 +542,24 @@ end
   inactive.project(std::span<const BindingId>{});
   if (!expect(inactive.domainId() != noOp.domainId()) ||
       !expect(!inactive.find(BindingId{1}).has_value()) ||
+      !expect(!isSourceFlowProjectionIdentityNoop(inactive, noOp)) ||
       !expect(inactive != noOp))
+    return false;
+  // Missing-visible and type-repair geometries are necessarily different
+  // states. They freeze the rule that both diagnostic paths remain on the
+  // authoritative fallback and can never be swallowed by identity reuse.
+  auto sameArenaTypeMismatch = noOp;
+  auto mismatchedFact = *sameArenaTypeMismatch.find(BindingId{1});
+  mismatchedFact.core.type = MvmTypeKind::Int64;
+  mismatchedFact.ownership = SourceOwnershipFlowState::NotApplicable;
+  sameArenaTypeMismatch.set(mismatchedFact);
+  if (!expect(sameArenaTypeMismatch.sharesArenaWith(noOp)) ||
+      !expect(sameArenaTypeMismatch.domainId() == noOp.domainId()) ||
+      !expect(sameArenaTypeMismatch.stateId() != noOp.stateId()) ||
+      !expect(sameArenaTypeMismatch.find(BindingId{1})->core.type !=
+              noOp.find(BindingId{1})->core.type) ||
+      !expect(!isSourceFlowProjectionIdentityNoop(sameArenaTypeMismatch,
+                                                  noOp)))
     return false;
   auto missing = states.front();
   missing = SourceFlowEnvironment{std::vector<SourceBindingFlowFact>{}};
@@ -525,6 +587,7 @@ end
       {}, second, SourceOwnershipFlowState::NotApplicable}}};
   if (!expect(!arenaA.sharesArenaWith(arenaB)) ||
       !expect(arenaA.stateId() == arenaB.stateId()) ||
+      !expect(!isSourceFlowProjectionIdentityNoop(arenaA, arenaB)) ||
       !expect(arenaA.bindings() != arenaB.bindings()))
     return false;
 
@@ -891,6 +954,80 @@ end
            expect(Perf::qv006FullRecomputes == Perf::qv006Queries) &&
            expect(Perf::qv006VerifyRecomputes == 0);
   case ExpectedFlowValidationMode::Unspecified:
+    return true;
+  }
+  return false;
+}
+
+[[nodiscard]] bool projectionModeLawsHold() {
+  if (!dualj::tool::PerfDetail::enabled() ||
+      expectedProjectMode() == ExpectedProjectMode::Unspecified)
+    return true;
+  using Perf = dualj::tool::PerfDetail;
+  const auto queriesBefore = Perf::projectQueries;
+  const auto hitsBefore = Perf::projectFastHits;
+  const auto fallbacksBefore = Perf::projectFastFallbacks;
+  const auto referencesBefore = Perf::projectReferenceExecutions;
+  const auto verifiesBefore = Perf::projectVerifyExecutions;
+  const auto mismatchesBefore = Perf::projectVerifyMismatches;
+  constexpr std::string_view source = R"duj(
+function identical_projection(Bool flag) -> Unit
+  if flag
+    ()
+  else
+    ()
+  end
+  ()
+end
+
+function dropping_projection(Bool flag) -> Unit
+  if flag
+    String local = "cleanup"
+  end
+  ()
+end
+)duj";
+  const auto analysis = analyze(source);
+  const auto *identical = function(analysis, "identical_projection");
+  const auto *dropping = function(analysis, "dropping_projection");
+  const auto local = bindingId(analysis.lexical, "local");
+  if (!expect(analysis.syntax.complete()) || !expect(identical != nullptr) ||
+      !expect(dropping != nullptr) || !expect(local.has_value()) ||
+      !expect(identical->diagnostics.empty()) ||
+      !expect(identical->cleanup.empty()) ||
+      !expect(dropping->diagnostics.empty()) ||
+      !expect(dropping->cleanup.size() == 1) ||
+      !expect(dropping->cleanup.front().action ==
+              SourceCleanupFlowActionKind::DischargeCurrent) ||
+      !expect(dropping->cleanup.front().edge ==
+              SourceCleanupFlowEdgeKind::ScopeExit) ||
+      !expect(dropping->cleanup.front().binding == *local) ||
+      !expect(dropping->normal.reachable()) ||
+      !expect(!dropping->normal.environment->find(*local).has_value()))
+    return false;
+
+  const auto queries = Perf::projectQueries - queriesBefore;
+  const auto hits = Perf::projectFastHits - hitsBefore;
+  const auto fallbacks = Perf::projectFastFallbacks - fallbacksBefore;
+  const auto references =
+      Perf::projectReferenceExecutions - referencesBefore;
+  const auto verifies = Perf::projectVerifyExecutions - verifiesBefore;
+  if (!expect(queries == 3) ||
+      !expect(Perf::projectVerifyMismatches == mismatchesBefore))
+    return false;
+  switch (expectedProjectMode()) {
+  case ExpectedProjectMode::DefaultReference:
+  case ExpectedProjectMode::Reference:
+    return expect(hits == 0) && expect(fallbacks == 0) &&
+           expect(references == 3) && expect(verifies == 0);
+  case ExpectedProjectMode::DefaultFast:
+  case ExpectedProjectMode::Fast:
+    return expect(hits == 2) && expect(fallbacks == 1) &&
+           expect(references == 1) && expect(verifies == 0);
+  case ExpectedProjectMode::Verify:
+    return expect(hits == 2) && expect(fallbacks == 1) &&
+           expect(references == 3) && expect(verifies == 3);
+  case ExpectedProjectMode::Unspecified:
     return true;
   }
   return false;
@@ -2569,7 +2706,7 @@ int main() {
       !gateGLoopNarrowingCasesHold() ||
       !generatedCasesHold() ||
       !largeStressHolds(largeMs, largeSourceBytes, largeMaximumLoopIterations) ||
-      !executionModeCountersHold())
+      !projectionModeLawsHold() || !executionModeCountersHold())
     return 1;
   std::cout << "SOURCE_CONTROL_FLOW_ANALYSIS_TESTS_PASS assertions="
             << assertions << " fixtures=" << fixtureCases
