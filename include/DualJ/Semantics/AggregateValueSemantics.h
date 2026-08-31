@@ -10,6 +10,7 @@
 #include <optional>
 #include <span>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace dualj::semantics {
@@ -833,42 +834,124 @@ copyAggregateSubtree(std::span<const ValueRecord> valueRegistry,
 
 template <typename SemanticsOf, typename MintFreshValue>
 [[nodiscard]] inline std::optional<AggregateCopyResult>
+copyAggregateValueAfterRegistryValidation(
+    std::span<const ValueRecord> valueRegistry,
+    std::span<const AggregateValueRecord> aggregateRegistry,
+    SemanticsOf&& semanticsOf, ValueInstanceId sourceParent,
+    ValueInstanceId freshParent, MintFreshValue&& mintFreshValue) {
+  // F7-8R2 private consumer seam.  This is only the post-validation Copy
+  // body; the public source API never calls it without an unforgeable private
+  // Frame permit.  Fresh-ID, recursive shape, child ordering, carrier
+  // creation, cleanup and storage semantics are exactly the frozen body.
+  const auto* sourceRecord =
+      findAggregateRecord(aggregateRegistry, sourceParent);
+  if (sourceRecord == nullptr)
+    return std::nullopt;
+
+  const auto aggregateSemantics = semanticsOf(sourceRecord->type);
+  if (!aggregateSemantics.has_value() ||
+      aggregateSemantics->assignmentMode != AssignmentMode::Copy)
+    return std::nullopt;
+
+  if (!isFreshInAggregateGraph(aggregateRegistry, freshParent) ||
+      !isFreshValueInstanceId(valueRegistry, freshParent))
+    return std::nullopt;
+
+  AggregateCopyResult result{};
+  std::vector<ValueInstanceId> minted{freshParent};
+  {
+    tool::PerfDetail::Timer copySubtreeTimer(tool::PerfDetail::aggCopySubtreeNs);
+    if (!copyAggregateSubtree(valueRegistry, aggregateRegistry,
+                              sourceParent, freshParent, mintFreshValue,
+                              minted, result))
+      return std::nullopt;
+  }
+
+  // Fresh parent first (it is pushed last by the post-order recursion;
+  // rotate it to the front for a canonical result shape).
+  if (result.records.size() > 1) {
+    AggregateValueRecord parent = std::move(result.records.back());
+    result.records.pop_back();
+    result.records.insert(result.records.begin(), std::move(parent));
+  }
+
+  // Publish one ValueRecord delta per fresh identity, types taken from the
+  // already-proven graph carriers.  A nested identity is emitted once even
+  // though it appears both as a child and as its own aggregate parent.
+  std::vector<ValueInstanceId> emitted;
+  const auto emitValueRecord =
+      [&result, &emitted](ValueInstanceId value, SemanticType type) {
+        for (const auto& existing : emitted)
+          if (existing == value)
+            return;
+        emitted.push_back(value);
+        result.createdValues.push_back(
+            ValueRecord{value, type, std::nullopt});
+      };
+  for (const auto& record : result.records) {
+    emitValueRecord(record.value, record.type);
+    for (const auto& child : record.children)
+      emitValueRecord(child.value, child.type);
+  }
+  return result;
+}
+
+inline void recordAggregateCopyQuery(
+    std::span<const ValueRecord> valueRegistry,
+    std::span<const AggregateValueRecord> aggregateRegistry) {
+  if (!tool::PerfDetail::enabled())
+    return;
+  std::uint64_t childEdges = 0;
+  for (const auto& record : aggregateRegistry)
+    childEdges += record.children.size();
+  ++tool::PerfDetail::qv011Calls;
+  if (tool::PerfDetail::qv011AssignmentScopeDepth != 0)
+    ++tool::PerfDetail::qv011AssignmentCalls;
+  else
+    ++tool::PerfDetail::qv011OtherCalls;
+  ++tool::PerfDetail::qv011OriginCalls[
+      tool::PerfDetail::qv011OriginIndex()];
+  tool::PerfDetail::qv011ValueRecords += valueRegistry.size();
+  tool::PerfDetail::qv011AggregateRecords += aggregateRegistry.size();
+  tool::PerfDetail::qv011ChildEdges += childEdges;
+  tool::PerfDetail::qv011MaxValueRecords = std::max(
+      tool::PerfDetail::qv011MaxValueRecords,
+      static_cast<std::uint64_t>(valueRegistry.size()));
+  tool::PerfDetail::qv011MaxAggregateRecords = std::max(
+      tool::PerfDetail::qv011MaxAggregateRecords,
+      static_cast<std::uint64_t>(aggregateRegistry.size()));
+  tool::PerfDetail::qv011MaxChildEdges =
+      std::max(tool::PerfDetail::qv011MaxChildEdges, childEdges);
+}
+
+template <typename SemanticsOf, typename MintFreshValue>
+[[nodiscard]] inline std::optional<AggregateCopyResult>
+copyAggregateValueKnownValid(
+    std::span<const ValueRecord> valueRegistry,
+    std::span<const AggregateValueRecord> aggregateRegistry,
+    SemanticsOf&& semanticsOf, ValueInstanceId sourceParent,
+    ValueInstanceId freshParent, MintFreshValue&& mintFreshValue) {
+  recordAggregateCopyQuery(valueRegistry, aggregateRegistry);
+  return copyAggregateValueAfterRegistryValidation(
+      valueRegistry, aggregateRegistry,
+      std::forward<SemanticsOf>(semanticsOf), sourceParent, freshParent,
+      std::forward<MintFreshValue>(mintFreshValue));
+}
+
+template <typename SemanticsOf, typename MintFreshValue>
+[[nodiscard]] inline std::optional<AggregateCopyResult>
 copyAggregateValue(std::span<const ValueRecord> valueRegistry,
                    std::span<const AggregateValueRecord> aggregateRegistry,
                    SemanticsOf&& semanticsOf,
                    ValueInstanceId sourceParent,
                    ValueInstanceId freshParent,
                    MintFreshValue&& mintFreshValue) {
-  // F7-6R0: split the whole-Copy kernel into the entry validation trio
-  // (isAggregateRegistryWellFormed + isAggregateRegistryTypeCoherent +
-  // isAggregateValueRegistryCoherent; opt-in timer) and the recursive
-  // subtree copy with its per-child freshness scans.
+  // F7-6R0/F7-8R2: public/standalone callers retain the complete topology ->
+  // type -> value chain in its frozen short-circuit order.
+  recordAggregateCopyQuery(valueRegistry, aggregateRegistry);
   {
     tool::PerfDetail::Timer copyValidationTimer(
         tool::PerfDetail::aggCopyValidationNs);
-    if (tool::PerfDetail::enabled()) {
-      std::uint64_t childEdges = 0;
-      for (const auto& record : aggregateRegistry)
-        childEdges += record.children.size();
-      ++tool::PerfDetail::qv011Calls;
-      if (tool::PerfDetail::qv011AssignmentScopeDepth != 0)
-        ++tool::PerfDetail::qv011AssignmentCalls;
-      else
-        ++tool::PerfDetail::qv011OtherCalls;
-      ++tool::PerfDetail::qv011OriginCalls[
-          tool::PerfDetail::qv011OriginIndex()];
-      tool::PerfDetail::qv011ValueRecords += valueRegistry.size();
-      tool::PerfDetail::qv011AggregateRecords += aggregateRegistry.size();
-      tool::PerfDetail::qv011ChildEdges += childEdges;
-      tool::PerfDetail::qv011MaxValueRecords = std::max(
-          tool::PerfDetail::qv011MaxValueRecords,
-          static_cast<std::uint64_t>(valueRegistry.size()));
-      tool::PerfDetail::qv011MaxAggregateRecords = std::max(
-          tool::PerfDetail::qv011MaxAggregateRecords,
-          static_cast<std::uint64_t>(aggregateRegistry.size()));
-      tool::PerfDetail::qv011MaxChildEdges =
-          std::max(tool::PerfDetail::qv011MaxChildEdges, childEdges);
-    }
     auto& topologyLane = tool::PerfDetail::qv011AssignmentScopeDepth != 0
                              ? tool::PerfDetail::qv011AssignmentTopologyNs
                              : tool::PerfDetail::qv011OtherTopologyNs;
@@ -903,68 +986,10 @@ copyAggregateValue(std::span<const ValueRecord> valueRegistry,
     if (!valid)
       return std::nullopt;
   }
-
-  const auto* sourceRecord =
-      findAggregateRecord(aggregateRegistry, sourceParent);
-  if (sourceRecord == nullptr)
-    return std::nullopt;
-
-  const auto aggregateSemantics = semanticsOf(sourceRecord->type);
-  if (!aggregateSemantics.has_value() ||
-      aggregateSemantics->assignmentMode != AssignmentMode::Copy)
-    return std::nullopt;
-
-  if (!isFreshInAggregateGraph(aggregateRegistry, freshParent) ||
-      !isFreshValueInstanceId(valueRegistry, freshParent))
-    return std::nullopt;
-
-  AggregateCopyResult result{};
-  std::vector<ValueInstanceId> minted{freshParent};
-  {
-    tool::PerfDetail::Timer copySubtreeTimer(tool::PerfDetail::aggCopySubtreeNs);
-    if (!copyAggregateSubtree(valueRegistry, aggregateRegistry,
-                              sourceParent, freshParent, mintFreshValue,
-                              minted, result))
-      return std::nullopt;
-  }
-
-  // Fresh parent first (it is pushed last by the post-order recursion;
-  // rotate it to the front for a canonical result shape).
-  if (result.records.size() > 1) {
-    AggregateValueRecord parent = std::move(result.records.back());
-    result.records.pop_back();
-    result.records.insert(result.records.begin(), std::move(parent));
-  }
-
-  // Publish one ValueRecord delta per fresh identity, types taken from
-  // the (already authority-verified) graph carriers. No payload, no
-  // storage allocation -- exactly the existing Copy kernel's
-  // createdValue convention.
-  //
-  // NESTED-COPY DELTA CORRECTION (Struct v0 Closure S1): for a nested
-  // aggregate a fresh identity appears once as the parent of its own
-  // record AND once as a child of its owner record. The documented law
-  // is ONE ValueRecord delta per fresh identity; emitting both
-  // occurrences would publish a duplicate ValueRecord and violate
-  // isValueRegistryWellFormed. Each identity is therefore emitted
-  // exactly once (first occurrence); flat aggregate outputs are
-  // unchanged.
-  std::vector<ValueInstanceId> emitted;
-  const auto emitValueRecord =
-      [&result, &emitted](ValueInstanceId value, SemanticType type) {
-        for (const auto& existing : emitted)
-          if (existing == value)
-            return;
-        emitted.push_back(value);
-        result.createdValues.push_back(
-            ValueRecord{value, type, std::nullopt});
-      };
-  for (const auto& record : result.records) {
-    emitValueRecord(record.value, record.type);
-    for (const auto& child : record.children)
-      emitValueRecord(child.value, child.type);
-  }
-  return result;
+  return copyAggregateValueAfterRegistryValidation(
+      valueRegistry, aggregateRegistry,
+      std::forward<SemanticsOf>(semanticsOf), sourceParent, freshParent,
+      std::forward<MintFreshValue>(mintFreshValue));
 }
 
 // Whole aggregate Move: SAME parent value, SAME children, SAME graph;

@@ -29,6 +29,68 @@ namespace dualj::tool {
 // locks. Fine-grained per-event tracing is out of scope for F7-2.
 class PerfDetail {
 public:
+  enum class Qv011Mode : std::uint8_t { Reference, Validated, Verify };
+
+  // F7-8R2 aggregate-world witness execution mode.  Full qualification made
+  // Validated the production default; explicit reference and verify remain
+  // available, while every unknown spelling fails safe to Reference.
+  [[nodiscard]] static Qv011Mode qv011Mode() {
+    static const Qv011Mode value = [] {
+      const char *raw = std::getenv("DUALJ_QV011_MODE");
+      if (raw == nullptr || raw[0] == '\0')
+        return Qv011Mode::Validated;
+      const std::string_view mode{raw};
+      if (mode == "validated" || mode == "VALIDATED")
+        return Qv011Mode::Validated;
+      if (mode == "verify" || mode == "VERIFY")
+        return Qv011Mode::Verify;
+      return Qv011Mode::Reference;
+    }();
+    return value;
+  }
+
+  // Test/research seam: make every private witness ineligible without
+  // changing the aggregate world.  VALIDATED/VERIFY must then execute the
+  // complete authoritative fallback chain.
+  [[nodiscard]] static bool qv011ForceUnknown() {
+    static const bool value = [] {
+      const char *raw = std::getenv("DUALJ_QV011_FORCE_UNKNOWN");
+      return raw != nullptr && raw[0] != '\0' && raw[0] != '0';
+    }();
+    return value;
+  }
+
+  // Correctness-test seam only: start a Frame one step below exhaustion so
+  // two predicate-relevant publications exercise saturation without an
+  // impractical 2^64 transition loop.  No other spelling changes production.
+  [[nodiscard]] static std::optional<std::uint64_t>
+  qv011TestInitialGeneration() {
+    static const std::optional<std::uint64_t> value = [] {
+      const char *raw = std::getenv("DUALJ_QV011_TEST_INITIAL_GENERATION");
+      if (raw != nullptr && std::string_view{raw} == "max-1")
+        return std::optional<std::uint64_t>{~std::uint64_t{0} - 1};
+      return std::optional<std::uint64_t>{};
+    }();
+    return value;
+  }
+
+  // Correctness-test seam only: corrupt one coordinate of the otherwise
+  // valid private permit.  The production world and authoritative fallback
+  // inputs remain untouched, so each spelling proves one fail-closed
+  // provenance boundary without manufacturing a public trust token.
+  [[nodiscard]] static std::string_view qv011TestPermitFault() {
+    static const std::string_view value = [] {
+      const char *raw = std::getenv("DUALJ_QV011_TEST_PERMIT_FAULT");
+      if (raw == nullptr)
+        return std::string_view{};
+      const std::string_view fault{raw};
+      if (fault == "owner" || fault == "generation" || fault == "context")
+        return fault;
+      return std::string_view{};
+    }();
+    return value;
+  }
+
   [[nodiscard]] static bool enabled() {
     static const bool value = [] {
       const char *raw = std::getenv("DUALJ_PERF_DETAIL");
@@ -850,6 +912,31 @@ public:
   static inline std::uint64_t qv011OtherTypeCoherenceNs = 0;
   static inline std::uint64_t qv011AssignmentValueCoherenceNs = 0;
   static inline std::uint64_t qv011OtherValueCoherenceNs = 0;
+  // F7-8R2 production witness accounting.  "verify eligible comparisons"
+  // counts eligible executions; predicate comparisons separately counts the
+  // four independently executed oracle bits.  Fallback-only VERIFY calls are
+  // never described as independent comparisons.
+  static inline std::uint64_t qv011Queries = 0;
+  static inline std::uint64_t qv011WitnessHits = 0;
+  static inline std::uint64_t qv011Fallbacks = 0;
+  static inline std::uint64_t qv011ReferenceExecutions = 0;
+  static inline std::uint64_t qv011VerifyExecutions = 0;
+  static inline std::uint64_t qv011VerifyEligibleComparisons = 0;
+  static inline std::uint64_t qv011VerifyPredicateComparisons = 0;
+  static inline std::uint64_t qv011VerifyFallbackOnly = 0;
+  static inline std::uint64_t qv011VerifyMismatches = 0;
+  static inline std::uint64_t qv011WitnessChecks = 0;
+  static inline std::uint64_t qv011GenerationIncrements = 0;
+  static inline std::uint64_t qv011WitnessInvalidations = 0;
+  static inline std::uint64_t qv011WitnessReestablishments = 0;
+  static inline std::uint64_t qv011ScalarPreservingTransitions = 0;
+  static inline std::uint64_t qv011ValidatedDeltaTransitions = 0;
+  static inline std::uint64_t qv011RestorePreservingTransitions = 0;
+  static inline std::uint64_t qv011RestoreUnknownTransitions = 0;
+  static inline std::uint64_t qv011GenerationExhaustions = 0;
+  static inline std::uint64_t qv011WitnessSizeBytes = 0;
+  static inline std::uint64_t qv011FrameSizeBytes = 0;
+  static inline std::uint64_t qv011IterationStateSizeBytes = 0;
 
   enum class Qv011Origin : std::size_t {
     assignment,
@@ -877,6 +964,12 @@ public:
   static inline std::array<std::uint64_t,
                            static_cast<std::size_t>(Qv011Origin::count)>
       qv011OriginValueNs{};
+  static inline std::array<std::uint64_t,
+                           static_cast<std::size_t>(Qv011Origin::count)>
+      qv011OriginWitnessHits{};
+  static inline std::array<std::uint64_t,
+                           static_cast<std::size_t>(Qv011Origin::count)>
+      qv011OriginFallbacks{};
 
   [[nodiscard]] static std::size_t qv011OriginIndex() {
     return static_cast<std::size_t>(qv011CurrentOrigin);
@@ -1520,6 +1613,32 @@ public:
     emit("qv011_assignment_value_coherence_ns",
          qv011AssignmentValueCoherenceNs);
     emit("qv011_other_value_coherence_ns", qv011OtherValueCoherenceNs);
+    emit("qv011_queries", qv011Queries);
+    emit("qv011_witness_hits", qv011WitnessHits);
+    emit("qv011_fallbacks", qv011Fallbacks);
+    emit("qv011_reference_executions", qv011ReferenceExecutions);
+    emit("qv011_verify_executions", qv011VerifyExecutions);
+    emit("qv011_verify_eligible_comparisons",
+         qv011VerifyEligibleComparisons);
+    emit("qv011_verify_predicate_comparisons",
+         qv011VerifyPredicateComparisons);
+    emit("qv011_verify_fallback_only", qv011VerifyFallbackOnly);
+    emit("qv011_verify_mismatches", qv011VerifyMismatches);
+    emit("qv011_witness_checks", qv011WitnessChecks);
+    emit("qv011_generation_increments", qv011GenerationIncrements);
+    emit("qv011_witness_invalidations", qv011WitnessInvalidations);
+    emit("qv011_witness_reestablishments", qv011WitnessReestablishments);
+    emit("qv011_scalar_preserving_transitions",
+         qv011ScalarPreservingTransitions);
+    emit("qv011_validated_delta_transitions",
+         qv011ValidatedDeltaTransitions);
+    emit("qv011_restore_preserving_transitions",
+         qv011RestorePreservingTransitions);
+    emit("qv011_restore_unknown_transitions", qv011RestoreUnknownTransitions);
+    emit("qv011_generation_exhaustions", qv011GenerationExhaustions);
+    emit("qv011_witness_size_bytes", qv011WitnessSizeBytes);
+    emit("qv011_frame_size_bytes", qv011FrameSizeBytes);
+    emit("qv011_iteration_state_size_bytes", qv011IterationStateSizeBytes);
     emit("qv011_origin_assignment_calls", qv011OriginCalls[0]);
     emit("qv011_origin_declaration_initialization_calls",
          qv011OriginCalls[1]);
@@ -1527,6 +1646,29 @@ public:
     emit("qv011_origin_field_extraction_calls", qv011OriginCalls[3]);
     emit("qv011_origin_result_return_calls", qv011OriginCalls[4]);
     emit("qv011_origin_standalone_other_calls", qv011OriginCalls[5]);
+    emit("qv011_origin_assignment_witness_hits",
+         qv011OriginWitnessHits[0]);
+    emit("qv011_origin_declaration_initialization_witness_hits",
+         qv011OriginWitnessHits[1]);
+    emit("qv011_origin_construction_field_witness_hits",
+         qv011OriginWitnessHits[2]);
+    emit("qv011_origin_field_extraction_witness_hits",
+         qv011OriginWitnessHits[3]);
+    emit("qv011_origin_result_return_witness_hits",
+         qv011OriginWitnessHits[4]);
+    emit("qv011_origin_standalone_other_witness_hits",
+         qv011OriginWitnessHits[5]);
+    emit("qv011_origin_assignment_fallbacks", qv011OriginFallbacks[0]);
+    emit("qv011_origin_declaration_initialization_fallbacks",
+         qv011OriginFallbacks[1]);
+    emit("qv011_origin_construction_field_fallbacks",
+         qv011OriginFallbacks[2]);
+    emit("qv011_origin_field_extraction_fallbacks",
+         qv011OriginFallbacks[3]);
+    emit("qv011_origin_result_return_fallbacks",
+         qv011OriginFallbacks[4]);
+    emit("qv011_origin_standalone_other_fallbacks",
+         qv011OriginFallbacks[5]);
     emit("qv011_origin_assignment_authority_ns", qv011OriginAuthorityNs[0]);
     emit("qv011_origin_declaration_initialization_authority_ns",
          qv011OriginAuthorityNs[1]);

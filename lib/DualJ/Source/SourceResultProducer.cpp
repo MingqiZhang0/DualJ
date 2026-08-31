@@ -53,6 +53,22 @@ SourceExternalResultSemantic SourceExternalResultSemantic::diverges() {
       std::nullopt};
 }
 
+namespace aggregate_world_validation_detail {
+class FrameAggregateWorldValidationAccess final {
+public:
+  [[nodiscard]] static AggregateWorldValidationPermit issue(
+      const void *owner, std::uint64_t generation,
+      const SourceProgramTypeContext *context, const void *frozenAuthority,
+      std::uint64_t authorityDomain, const void *valueData,
+      std::size_t valueSize, const void *graphData, std::size_t graphSize,
+      std::string_view function, bool valid) {
+    return AggregateWorldValidationPermit{
+        owner, generation, context, frozenAuthority, authorityDomain,
+        valueData, valueSize, graphData, graphSize, function, valid};
+  }
+};
+} // namespace aggregate_world_validation_detail
+
 namespace {
 [[nodiscard]] CallableResolution resolveCanonicalDeclaration(
     ResolvedCallableIdentity identity,
@@ -368,7 +384,36 @@ struct Binding {
   CallCapabilityValidity capabilityValidity = CallCapabilityValidity::Valid;
 };
 
+enum class AggregateWorldValidationState : std::uint8_t {
+  Unknown,
+  Valid,
+};
+
+// The address of this embedded token identifies exactly one Frame lifetime.
+// Frame is constructed once in analyzeFunction, is never copied/moved, and is
+// destroyed only after all ConcreteIterationState snapshots.  Snapshots carry
+// the pointer as provenance but never own or recreate the token.
+struct AggregateWorldOwnerIdentity {
+  std::uint8_t privateToken = 0;
+};
+
+struct AggregateWorldValidationWitness {
+  const void *owner = nullptr;
+  std::uint64_t generation = 0;
+  const SourceProgramTypeContext *context = nullptr;
+  const void *frozenAuthority = nullptr;
+  std::uint64_t authorityDomain = 0;
+  AggregateWorldValidationState state =
+      AggregateWorldValidationState::Unknown;
+};
+
 struct Frame {
+  Frame() = default;
+  Frame(const Frame &) = delete;
+  Frame &operator=(const Frame &) = delete;
+  Frame(Frame &&) = delete;
+  Frame &operator=(Frame &&) = delete;
+
   std::string name;
   SourceSpan span;
   LexicalCallableId lexicalCallable{0};
@@ -387,6 +432,14 @@ struct Frame {
   // source identity and independent of storage/layout. Reuses
   // AggregateValueRecord (no second Struct-specific graph model).
   std::vector<AggregateValueRecord> aggregateGraph;
+  // F7-8R2: one bounded witness per concrete Frame world.  No bit or
+  // certificate is attached to a ValueRecord, aggregate, Copy result or
+  // promoted callable artifact.
+  AggregateWorldOwnerIdentity aggregateWorldOwner;
+  std::uint64_t aggregateWorldGeneration = 0;
+  bool aggregateWorldGenerationExhausted = false;
+  const SourceProgramTypeContext *aggregateWorldContext = nullptr;
+  AggregateWorldValidationWitness aggregateWorldWitness;
   std::vector<AggregateChildCleanupObligation> aggregateChildCleanup;
   std::vector<ValueLifetimeProvenance> provenance;
   std::vector<SourceAppliedCallEffect> callEffects;
@@ -406,6 +459,120 @@ struct Frame {
   bool abstractFlowMode = false;
 };
 
+[[nodiscard]] bool aggregateWorldWitnessMatchesCurrent(const Frame &frame) {
+  const auto &witness = frame.aggregateWorldWitness;
+  return !frame.aggregateWorldGenerationExhausted &&
+         witness.state == AggregateWorldValidationState::Valid &&
+         witness.owner == &frame.aggregateWorldOwner &&
+         witness.generation == frame.aggregateWorldGeneration &&
+         witness.context != nullptr &&
+         witness.context == frame.aggregateWorldContext &&
+         witness.frozenAuthority ==
+             frame.aggregateWorldContext->flowValidationAuthority().get() &&
+         witness.authorityDomain == frame.aggregateWorldContext->identity().value();
+}
+
+void establishAggregateWorldValid(Frame &frame) {
+  if (frame.aggregateWorldGenerationExhausted ||
+      frame.aggregateWorldContext == nullptr)
+    return;
+  const auto frozen = frame.aggregateWorldContext->flowValidationAuthority();
+  if (frozen == nullptr)
+    return;
+  frame.aggregateWorldWitness = AggregateWorldValidationWitness{
+      &frame.aggregateWorldOwner, frame.aggregateWorldGeneration,
+      frame.aggregateWorldContext, frozen.get(),
+      frame.aggregateWorldContext->identity().value(),
+      AggregateWorldValidationState::Valid};
+  if (tool::PerfDetail::enabled())
+    ++tool::PerfDetail::qv011WitnessReestablishments;
+}
+
+void bindEmptyAggregateWorld(
+    Frame &frame, const SourceProgramTypeContext *context) {
+  frame.aggregateWorldContext = context;
+  frame.aggregateWorldWitness = {};
+  if (const auto initial = tool::PerfDetail::qv011TestInitialGeneration();
+      initial.has_value())
+    frame.aggregateWorldGeneration = *initial;
+  if (tool::PerfDetail::enabled())
+    tool::PerfDetail::qv011WitnessSizeBytes =
+        sizeof(AggregateWorldValidationWitness);
+  if (tool::PerfDetail::enabled())
+    tool::PerfDetail::qv011FrameSizeBytes = sizeof(Frame);
+  // A non-null frozen authority is issued only after the context's one-shot
+  // nominal formation completed.  Empty values/graph then satisfy all four
+  // exact predicates vacuously.
+  if (context != nullptr && context->nominalFormationSucceeded() &&
+      context->flowValidationAuthority() != nullptr &&
+      frame.values.empty() && frame.aggregateGraph.empty())
+    establishAggregateWorldValid(frame);
+}
+
+// Critical ordering law: every predicate-relevant mutation first makes the
+// old witness ineligible, then advances the non-wrapping generation, and only
+// after the complete delta is visible may a preserving proof republish Valid.
+[[nodiscard]] bool beginAggregateWorldMutation(Frame &frame) {
+  const bool wasValid = aggregateWorldWitnessMatchesCurrent(frame);
+  frame.aggregateWorldWitness.state = AggregateWorldValidationState::Unknown;
+  if (wasValid && tool::PerfDetail::enabled())
+    ++tool::PerfDetail::qv011WitnessInvalidations;
+  if (frame.aggregateWorldGenerationExhausted)
+    return false;
+  if (frame.aggregateWorldGeneration ==
+      std::numeric_limits<std::uint64_t>::max()) {
+    frame.aggregateWorldGenerationExhausted = true;
+    if (tool::PerfDetail::enabled())
+      ++tool::PerfDetail::qv011GenerationExhaustions;
+    return false;
+  }
+  ++frame.aggregateWorldGeneration;
+  if (tool::PerfDetail::enabled())
+    ++tool::PerfDetail::qv011GenerationIncrements;
+  return wasValid;
+}
+
+void finishScalarAggregateWorldMutation(Frame &frame, bool wasValid) {
+  if (!wasValid)
+    return;
+  establishAggregateWorldValid(frame);
+  if (tool::PerfDetail::enabled())
+    ++tool::PerfDetail::qv011ScalarPreservingTransitions;
+}
+
+void appendPredicatePreservingScalarValue(Frame &frame,
+                                          const ValueRecord &record) {
+  const bool wasValid = beginAggregateWorldMutation(frame);
+  frame.values.push_back(record);
+  finishScalarAggregateWorldMutation(frame, wasValid);
+}
+
+void finishValidatedAggregateWorldDelta(Frame &frame) {
+  establishAggregateWorldValid(frame);
+  if (tool::PerfDetail::enabled())
+    ++tool::PerfDetail::qv011ValidatedDeltaTransitions;
+}
+
+[[nodiscard]] aggregate_world_validation_detail::AggregateWorldValidationPermit
+aggregateWorldCopyPermit(const Frame &frame) {
+  const bool valid = aggregateWorldWitnessMatchesCurrent(frame);
+  const auto fault = tool::PerfDetail::qv011TestPermitFault();
+  static const SourceProgramTypeContext foreignContext;
+  const void *owner = fault == "owner" ? nullptr : &frame.aggregateWorldOwner;
+  const auto generation = fault == "generation"
+                              ? frame.aggregateWorldGeneration - 1
+                              : frame.aggregateWorldGeneration;
+  const auto *context =
+      fault == "context" ? &foreignContext : frame.aggregateWorldContext;
+  return aggregate_world_validation_detail::
+      FrameAggregateWorldValidationAccess::issue(
+      owner, generation, context, frame.aggregateWorldWitness.frozenAuthority,
+      frame.aggregateWorldWitness.authorityDomain,
+      frame.values.records().data(), frame.values.size(),
+      frame.aggregateGraph.data(), frame.aggregateGraph.size(), frame.name,
+      valid);
+}
+
 // The result adapter evaluates one representative iteration for path-local
 // concrete return facts. Diagnostics, abrupt effects, discipline bits, and ID
 // counters are intentionally outside this saved registry. This is not loop
@@ -416,6 +583,10 @@ struct ConcreteIterationState {
   IndexedValueRegistry values;
   std::vector<CleanupObligation> cleanup;
   std::vector<AggregateValueRecord> aggregateGraph;
+  const SourceProgramTypeContext *aggregateWorldContext = nullptr;
+  std::uint64_t aggregateWorldGeneration = 0;
+  bool aggregateWorldGenerationExhausted = false;
+  AggregateWorldValidationWitness aggregateWorldWitness;
   std::vector<AggregateChildCleanupObligation> aggregateChildCleanup;
   std::vector<ValueLifetimeProvenance> provenance;
 };
@@ -424,12 +595,19 @@ struct ConcreteIterationState {
 saveConcreteIterationState(const Frame &frame) {
   if (tool::PerfDetail::enabled())
     ++tool::PerfDetail::lm002SaveCalls;
+  if (tool::PerfDetail::enabled())
+    tool::PerfDetail::qv011IterationStateSizeBytes =
+        sizeof(ConcreteIterationState);
   tool::PerfDetail::Timer saveTimer(tool::PerfDetail::lm002SaveNs);
   return ConcreteIterationState{frame.bindings,
                                 frame.bindingIndexByOrdinal,
                                 frame.values,
                                 frame.cleanup,
                                 frame.aggregateGraph,
+                                frame.aggregateWorldContext,
+                                frame.aggregateWorldGeneration,
+                                frame.aggregateWorldGenerationExhausted,
+                                frame.aggregateWorldWitness,
                                 frame.aggregateChildCleanup,
                                 frame.provenance};
 }
@@ -438,6 +616,28 @@ void restoreConcreteIterationState(Frame &frame, ConcreteIterationState state) {
   if (tool::PerfDetail::enabled())
     ++tool::PerfDetail::lm002RestoreCalls;
   tool::PerfDetail::Timer restoreTimer(tool::PerfDetail::lm002RestoreNs);
+  const bool savedWitnessValid =
+      !state.aggregateWorldGenerationExhausted &&
+      state.aggregateWorldContext == frame.aggregateWorldContext &&
+      state.aggregateWorldWitness.state ==
+          AggregateWorldValidationState::Valid &&
+      state.aggregateWorldWitness.owner == &frame.aggregateWorldOwner &&
+      state.aggregateWorldWitness.generation ==
+          state.aggregateWorldGeneration &&
+      state.aggregateWorldWitness.context == state.aggregateWorldContext &&
+      state.aggregateWorldContext != nullptr &&
+      state.aggregateWorldWitness.frozenAuthority ==
+          state.aggregateWorldContext->flowValidationAuthority().get() &&
+      state.aggregateWorldWitness.authorityDomain ==
+          state.aggregateWorldContext->identity().value();
+  // Restore is a new publication in the live Frame.  It never rewinds or
+  // reuses the saved generation: invalidate/bump first, install every saved
+  // world vector, then translate exact saved provenance to the new generation.
+  const bool generationAdvanced =
+      !frame.aggregateWorldGenerationExhausted &&
+      frame.aggregateWorldGeneration !=
+          std::numeric_limits<std::uint64_t>::max();
+  (void)beginAggregateWorldMutation(frame);
   frame.bindings = std::move(state.bindings);
   frame.bindingIndexByOrdinal = std::move(state.bindingIndexByOrdinal);
   frame.values = std::move(state.values);
@@ -445,6 +645,13 @@ void restoreConcreteIterationState(Frame &frame, ConcreteIterationState state) {
   frame.aggregateGraph = std::move(state.aggregateGraph);
   frame.aggregateChildCleanup = std::move(state.aggregateChildCleanup);
   frame.provenance = std::move(state.provenance);
+  if (savedWitnessValid && generationAdvanced) {
+    establishAggregateWorldValid(frame);
+    if (tool::PerfDetail::enabled())
+      ++tool::PerfDetail::qv011RestorePreservingTransitions;
+  } else if (tool::PerfDetail::enabled()) {
+    ++tool::PerfDetail::qv011RestoreUnknownTransitions;
+  }
 }
 
 [[nodiscard]] FunctionResultValueType unitType() {
@@ -855,7 +1062,8 @@ private:
     const auto binding = newBinding(frame);
     const auto value = newValue(frame);
     const auto mvmType = *type.mvmType;
-    frame.values.push_back(ValueRecord{value, mvmType, std::nullopt});
+    appendPredicatePreservingScalarValue(
+        frame, ValueRecord{value, mvmType, std::nullopt});
     frame.provenance.push_back(ValueLifetimeProvenance::localRoot(value));
     const auto mvmSemantics = semantics::intrinsicTypeSemantics(mvmType);
     if (!mvmSemantics.has_value() || mvmSemantics->requiresCleanup)
@@ -911,10 +1119,12 @@ private:
       {
         tool::PerfDetail::Timer commitTimer(
             tool::PerfDetail::aggregateCommitNs);
+        (void)beginAggregateWorldMutation(frame);
         frame.values.insert(frame.values.end(), delta->createdValues.begin(),
                             delta->createdValues.end());
         for (const auto &record : delta->createdRecords)
           frame.aggregateGraph.push_back(record);
+        finishValidatedAggregateWorldDelta(frame);
         for (const auto &obligation : delta->createdChildObligations)
           frame.aggregateChildCleanup.push_back(obligation);
         for (const auto &record : delta->createdValues) {
@@ -1002,6 +1212,7 @@ private:
       value = delta->resultValue;
       // Atomic commit of the witness topology: one block, no partially
       // visible graph.
+      (void)beginAggregateWorldMutation(frame);
       frame.values.insert(frame.values.end(), delta->createdValues.begin(),
                           delta->createdValues.end());
       // F7-4R0 LM-001 evidence: same end-append merge accounting as the
@@ -1011,13 +1222,15 @@ private:
                               frame.values.size());
       for (const auto &record : delta->createdRecords)
         frame.aggregateGraph.push_back(record);
+      finishValidatedAggregateWorldDelta(frame);
       for (const auto &obligation : delta->createdChildObligations)
         frame.aggregateChildCleanup.push_back(obligation);
       fact = BindingFact{binding, type, InitState::Initialized,
                          IdentityState::exact(value)};
     } else {
       value = newValue(frame);
-      frame.values.push_back(ValueRecord{value, type, std::nullopt});
+      appendPredicatePreservingScalarValue(
+          frame, ValueRecord{value, type, std::nullopt});
       fact = BindingFact{binding, type, InitState::Initialized,
                          IdentityState::exact(value)};
     }
@@ -1323,6 +1536,7 @@ private:
                                   Frame &frame) {
     frame.name = function.text;
     frame.span = function.span;
+    bindEmptyAggregateWorld(frame, typeContext_);
     const auto *lexicalCallable = lexical_.findCallable(function.span);
     if (lexicalCallable != nullptr) {
       frame.lexicalCallable = lexicalCallable->id;
@@ -1822,17 +2036,23 @@ private:
         tool::PerfDetail::Qv011ResearchEligibilityScope qv011Research(
             typeContext_, frame.values.records().data(), frame.values.size(),
             frame.aggregateGraph.data(), frame.aggregateGraph.size());
-        const auto copied = dualj::source::copyAggregateValue(
+        const auto validationPermit = aggregateWorldCopyPermit(frame);
+        const auto copied =
+            dualj::source::aggregate_world_validation_detail::
+                copyAggregateValueWithValidationPermit(
             *typeContext_, frame.values, frame.aggregateGraph,
-            terminalChild, freshParent,
+            terminalChild, freshParent, validationPermit,
+            &frame.aggregateWorldOwner, frame.aggregateWorldGeneration,
             [&]() { return newValue(frame); });
         if (!copied.has_value())
           return fail();
+        (void)beginAggregateWorldMutation(frame);
         frame.values.insert(frame.values.end(),
                             copied->createdValues.begin(),
                             copied->createdValues.end());
         for (const auto &record : copied->records)
           frame.aggregateGraph.push_back(record);
+        finishValidatedAggregateWorldDelta(frame);
         appendCopiedAggregateProvenance(frame, copied->records);
         for (const auto &obligation : copied->childObligations)
           frame.aggregateChildCleanup.push_back(obligation);
@@ -1849,8 +2069,8 @@ private:
             demanded, reachable);
       }
       const auto fresh = newValue(frame);
-      frame.values.push_back(
-          ValueRecord{fresh, terminalType, std::nullopt});
+      appendPredicatePreservingScalarValue(
+          frame, ValueRecord{fresh, terminalType, std::nullopt});
       frame.provenance.push_back(
           ValueLifetimeProvenance::localRoot(fresh));
       return valueEffect(
@@ -2179,16 +2399,20 @@ private:
         tool::PerfDetail::Qv011ResearchEligibilityScope qv011Research(
             typeContext_, frame.values.records().data(), frame.values.size(),
             frame.aggregateGraph.data(), frame.aggregateGraph.size());
+        const auto validationPermit = aggregateWorldCopyPermit(frame);
         const auto kernelResult =
             dualj::source::detail::
                 copyPrepareAndActivateNextAggregateFieldKernel(
                     *typeContext_, valuesView, cleanupView, graphView, state,
-                    *fused, *provenance, mint);
+                    *fused, *provenance, mint, &validationPermit,
+                    &frame.aggregateWorldOwner,
+                    frame.aggregateWorldGeneration);
         if (!kernelResult.has_value()) {
           failField("frozen Copy kernel rejected the source under its "
                     "preconditions");
           break;
         }
+        (void)beginAggregateWorldMutation(frame);
         frame.values.insert(frame.values.end(),
                             kernelResult->createdValues.begin(),
                             kernelResult->createdValues.end());
@@ -2197,6 +2421,7 @@ private:
         // formation makes unreachable) its own obligations.
         for (const auto &record : kernelResult->createdRecords)
           frame.aggregateGraph.push_back(record);
+        finishValidatedAggregateWorldDelta(frame);
         for (const auto &obligation :
              kernelResult->createdChildObligations)
           frame.aggregateChildCleanup.push_back(obligation);
@@ -2365,8 +2590,10 @@ private:
     // the parent record without the graph, the graph without the
     // record, duplicated child cleanup authority, parent cleanup
     // without the published parent, or a half-applied graph.
+    (void)beginAggregateWorldMutation(frame);
     frame.values.push_back(delta->parentRecord);
     frame.aggregateGraph.push_back(delta->graphRecord);
+    finishValidatedAggregateWorldDelta(frame);
     for (const auto &obligation : delta->childObligations)
       frame.aggregateChildCleanup.push_back(obligation);
     for (const auto &retired : delta->retiredStagingObligations)
@@ -2914,9 +3141,13 @@ private:
         tool::PerfDetail::Qv011ResearchEligibilityScope qv011Research(
             typeContext_, frame.values.records().data(), frame.values.size(),
             frame.aggregateGraph.data(), frame.aggregateGraph.size());
-        const auto copied = dualj::source::copyAggregateValue(
+        const auto validationPermit = aggregateWorldCopyPermit(frame);
+        const auto copied =
+            dualj::source::aggregate_world_validation_detail::
+                copyAggregateValueWithValidationPermit(
             *typeContext_, frame.values, frame.aggregateGraph,
-            *value.sourceValue, freshParent,
+            *value.sourceValue, freshParent, validationPermit,
+            &frame.aggregateWorldOwner, frame.aggregateWorldGeneration,
             [&]() { return newValue(frame); });
         if (!copied.has_value()) {
           addDiagnostic(
@@ -2924,11 +3155,13 @@ private:
               value.span, "whole-aggregate Copy result rejected state");
           return std::nullopt;
         }
+        (void)beginAggregateWorldMutation(frame);
         frame.values.insert(frame.values.end(),
                             copied->createdValues.begin(),
                             copied->createdValues.end());
         for (const auto &record : copied->records)
           frame.aggregateGraph.push_back(record);
+        finishValidatedAggregateWorldDelta(frame);
         appendCopiedAggregateProvenance(frame, copied->records);
         for (const auto &obligation : copied->childObligations)
           frame.aggregateChildCleanup.push_back(obligation);
@@ -3602,7 +3835,7 @@ private:
   }
 
   void appendCopiedValue(Frame &frame, const ValueRecord &value) {
-    frame.values.push_back(value);
+    appendPredicatePreservingScalarValue(frame, value);
     frame.provenance.push_back(ValueLifetimeProvenance::localRoot(value.value));
   }
 
@@ -3919,9 +4152,13 @@ private:
               typeContext_, frame.values.records().data(),
               frame.values.size(), frame.aggregateGraph.data(),
               frame.aggregateGraph.size());
-          copied = dualj::source::copyAggregateValue(
+          const auto validationPermit = aggregateWorldCopyPermit(frame);
+          copied =
+              dualj::source::aggregate_world_validation_detail::
+                  copyAggregateValueWithValidationPermit(
               *typeContext_, frame.values, frame.aggregateGraph,
-              *source.identity.exactValue(), freshParent,
+              *source.identity.exactValue(), freshParent, validationPermit,
+              &frame.aggregateWorldOwner, frame.aggregateWorldGeneration,
               [&]() { return newValue(frame); });
         }
         if (!copied.has_value()) {
@@ -3933,12 +4170,14 @@ private:
         {
           tool::PerfDetail::Timer aggregateCopyInsertTimer(
               tool::PerfDetail::assignAggCopyInsertNs);
+          (void)beginAggregateWorldMutation(frame);
           frame.values.insert(frame.values.end(),
                               copied->createdValues.begin(),
                               copied->createdValues.end());
         }
         for (const auto &record : copied->records)
           frame.aggregateGraph.push_back(record);
+        finishValidatedAggregateWorldDelta(frame);
         {
           tool::PerfDetail::Timer aggregateCopyProvenanceTimer(
               tool::PerfDetail::assignAggCopyProvenanceNs);
@@ -4858,7 +5097,7 @@ private:
                     "canonical fresh element initialization rejected state");
       return false;
     }
-    frame.values.push_back(initialized->createdValue);
+    appendPredicatePreservingScalarValue(frame, initialized->createdValue);
     frame.provenance.push_back(
         ValueLifetimeProvenance::localRoot(initialized->createdValue.value));
     if (initialized->cleanup.has_value())

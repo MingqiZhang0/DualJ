@@ -235,6 +235,20 @@ target_compile_definitions(DualJSourceResultTests
     DUALJ_SOURCE_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/DualJ/Source/Fixtures"
 )
 
+add_executable(DualJAggregateWorldValidationWitnessTests EXCLUDE_FROM_ALL
+  DualJ/Source/AggregateWorldValidationWitnessTest.cpp
+)
+
+target_link_libraries(DualJAggregateWorldValidationWitnessTests
+  PRIVATE
+    DualJSourceFrontend
+)
+
+target_compile_features(DualJAggregateWorldValidationWitnessTests
+  PRIVATE
+    cxx_std_20
+)
+
 add_custom_target(check-dualj-source-results
   COMMAND $<TARGET_FILE:DualJSourceSyntaxTests>
   COMMAND $<TARGET_FILE:DualJLexicalResolutionTests>
@@ -242,6 +256,62 @@ add_custom_target(check-dualj-source-results
   COMMAND $<TARGET_FILE:DualJQuantitySymbolTests>
   COMMAND $<TARGET_FILE:DualJSourceControlFlowTests>
   COMMAND $<TARGET_FILE:DualJSourceResultTests>
+  COMMAND ${CMAKE_COMMAND} -E env
+    DUALJ_PERF_DETAIL=1
+    DUALJ_QV011_MODE=unrecognized-reference
+    $<TARGET_FILE:DualJAggregateWorldValidationWitnessTests>
+    production reference
+  COMMAND ${CMAKE_COMMAND} -E env
+    --unset=DUALJ_QV011_MODE
+    DUALJ_PERF_DETAIL=1
+    $<TARGET_FILE:DualJAggregateWorldValidationWitnessTests>
+    production validated
+  COMMAND ${CMAKE_COMMAND} -E env
+    DUALJ_PERF_DETAIL=1
+    DUALJ_QV011_MODE=validated
+    $<TARGET_FILE:DualJAggregateWorldValidationWitnessTests>
+    production validated
+  COMMAND ${CMAKE_COMMAND} -E env
+    DUALJ_PERF_DETAIL=1
+    DUALJ_QV011_MODE=verify
+    $<TARGET_FILE:DualJAggregateWorldValidationWitnessTests>
+    production verify
+  COMMAND ${CMAKE_COMMAND} -E env
+    DUALJ_PERF_DETAIL=1
+    DUALJ_QV011_MODE=validated
+    DUALJ_QV011_FORCE_UNKNOWN=1
+    $<TARGET_FILE:DualJAggregateWorldValidationWitnessTests>
+    production unknown
+  COMMAND ${CMAKE_COMMAND} -E env
+    DUALJ_PERF_DETAIL=1
+    DUALJ_QV011_MODE=verify
+    DUALJ_QV011_FORCE_UNKNOWN=1
+    $<TARGET_FILE:DualJAggregateWorldValidationWitnessTests>
+    production verify-unknown
+  COMMAND ${CMAKE_COMMAND} -E env
+    DUALJ_PERF_DETAIL=1
+    DUALJ_QV011_MODE=validated
+    DUALJ_QV011_TEST_PERMIT_FAULT=owner
+    $<TARGET_FILE:DualJAggregateWorldValidationWitnessTests>
+    production unknown
+  COMMAND ${CMAKE_COMMAND} -E env
+    DUALJ_PERF_DETAIL=1
+    DUALJ_QV011_MODE=validated
+    DUALJ_QV011_TEST_PERMIT_FAULT=generation
+    $<TARGET_FILE:DualJAggregateWorldValidationWitnessTests>
+    production unknown
+  COMMAND ${CMAKE_COMMAND} -E env
+    DUALJ_PERF_DETAIL=1
+    DUALJ_QV011_MODE=validated
+    DUALJ_QV011_TEST_PERMIT_FAULT=context
+    $<TARGET_FILE:DualJAggregateWorldValidationWitnessTests>
+    production unknown
+  COMMAND ${CMAKE_COMMAND} -E env
+    DUALJ_PERF_DETAIL=1
+    DUALJ_QV011_MODE=validated
+    DUALJ_QV011_TEST_INITIAL_GENERATION=max-1
+    $<TARGET_FILE:DualJAggregateWorldValidationWitnessTests>
+    exhaustion validated
   COMMAND $<TARGET_FILE:DualJCallableInvocationTests>
   DEPENDS
     DualJSourceSyntaxTests
@@ -249,6 +319,7 @@ add_custom_target(check-dualj-source-results
     DualJStructuredControlAssignmentSummaryTests
     DualJQuantitySymbolTests
     DualJSourceResultTests
+    DualJAggregateWorldValidationWitnessTests
     DualJCallableInvocationTests
   USES_TERMINAL
 )

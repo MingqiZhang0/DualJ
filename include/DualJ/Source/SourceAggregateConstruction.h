@@ -248,7 +248,11 @@ copyPrepareAndActivateNextAggregateFieldKernel(
     const semantics::AggregateConstructionState& state,
     const SourceBindingFlowFact& sourceFlow,
     const SourceRootProvenance& provenance,
-    MintFreshValue&& mintFreshValue) {
+    MintFreshValue&& mintFreshValue,
+    const aggregate_world_validation_detail::AggregateWorldValidationPermit
+        *validationPermit = nullptr,
+    const void *currentOwner = nullptr,
+    std::uint64_t currentGeneration = 0) {
   const auto next = detail::authoritativeNextField(context, state);
   if (!next.has_value())
     return std::nullopt;
@@ -306,9 +310,16 @@ copyPrepareAndActivateNextAggregateFieldKernel(
       createdChildObligations;
   if (expected.type.asNominal().has_value()) {
     const semantics::ValueInstanceId freshParent = mintFreshValue();
-    const auto copy =
-        copyAggregateValue(context, valueRegistry, aggregateRegistry,
-                           sourceValue, freshParent, mintFreshValue);
+    const auto copy = validationPermit == nullptr
+                          ? copyAggregateValue(
+                                context, valueRegistry, aggregateRegistry,
+                                sourceValue, freshParent, mintFreshValue)
+                          : aggregate_world_validation_detail::
+                                copyAggregateValueWithValidationPermit(
+                                context, valueRegistry, aggregateRegistry,
+                                sourceValue, freshParent, *validationPermit,
+                                currentOwner, currentGeneration,
+                                mintFreshValue);
     if (!copy.has_value())
       return std::nullopt;
     child = freshParent; // validated by the copy kernel itself
