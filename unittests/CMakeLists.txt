@@ -986,6 +986,26 @@ target_compile_features(DualJReferenceExecutionTests
     cxx_std_20
 )
 
+add_executable(DualJRuntimeValueRootAccountingTests EXCLUDE_FROM_ALL
+  DualJ/Runtime/RuntimeValueRootAccountingTest.cpp
+)
+
+target_link_libraries(DualJRuntimeValueRootAccountingTests
+  PRIVATE
+    DualJReferenceRuntime
+)
+
+target_compile_features(DualJRuntimeValueRootAccountingTests
+  PRIVATE
+    cxx_std_20
+)
+
+add_custom_target(check-dualj-runtime-value-root-accounting
+  COMMAND $<TARGET_FILE:DualJRuntimeValueRootAccountingTests>
+  DEPENDS DualJRuntimeValueRootAccountingTests
+  USES_TERMINAL
+)
+
 add_custom_target(check-dualj-reference-execution
   COMMAND $<TARGET_FILE:DualJReferenceRuntimeValueTests>
   COMMAND $<TARGET_FILE:DualJReferenceExecutionTests>

@@ -56,6 +56,12 @@ bool scalarStore() {
   expect(copied != nullptr && copied->int64Value == 42);
   // Source unchanged; two distinct identities with equal payloads.
   expect(store.scalar(a)->int64Value == 42);
+  const auto population = store.populationSnapshot();
+  expect(population.totalMintedIdentities == 2);
+  expect(population.retainedStoreEntries == 2);
+  expect(population.retainedScalarEntries == 2);
+  expect(population.retainedAggregateEntries == 0);
+  expect(population.releasedTombstones == 0);
 
   // Copy of an unknown identity never fabricates a value.
   expect(!store.copyValue(RuntimeValueInstanceId{999}).has_value());
@@ -84,6 +90,12 @@ bool aggregateCopyFreshness() {
   expect(store.scalar(copied->children[1])->int64Value == 2);
   // Source graph untouched.
   expect(store.aggregate(parent)->children[0] == x);
+  const auto population = store.populationSnapshot();
+  expect(population.totalMintedIdentities == 6);
+  expect(population.retainedStoreEntries == 6);
+  expect(population.retainedScalarEntries == 4);
+  expect(population.retainedAggregateEntries == 2);
+  expect(population.aggregateChildEdges == 4);
   return true;
 }
 

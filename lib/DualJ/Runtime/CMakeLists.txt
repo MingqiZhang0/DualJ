@@ -1,5 +1,6 @@
 add_library(DualJReferenceRuntime STATIC
   ReferenceRuntimeValue.cpp
+  RuntimeValueRootAccounting.cpp
   ReferenceExecutionContext.cpp
   ReferenceProgramPreparation.cpp
   ReferencePresentation.cpp

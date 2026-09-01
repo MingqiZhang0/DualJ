@@ -3,6 +3,7 @@
 
 #include "DualJ/Runtime/ReferenceExecutionContext.h"
 #include "DualJ/Runtime/ReferenceProgramPreparation.h"
+#include "DualJ/Runtime/RuntimeValueRootAccounting.h"
 #include "DualJ/Source/SourceProgramReadiness.h"
 
 #include <cstdint>
@@ -108,6 +109,13 @@ struct ReferenceExecutionControls {
   std::function<void(const RuntimeValueStore &,
                      const ReferenceCleanupLedger &)>
       finalInspector;
+
+  // RM-R1 RESEARCH/TEST-ONLY shadow verification. Disabled by default;
+  // neither the counters nor the callback participate in execution
+  // decisions, semantic ownership, cleanup, or RuntimeValueStore lookup.
+  bool rootAccountingEnabled = false;
+  std::function<void(const RuntimeValueRootAccountingSnapshot &)>
+      rootAccountingObserver;
 };
 
 // Deterministic test-only trace. Event ids/order are engine artifacts

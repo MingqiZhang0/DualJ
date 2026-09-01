@@ -98,7 +98,29 @@ class ReferenceExecutionEngine {
 public:
   ReferenceExecutionEngine(const ReferenceProgramPreparation &preparation,
                            const ReferenceExecutionControls &controls)
-      : preparation_(preparation), controls_(controls) {}
+      : preparation_(preparation), controls_(controls) {
+    if (controls_.rootAccountingEnabled) {
+      rootAccounting_.emplace();
+      store_.setResearchObserver(&*rootAccounting_);
+    }
+  }
+
+  ~ReferenceExecutionEngine() {
+    if (!rootAccounting_.has_value() || rootAccountingFinished_)
+      return;
+    // Exceptional/budget/cancellation exit closes only the SHADOW lifetime
+    // domain. RuntimeValueStore remains unchanged and tears down normally.
+    rootAccounting_->closeExecutionUnwind();
+    if (controls_.rootAccountingObserver) {
+      try {
+        controls_.rootAccountingObserver(rootAccounting_->snapshot(
+            store_.populationSnapshot(), 0, true));
+      } catch (...) {
+        // A research callback must never escape a destructor or alter the
+        // production execution outcome.
+      }
+    }
+  }
 
   [[noreturn]] void fault(std::string message) const {
     throw EngineFaultError{std::move(message)};
@@ -156,14 +178,135 @@ public:
     return ledger_;
   }
 
+  void finishRootAccounting() {
+    if (!rootAccounting_.has_value())
+      return;
+    const auto report = rootAccounting_->snapshot(
+        store_.populationSnapshot(), ledger_.activeCount(), true);
+    if (!report.consistent)
+      fault("RM-R1 root accounting invariant failed: " + report.error);
+    rootAccountingFinished_ = true;
+    notifyRootAccounting(report);
+  }
+
   void observeHostCall() {
     if (controls_.hostCallObserver)
       controls_.hostCallObserver(store_, ledger_);
+    if (rootAccounting_) {
+      const auto report = rootAccounting_->snapshot(
+          store_.populationSnapshot(), ledger_.activeCount(), false);
+      if (!report.consistent)
+        fault("RM-R1 root accounting invariant failed: " + report.error);
+      notifyRootAccounting(report);
+    }
   }
 
   void observeFinalState() {
     if (controls_.finalInspector)
       controls_.finalInspector(store_, ledger_);
+  }
+
+  void publishOwner(RuntimeValueInstanceId value,
+                    RuntimeValueOwnerRootKind kind) {
+    if (!rootAccounting_)
+      return;
+    rootAccounting_->publishOwner(value, kind);
+    checkRootAccounting();
+  }
+
+  void transferOwner(RuntimeValueInstanceId value,
+                     RuntimeValueOwnerRootKind from,
+                     RuntimeValueOwnerRootKind to) {
+    if (!rootAccounting_)
+      return;
+    rootAccounting_->transferOwner(value, from, to);
+    checkRootAccounting();
+  }
+
+  void releaseOwner(RuntimeValueInstanceId value,
+                    RuntimeValueOwnerRootKind kind) {
+    if (!rootAccounting_)
+      return;
+    rootAccounting_->releaseOwner(value, kind);
+    checkRootAccounting();
+  }
+
+  void beginBorrow(RuntimeValueInstanceId value,
+                   RuntimeValueBorrowPinKind kind) {
+    if (!rootAccounting_)
+      return;
+    rootAccounting_->beginBorrow(value, kind);
+    checkRootAccounting();
+  }
+
+  void transferBorrow(RuntimeValueInstanceId value,
+                      RuntimeValueBorrowPinKind from,
+                      RuntimeValueBorrowPinKind to) {
+    if (!rootAccounting_)
+      return;
+    rootAccounting_->transferBorrow(value, from, to);
+    checkRootAccounting();
+  }
+
+  void endBorrow(RuntimeValueInstanceId value,
+                 RuntimeValueBorrowPinKind kind) {
+    if (!rootAccounting_)
+      return;
+    rootAccounting_->endBorrow(value, kind);
+    checkRootAccounting();
+  }
+
+  void establishCleanupPin(RuntimeValueInstanceId value) {
+    if (!rootAccounting_)
+      return;
+    rootAccounting_->establishCleanupPin(value);
+    checkRootAccounting();
+  }
+
+  void transferCleanupPin(RuntimeValueInstanceId value) {
+    if (!rootAccounting_)
+      return;
+    rootAccounting_->transferCleanupPin(value);
+    checkRootAccounting();
+  }
+
+  void retireCleanupPin(RuntimeValueInstanceId value) {
+    if (!rootAccounting_)
+      return;
+    rootAccounting_->retireCleanupPin(value);
+    checkRootAccounting();
+  }
+
+  [[nodiscard]] RuntimeValueInstanceId
+  publishEvaluator(RuntimeValueInstanceId value) {
+    publishOwner(value, RuntimeValueOwnerRootKind::Evaluator);
+    return value;
+  }
+
+  [[nodiscard]] std::optional<RuntimeValueInstanceId>
+  copyUnpublished(RuntimeValueInstanceId source) {
+    const auto checkpoint = rootAccounting_
+                                ? rootAccounting_->mintCheckpoint()
+                                : 0;
+    const auto copy = store_.copyValue(source);
+    if (!copy.has_value() && rootAccounting_) {
+      rootAccounting_->abandonUnpublishedAfter(checkpoint);
+      checkRootAccounting();
+    }
+    return copy;
+  }
+
+  void finishEvaluationUse(const ExecValue &value) {
+    if (value.isUnit)
+      return;
+    if (value.sourceSlot.has_value())
+      endBorrow(value.id, RuntimeValueBorrowPinKind::SourceRead);
+    else
+      releaseOwner(value.id, RuntimeValueOwnerRootKind::Evaluator);
+  }
+
+  void finishStagedUse(RuntimeValueInstanceId value) {
+    releaseOwner(value, RuntimeValueOwnerRootKind::Staging);
   }
 
   // TEST-ONLY guard probe (see executeOccupiedSlotProbe): certifies
@@ -272,6 +415,7 @@ public:
       // tombstone survives; a shared payload stays alive through its
       // remaining references. No-op for every other payload kind.
       store_.releaseExactRealPayload(value.id);
+      finishEvaluationUse(value);
       return;
     }
     const auto *duty = ledger_.find(value.id);
@@ -279,15 +423,21 @@ public:
       const auto error = ledger_.retire(value.id, duty->carrierSlot);
       if (error.has_value())
         fault("result payload cleanup retirement failed: " + *error);
+      retireCleanupPin(value.id);
     }
     trace(ReferenceTraceEventKind::Cleanup, value.id.value());
     if (!store_.releaseDynamicPayload(value.id))
       fault("result payload was cleaned more than once");
+    finishEvaluationUse(value);
   }
 
   void consumeEvaluationTemporary(const ExecValue &value) {
-    if (value.isUnit || value.sourceSlot.has_value())
+    if (value.isUnit)
       return;
+    if (value.sourceSlot.has_value()) {
+      finishEvaluationUse(value);
+      return;
+    }
     consumeTemporaryOutcome(value);
   }
 
@@ -328,13 +478,18 @@ public:
             selected->binderSemantics->assignmentMode !=
                 semantics::AssignmentMode::Copy)
           fault("handle read-invocation binder requires Copy semantics");
-        const auto copy = store_.copyValue(outcome.id);
+        const auto copy = copyUnpublished(outcome.id);
         if (!copy.has_value())
           fault("handle case binder Copy of a binding read failed");
         trace(ReferenceTraceEventKind::Copy, copy->value(),
               outcome.id.value());
+        endBorrow(outcome.id, RuntimeValueBorrowPinKind::SourceRead);
+        publishOwner(*copy, RuntimeValueOwnerRootKind::Slot);
         outcome.id = *copy;
         outcome.sourceSlot.reset();
+      } else {
+        transferOwner(outcome.id, RuntimeValueOwnerRootKind::Evaluator,
+                      RuntimeValueOwnerRootKind::Slot);
       }
       auto &binder = slot(frame, *selected->binderSlot);
       if (binder.present())
@@ -348,6 +503,7 @@ public:
             outcome.id, kTemporaryCarrier, *selected->binderSlot);
         if (error.has_value())
           fault("handle case binder cleanup transfer failed: " + *error);
+        transferCleanupPin(outcome.id);
       } else if (selected->binderSemantics.has_value()) {
         maybeEstablishObligation(outcome.id, *selected->binderSlot,
                                  *selected->binderSemantics);
@@ -368,6 +524,9 @@ public:
         // Establish outgoing ownership before case-scope cleanup.
         binder.state = ReferenceRuntimeSlot::State::Empty;
         binder.value = RuntimeValueInstanceId{0};
+        endBorrow(branch.value.id, RuntimeValueBorrowPinKind::SourceRead);
+        transferOwner(branch.value.id, RuntimeValueOwnerRootKind::Slot,
+                      RuntimeValueOwnerRootKind::Evaluator);
         const auto *duty = ledger_.find(branch.value.id);
         if (duty != nullptr && duty->active &&
             duty->carrierSlot == *selected->binderSlot) {
@@ -375,6 +534,7 @@ public:
               branch.value.id, *selected->binderSlot, kTemporaryCarrier);
           if (error.has_value())
             fault("case return cleanup transfer failed: " + *error);
+          transferCleanupPin(branch.value.id);
         }
         branch.value.sourceSlot.reset();
       }
@@ -458,7 +618,9 @@ public:
       const auto &payload = asScalar(condition.id);
       if (payload.kind != RuntimeScalarKind::Bool)
         fault("if condition is not a Bool value");
-      if (payload.boolValue) {
+      const bool conditionValue = payload.boolValue;
+      finishEvaluationUse(condition);
+      if (conditionValue) {
         auto branch = executeStatements(statement.statements, frame);
         if (branch.kind != StepOutcome::Kind::Normal)
           return branch;
@@ -498,7 +660,9 @@ public:
         const auto &payload = asScalar(condition.id);
         if (payload.kind != RuntimeScalarKind::Bool)
           fault("while condition is not a Bool value");
-        if (!payload.boolValue) {
+        const bool conditionValue = payload.boolValue;
+        finishEvaluationUse(condition);
+        if (!conditionValue) {
           result.value = ExecValue::unit();
           return result;
         }
@@ -606,9 +770,11 @@ public:
       fault("compound assignment operands have inconsistent scalar kinds");
     const auto computed =
         applyArithmeticOp(statement.compoundOp, lhsPayload, rhsPayload);
+    finishEvaluationUse(rhs);
     retireSlotIfPresent(destination, statement.slot, statement.slotSemantics);
     destination.state = ReferenceRuntimeSlot::State::PresentOwned;
     destination.value = store_.mintScalar(statement.slotType, computed);
+    publishOwner(destination.value, RuntimeValueOwnerRootKind::Slot);
     trace(ReferenceTraceEventKind::BindingEstablished,
           destination.value.value(), statement.slot);
     return std::nullopt;
@@ -635,6 +801,7 @@ public:
     retireSlotIfPresent(destination, statement.slot, statement.slotSemantics);
     destination.state = ReferenceRuntimeSlot::State::PresentOwned;
     destination.value = store_.mintScalar(statement.slotType, computed);
+    publishOwner(destination.value, RuntimeValueOwnerRootKind::Slot);
     trace(ReferenceTraceEventKind::BindingEstablished,
           destination.value.value(), statement.slot);
   }
@@ -693,9 +860,27 @@ public:
       if (destination.state != ReferenceRuntimeSlot::State::PresentOwned ||
           destination.value != rhs.id)
         fault("Move self-assignment contradicts the prepared owned binding read");
+      endBorrow(rhs.id, RuntimeValueBorrowPinKind::SourceRead);
+      transferOwner(rhs.id, RuntimeValueOwnerRootKind::Slot,
+                    RuntimeValueOwnerRootKind::Slot);
       trace(ReferenceTraceEventKind::BindingEstablished, rhs.id.value(),
             statement.slot);
       return std::nullopt;
+    }
+    // Copy self-assignment (and ordinary read-source Copy) must materialize
+    // the fresh value while the source borrow is still valid. The former
+    // store-retention-dependent order retired the destination/source first
+    // and copied through a historical entry. This reorders no observable
+    // host effect and preserves the frozen fresh-identity law.
+    std::optional<RuntimeValueInstanceId> preparedReadCopy;
+    if (statement.expression->kind ==
+            ReferencePreparedExpression::Kind::Read &&
+        statement.slotSemantics.assignmentMode ==
+            semantics::AssignmentMode::Copy) {
+      preparedReadCopy = copyUnpublished(rhs.id);
+      if (!preparedReadCopy.has_value())
+        fault("Copy assignment failed to copy the source value");
+      endBorrow(rhs.id, RuntimeValueBorrowPinKind::SourceRead);
     }
     // 2. Retire the previous owned destination responsibility BEFORE
     //    committing the replacement (frozen overwrite schedule).
@@ -706,16 +891,18 @@ public:
       const std::size_t sourceSlot = statement.expression->readSlot;
       if (statement.slotSemantics.assignmentMode ==
           semantics::AssignmentMode::Copy) {
-        const auto copy = store_.copyValue(rhs.id);
-        if (!copy.has_value())
-          fault("Copy assignment failed to copy the source value");
+        publishOwner(*preparedReadCopy, RuntimeValueOwnerRootKind::Slot);
         destination.state = ReferenceRuntimeSlot::State::PresentOwned;
-        destination.value = *copy;
-        trace(ReferenceTraceEventKind::Copy, copy->value(), rhs.id.value());
+        destination.value = *preparedReadCopy;
+        trace(ReferenceTraceEventKind::Copy, preparedReadCopy->value(),
+              rhs.id.value());
       } else {
         auto &source = slot(frame, sourceSlot);
         if (!source.present() || source.value != rhs.id)
           fault("Move source contradicts the prepared binding read");
+        endBorrow(rhs.id, RuntimeValueBorrowPinKind::SourceRead);
+        transferOwner(rhs.id, RuntimeValueOwnerRootKind::Slot,
+                      RuntimeValueOwnerRootKind::Slot);
         source.state = ReferenceRuntimeSlot::State::Empty;
         source.value = RuntimeValueInstanceId{0};
         destination.state = ReferenceRuntimeSlot::State::PresentOwned;
@@ -731,6 +918,7 @@ public:
               ledger_.transfer(rhs.id, sourceSlot, statement.slot);
           if (error.has_value())
             fault("cleanup ledger transfer failed: " + *error);
+          transferCleanupPin(rhs.id);
         }
       }
     } else {
@@ -738,6 +926,8 @@ public:
       // yield an independent, unaliased destination value).
       destination.state = ReferenceRuntimeSlot::State::PresentOwned;
       destination.value = rhs.id;
+      transferOwner(rhs.id, RuntimeValueOwnerRootKind::Evaluator,
+                    RuntimeValueOwnerRootKind::Slot);
     }
     trace(ReferenceTraceEventKind::BindingEstablished,
           destination.value.value(), statement.slot);
@@ -758,6 +948,7 @@ public:
                                           kTemporaryCarrier, statement.slot);
       if (error.has_value())
         fault("cleanup ledger transfer failed: " + *error);
+      transferCleanupPin(destination.value);
       return std::nullopt;
     }
     maybeEstablishObligation(destination.value, statement.slot,
@@ -773,6 +964,7 @@ public:
       const auto error = ledger_.retire(slot.value, slotIndex);
       if (error.has_value())
         fault("cleanup ledger retirement failed: " + *error);
+      retireCleanupPin(slot.value);
       trace(ReferenceTraceEventKind::Cleanup, slot.value.value(), slotIndex);
       // Final-owner cleanup: reclaim the dynamic payload NOW. The
       // identity tombstone (id + type + released state) survives; only
@@ -785,6 +977,7 @@ public:
       // No-op for scalars and other non-exact payloads.
       store_.releaseExactRealPayload(slot.value);
     }
+    releaseOwner(slot.value, RuntimeValueOwnerRootKind::Slot);
     slot.state = ReferenceRuntimeSlot::State::Empty;
     slot.value = RuntimeValueInstanceId{0};
   }
@@ -797,11 +990,16 @@ public:
     const auto error = ledger_.establish(value, slotIndex);
     if (error.has_value())
       fault("cleanup ledger establishment failed: " + *error);
+    establishCleanupPin(value);
   }
 
   void retireFrameObligations(ReferenceFrame &frame) {
     for (std::size_t i = 0; i < frame.slots.size(); ++i) {
       auto &slot = frame.slots[i];
+      if (slot.state == ReferenceRuntimeSlot::State::PresentBorrowed) {
+        endBorrow(slot.value, RuntimeValueBorrowPinKind::BorrowedSlot);
+        continue;
+      }
       if (slot.state != ReferenceRuntimeSlot::State::PresentOwned)
         continue;
       // N1.3.1 host reclamation: at frame teardown every slot-resident
@@ -811,14 +1009,16 @@ public:
       // for non-exact payloads.
       store_.releaseExactRealPayload(slot.value);
       const auto *obligation = ledger_.find(slot.value);
-      if (obligation == nullptr || !obligation->active)
-        continue;
-      const auto error = ledger_.retire(slot.value, i);
-      if (error.has_value())
-        fault("cleanup ledger retirement failed: " + *error);
-      trace(ReferenceTraceEventKind::Cleanup, slot.value.value(), i);
-      if (!store_.releaseDynamicPayload(slot.value))
-        fault("dynamic payload double release");
+      if (obligation != nullptr && obligation->active) {
+        const auto error = ledger_.retire(slot.value, i);
+        if (error.has_value())
+          fault("cleanup ledger retirement failed: " + *error);
+        retireCleanupPin(slot.value);
+        trace(ReferenceTraceEventKind::Cleanup, slot.value.value(), i);
+        if (!store_.releaseDynamicPayload(slot.value))
+          fault("dynamic payload double release");
+      }
+      releaseOwner(slot.value, RuntimeValueOwnerRootKind::Slot);
     }
   }
 
@@ -835,9 +1035,9 @@ public:
       if (!expression.type.has_value() ||
           !expression.type->mvmType.has_value())
         fault("literal has no ordinary value type");
-      return ExecValue::value(
+      return ExecValue::value(publishEvaluator(
           store_.mintScalar(*expression.type->mvmType,
-                            expression.literalPayload));
+                            expression.literalPayload)));
     case ReferencePreparedExpression::Kind::Unit:
       return ExecValue::unit();
     case ReferencePreparedExpression::Kind::StringLiteral:
@@ -853,15 +1053,18 @@ public:
         const auto value =
             store_.mintString(*expression.type->mvmType,
                               expression.stringPayload);
+        publishOwner(value, RuntimeValueOwnerRootKind::Evaluator);
         const auto error = ledger_.establish(value, kTemporaryCarrier);
         if (error.has_value())
           fault("String temporary cleanup establishment failed: " + *error);
+        establishCleanupPin(value);
         return ExecValue::value(value);
       }
     case ReferencePreparedExpression::Kind::Read: {
       const auto &source = slot(frame, expression.readSlot);
       if (!source.present())
         fault("prepared binding read of an empty slot");
+      beginBorrow(source.value, RuntimeValueBorrowPinKind::SourceRead);
       return ExecValue::value(source.value, expression.readSlot);
     }
     case ReferencePreparedExpression::Kind::Unary: {
@@ -880,8 +1083,10 @@ public:
       if (!expression.type.has_value() ||
           !expression.type->mvmType.has_value())
         fault("unary expression has no ordinary value type");
-      return ExecValue::value(
+      const auto value = publishEvaluator(
           store_.mintScalar(*expression.type->mvmType, result));
+      finishEvaluationUse(operand);
+      return ExecValue::value(value);
     }
     case ReferencePreparedExpression::Kind::Binary:
       return executeBinary(expression, frame);
@@ -895,16 +1100,17 @@ public:
       return executeApprox(expression, frame);
     case ReferencePreparedExpression::Kind::TypeObservation: {
       const auto observed = observeTypeState(expression, frame);
-      return ExecValue::value(store_.mintTypeInfo(observed));
+      return ExecValue::value(
+          publishEvaluator(store_.mintTypeInfo(observed)));
     }
     case ReferencePreparedExpression::Kind::TypePredicate: {
       const auto observed = observeTypeState(expression, frame);
       if (!expression.typePattern.has_value())
         fault("prepared istype() expression has no static pattern");
-      return ExecValue::value(store_.mintScalar(
+      return ExecValue::value(publishEvaluator(store_.mintScalar(
           semantics::BuiltinTypeKind::Bool,
           RuntimeScalarPayload::boolean(semantics::matchesObservedType(
-              observed, *expression.typePattern))));
+              observed, *expression.typePattern)))));
     }
     case ReferencePreparedExpression::Kind::Call:
       return executeCall(expression, frame);
@@ -935,10 +1141,15 @@ public:
     if (!observedSlot.present())
       return semantics::ObservedType::unclarified(
           *expression.observationDomain);
+    beginBorrow(observedSlot.value,
+                RuntimeValueBorrowPinKind::TemporaryAccess);
     const auto *type = store_.typeOf(observedSlot.value);
     if (type == nullptr || !semantics::isExactClassDomainMember(*type))
       fault("type observation slot contradicts its declared domain");
-    return semantics::ObservedType::concreteType(*type);
+    const auto observed = semantics::ObservedType::concreteType(*type);
+    endBorrow(observedSlot.value,
+              RuntimeValueBorrowPinKind::TemporaryAccess);
+    return observed;
   }
 
   // The ONE frozen scalar-arithmetic authority shared by Binary
@@ -999,7 +1210,7 @@ public:
         *construction.semanticClass != *expression.type->mvmType)
       fault("exact sqrt runtime classification contradicts the static "
             "construction authority");
-    return ExecValue::value(*construction.instance);
+    return ExecValue::value(publishEvaluator(*construction.instance));
 #else
     (void)expression;
     fault("exact sqrt construction is not available in this build");
@@ -1074,7 +1285,8 @@ public:
             "algebraic backend");
 #endif
     }
-    const auto value = store_.mintScalar(*expression.type->mvmType, result);
+    const auto value = publishEvaluator(
+        store_.mintScalar(*expression.type->mvmType, result));
     consumeEvaluationTemporary(argument);
     return ExecValue::value(value);
   }
@@ -1105,9 +1317,11 @@ public:
     assembled += expression.stringSegments.back();
     const auto value = store_.mintString(*expression.type->mvmType,
                                          std::move(assembled));
+    publishOwner(value, RuntimeValueOwnerRootKind::Evaluator);
     const auto error = ledger_.establish(value, kTemporaryCarrier);
     if (error.has_value())
       fault("interpolated String cleanup establishment failed: " + *error);
+    establishCleanupPin(value);
     return ExecValue::value(value);
   }
 
@@ -1186,6 +1400,8 @@ public:
           *construction.semanticClass != verdict.ordinaryType())
         fault("exact runtime classification contradicts the static "
               "operation authority");
+      publishOwner(*construction.instance,
+                   RuntimeValueOwnerRootKind::Evaluator);
       // The exact operand temporaries are consumed by the operation;
       // discharge them at this death point (binding reads are untouched
       // by consumeEvaluationTemporary's sourceSlot guard).
@@ -1198,6 +1414,7 @@ public:
         !commit.instance.has_value() || !commit.branch.has_value())
       fault("exact fork evidence contradicts the static operation "
             "authority");
+    publishOwner(*commit.instance, RuntimeValueOwnerRootKind::Evaluator);
     consumeEvaluationTemporary(lhs);
     consumeEvaluationTemporary(rhs);
     auto result = ExecValue::value(*commit.instance);
@@ -1215,8 +1432,10 @@ public:
     if (lhs.isResultOutcome())
       return lhs;
     const auto rhs = executeExpression(*expression.binaryRhs, frame);
-    if (rhs.isResultOutcome())
+    if (rhs.isResultOutcome()) {
+      finishEvaluationUse(lhs);
       return rhs;
+    }
 #if defined(DUALJ_EXACT_ALGEBRAIC_BACKEND)
     // Exact classification-class arithmetic (N1.4-I): exact operands
     // take the exact path validated against the prepared static
@@ -1294,41 +1513,57 @@ public:
     }
     if (!expression.type.has_value())
       fault("binary expression has no ordinary result type");
-    return ExecValue::value(
-        store_.mintScalar(expression.type->kind ==
-                                  semantics::FunctionResultValueTypeKind::Unit
-                              ? semantics::SemanticType::builtin(
-                                    semantics::BuiltinTypeKind::Bool)
-                              : *expression.type->mvmType,
-                          result));
+    const auto value = publishEvaluator(store_.mintScalar(
+        expression.type->kind ==
+                semantics::FunctionResultValueTypeKind::Unit
+            ? semantics::SemanticType::builtin(
+                  semantics::BuiltinTypeKind::Bool)
+            : *expression.type->mvmType,
+        result));
+    finishEvaluationUse(lhs);
+    finishEvaluationUse(rhs);
+    return ExecValue::value(value);
   }
 
   [[nodiscard]] ExecValue
   executeConstruct(const ReferencePreparedExpression &expression,
                    ReferenceFrame &frame) {
+    const auto checkpoint = rootAccounting_
+                                ? rootAccounting_->mintCheckpoint()
+                                : 0;
     std::vector<RuntimeValueInstanceId> children;
+    std::vector<ExecValue> adoptedEvaluations;
     children.reserve(expression.constructFields.size());
     for (const auto &field : expression.constructFields) {
       const auto value = executeExpression(*field, frame);
-      if (value.isResultOutcome())
+      if (value.isResultOutcome()) {
+        for (const auto &adopted : adoptedEvaluations)
+          finishEvaluationUse(adopted);
+        if (rootAccounting_) {
+          rootAccounting_->abandonUnpublishedAfter(checkpoint);
+          checkRootAccounting();
+        }
         return value;
+      }
       if (field->kind == ReferencePreparedExpression::Kind::Read) {
         // Binding-source field of a Copy-semantic struct: deep copy.
-        const auto copy = store_.copyValue(value.id);
+        const auto copy = copyUnpublished(value.id);
         if (!copy.has_value())
           fault("construction field copy failed");
         children.push_back(*copy);
         trace(ReferenceTraceEventKind::Copy, copy->value(), value.id.value());
+        finishEvaluationUse(value);
       } else {
         children.push_back(value.id);
+        adoptedEvaluations.push_back(value);
       }
     }
     if (!expression.type.has_value() ||
         !expression.type->mvmType.has_value())
       fault("construction has no ordinary result type");
-    return ExecValue::value(
+    return ExecValue::value(publishEvaluator(
         store_.mintAggregate(*expression.type->mvmType,
-                             std::move(children)));
+                             std::move(children))));
   }
 
   [[nodiscard]] ExecValue
@@ -1347,10 +1582,12 @@ public:
     // Frozen S2: a COPY-terminal field read produces an independent
     // runtime value according to the field type. MOVE-semantic terminal
     // fields never reach the runtime (preparation fails closed).
-    const auto copy = store_.copyValue(current);
+    const auto copy = copyUnpublished(current);
     if (!copy.has_value())
       fault("terminal field copy failed");
     trace(ReferenceTraceEventKind::Copy, copy->value(), current.value());
+    publishOwner(*copy, RuntimeValueOwnerRootKind::Evaluator);
+    finishEvaluationUse(base);
     return ExecValue::value(*copy);
   }
 
@@ -1455,6 +1692,11 @@ public:
       const auto &prepared = expression.callArguments[i];
       const auto &value = arguments[i];
       if (parameter.ownership == semantics::BoundaryOwnership::CallerRetains) {
+        if (value.sourceSlot.has_value())
+          transferBorrow(value.id, RuntimeValueBorrowPinKind::SourceRead,
+                         RuntimeValueBorrowPinKind::BorrowedSlot);
+        else
+          beginBorrow(value.id, RuntimeValueBorrowPinKind::BorrowedSlot);
         slot(frame, parameter.slot) = ReferenceRuntimeSlot{
             ReferenceRuntimeSlot::State::PresentBorrowed, value.id};
         continue;
@@ -1465,6 +1707,9 @@ public:
         if (!source.present() || source.value != value.id)
           fault("AFRESH contradiction: prepared direct-source authority is "
                 "invalid at the call boundary");
+        endBorrow(value.id, RuntimeValueBorrowPinKind::SourceRead);
+        transferOwner(value.id, RuntimeValueOwnerRootKind::Slot,
+                      RuntimeValueOwnerRootKind::Slot);
         source.state = ReferenceRuntimeSlot::State::Empty;
         source.value = RuntimeValueInstanceId{0};
         trace(ReferenceTraceEventKind::Consume, value.id.value(),
@@ -1479,8 +1724,11 @@ public:
                                parameter.slot);
           if (error.has_value())
             fault("cleanup ledger transfer failed: " + *error);
+          transferCleanupPin(value.id);
         }
       } else {
+        transferOwner(value.id, RuntimeValueOwnerRootKind::Evaluator,
+                      RuntimeValueOwnerRootKind::Slot);
         trace(ReferenceTraceEventKind::Consume, value.id.value(),
               kTemporaryCarrier, parameter.slot);
         // A cleanup-bearing evaluation temporary is already owned by the
@@ -1496,6 +1744,7 @@ public:
               ledger_.transfer(value.id, kTemporaryCarrier, parameter.slot);
           if (error.has_value())
             fault("cleanup ledger transfer failed: " + *error);
+          transferCleanupPin(value.id);
         }
       }
       slot(frame, parameter.slot) = ReferenceRuntimeSlot{
@@ -1519,6 +1768,9 @@ public:
     ExecValue returned = frame.stagedUnit
                              ? ExecValue::unit()
                              : ExecValue::value(frame.staging.value);
+    if (!returned.isUnit)
+      transferOwner(returned.id, RuntimeValueOwnerRootKind::Staging,
+                    RuntimeValueOwnerRootKind::Evaluator);
     const bool nontrivial = callee->resultAlternatives.size() != 1 ||
                             callee->resultAlternatives.front().role !=
                                 semantics::FunctionResultAlternativeRole::Normal;
@@ -1588,10 +1840,12 @@ public:
     if (!typeSemantics.has_value())
       fault("outgoing result transport semantics are unavailable");
     if (typeSemantics->assignmentMode == semantics::AssignmentMode::Copy) {
-      const auto copied = store_.copyValue(value.id);
+      const auto copied = copyUnpublished(value.id);
       if (!copied.has_value())
         fault("outgoing result copy staging failed");
       trace(ReferenceTraceEventKind::Copy, copied->value(), value.id.value());
+      finishEvaluationUse(value);
+      publishOwner(*copied, RuntimeValueOwnerRootKind::Staging);
       value.id = *copied;
       value.sourceSlot.reset();
     } else {
@@ -1599,6 +1853,9 @@ public:
         auto &source = slot(frame, *value.sourceSlot);
         if (!source.present() || source.value != value.id)
           fault("outgoing Move payload source is no longer current");
+        endBorrow(value.id, RuntimeValueBorrowPinKind::SourceRead);
+        transferOwner(value.id, RuntimeValueOwnerRootKind::Slot,
+                      RuntimeValueOwnerRootKind::Staging);
         source.state = ReferenceRuntimeSlot::State::Empty;
         source.value = RuntimeValueInstanceId{0};
         const auto *duty = ledger_.find(value.id);
@@ -1608,7 +1865,11 @@ public:
               value.id, *value.sourceSlot, kTemporaryCarrier);
           if (error.has_value())
             fault("outgoing result cleanup transfer failed: " + *error);
+          transferCleanupPin(value.id);
         }
+      } else {
+        transferOwner(value.id, RuntimeValueOwnerRootKind::Evaluator,
+                      RuntimeValueOwnerRootKind::Staging);
       }
       const auto *duty = ledger_.find(value.id);
       if (typeSemantics->requiresCleanup &&
@@ -1616,6 +1877,7 @@ public:
         const auto error = ledger_.establish(value.id, kTemporaryCarrier);
         if (error.has_value())
           fault("outgoing result cleanup establishment failed: " + *error);
+        establishCleanupPin(value.id);
       }
     }
     frame.staging = ReferenceRuntimeSlot{
@@ -1649,8 +1911,8 @@ public:
             mintValidatedArgument(argument.fields[i], field.type, nested)
                 .id);
       }
-      return ExecValue::value(
-          store_.mintAggregate(expected, std::move(children)));
+      return ExecValue::value(publishEvaluator(
+          store_.mintAggregate(expected, std::move(children))));
     }
     const auto builtin = expected.asBuiltin();
     if (!builtin.has_value())
@@ -1659,23 +1921,23 @@ public:
     case semantics::BuiltinTypeKind::Int64:
       if (argument.kind != ReferenceValidatedArgument::Kind::Int64)
         fault("direct invocation argument is not an Int64 value");
-      return ExecValue::value(store_.mintScalar(
-          expected, RuntimeScalarPayload::int64(argument.int64Value)));
+      return ExecValue::value(publishEvaluator(store_.mintScalar(
+          expected, RuntimeScalarPayload::int64(argument.int64Value))));
     case semantics::BuiltinTypeKind::Float64:
       if (argument.kind != ReferenceValidatedArgument::Kind::Float64)
         fault("direct invocation argument is not a Float64 value");
-      return ExecValue::value(store_.mintScalar(
-          expected, RuntimeScalarPayload::float64(argument.float64Value)));
+      return ExecValue::value(publishEvaluator(store_.mintScalar(
+          expected, RuntimeScalarPayload::float64(argument.float64Value))));
     case semantics::BuiltinTypeKind::Float32:
       if (argument.kind != ReferenceValidatedArgument::Kind::Float32)
         fault("direct invocation argument is not a Float32 value");
-      return ExecValue::value(store_.mintScalar(
-          expected, RuntimeScalarPayload::float32(argument.float32Value)));
+      return ExecValue::value(publishEvaluator(store_.mintScalar(
+          expected, RuntimeScalarPayload::float32(argument.float32Value))));
     case semantics::BuiltinTypeKind::Bool:
       if (argument.kind != ReferenceValidatedArgument::Kind::Bool)
         fault("direct invocation argument is not a Bool value");
-      return ExecValue::value(store_.mintScalar(
-          expected, RuntimeScalarPayload::boolean(argument.boolValue)));
+      return ExecValue::value(publishEvaluator(store_.mintScalar(
+          expected, RuntimeScalarPayload::boolean(argument.boolValue))));
     // String v0: the TEST-ONLY direct-invocation seam has no validated
     // String argument form in v0; product execution passes Strings only
     // through prepared host bindings (println) and normal Move flows.
@@ -1737,10 +1999,30 @@ public:
   }
 
 private:
+  void notifyRootAccounting(
+      const RuntimeValueRootAccountingSnapshot &snapshot) const {
+    if (!controls_.rootAccountingObserver)
+      return;
+    try {
+      controls_.rootAccountingObserver(snapshot);
+    } catch (...) {
+      // Research observation is deliberately non-authoritative and cannot
+      // change the source execution outcome.
+    }
+  }
+
+  void checkRootAccounting() const {
+    if (rootAccounting_ && !rootAccounting_->consistent())
+      fault("RM-R1 root accounting invariant failed: " +
+            rootAccounting_->error());
+  }
+
   const ReferenceProgramPreparation &preparation_;
   const ReferenceExecutionControls &controls_;
   RuntimeValueStore store_;
   ReferenceCleanupLedger ledger_;
+  std::optional<RuntimeValueRootAccounting> rootAccounting_;
+  bool rootAccountingFinished_ = false;
   std::vector<ReferenceTraceEvent> trace_;
   std::uint64_t steps_ = 0;
 };
@@ -1860,6 +2142,7 @@ ReferenceExecutionResult executeReferenceProgram(
     // TEST-ONLY final introspection: the engine is still alive here, so
     // the observer sees the true post-cleanup live state.
     engine.observeFinalState();
+    engine.finishRootAccounting();
     return engine.finish(ReferenceExecutionOutcome::normal());
   } catch (const EngineFaultError &error) {
     return ReferenceExecutionResult{
@@ -1899,6 +2182,7 @@ ReferenceInvocationResult invokeValidatedCallable(
     ReferenceExecutionEngine engine{preparation, controls};
     ReferenceFrame frame;
     frame.slots.resize(callable->slotCount);
+    std::vector<RuntimeValueInstanceId> retainedBoundaryArguments;
     for (std::size_t i = 0; i < callable->parameters.size(); ++i) {
       const auto &parameter = callable->parameters[i];
       const ReferencePreparedStruct *structure = nullptr;
@@ -1907,6 +2191,15 @@ ReferenceInvocationResult invokeValidatedCallable(
       const auto value =
           engine.mintValidatedArgument(arguments[i], parameter.type,
                                        structure);
+      if (parameter.ownership ==
+          semantics::BoundaryOwnership::OwnershipTransferred) {
+        engine.transferOwner(value.id, RuntimeValueOwnerRootKind::Evaluator,
+                             RuntimeValueOwnerRootKind::Slot);
+      } else {
+        engine.beginBorrow(value.id,
+                           RuntimeValueBorrowPinKind::BorrowedSlot);
+        retainedBoundaryArguments.push_back(value.id);
+      }
       frame.slots[parameter.slot] =
           ReferenceRuntimeSlot{parameter.ownership ==
                                        semantics::BoundaryOwnership::
@@ -1932,14 +2225,21 @@ ReferenceInvocationResult invokeValidatedCallable(
     engine.trace(ReferenceTraceEventKind::CallExit, 0, 0, 0,
                  callable->symbol.value());
     auto value = engine.snapshotResult(frame, *callable);
-    if (!frame.stagedUnit)
+    if (!frame.stagedUnit) {
+      engine.transferOwner(frame.staging.value,
+                           RuntimeValueOwnerRootKind::Staging,
+                           RuntimeValueOwnerRootKind::Evaluator);
       engine.consumeTemporaryOutcome(
           ExecValue::value(frame.staging.value));
+    }
+    for (const auto retained : retainedBoundaryArguments)
+      engine.releaseOwner(retained, RuntimeValueOwnerRootKind::Evaluator);
     if (!engine.ledgerEmpty())
       return ReferenceInvocationResult{
           ReferenceExecutionOutcome::engineFault(
               "cleanup ledger non-empty after invocation"),
           std::nullopt, {}};
+    engine.finishRootAccounting();
     const bool nontrivial = callable->resultAlternatives.size() != 1 ||
                             callable->resultAlternatives.front().role !=
                                 semantics::FunctionResultAlternativeRole::Normal;

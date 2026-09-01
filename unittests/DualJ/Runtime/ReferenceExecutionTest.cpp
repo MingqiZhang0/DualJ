@@ -155,7 +155,9 @@ invoke(const ReferenceProgramPreparation &preparation,
        CallableSymbolId callable,
        std::initializer_list<ReferenceValidatedArgument> arguments = {},
        const ReferenceExecutionControls &controls = {}) {
-  return invokeValidatedCallable(preparation, callable, arguments, controls);
+  auto verified = controls;
+  verified.rootAccountingEnabled = true;
+  return invokeValidatedCallable(preparation, callable, arguments, verified);
 }
 
 [[nodiscard]] std::optional<std::int64_t>
@@ -165,7 +167,10 @@ intResult(const ReferenceProgramPreparation &preparation,
   std::vector<ReferenceValidatedArgument> values;
   for (const auto argument : arguments)
     values.push_back(ReferenceValidatedArgument::int64(argument));
-  const auto result = invokeValidatedCallable(preparation, callable, values);
+  ReferenceExecutionControls controls;
+  controls.rootAccountingEnabled = true;
+  const auto result =
+      invokeValidatedCallable(preparation, callable, values, controls);
   if (!result.isNormal() || !result.value ||
       result.value->kind != ReferenceValidatedArgument::Kind::Int64)
     return std::nullopt;
@@ -204,6 +209,7 @@ struct HostedRun {
   ReferenceExecutionControls controls;
   controls.maxSteps = 100000;
   controls.traceEnabled = true;
+  controls.rootAccountingEnabled = true;
   auto execution = readiness.ready()
                        ? executeReferenceProgram(preparation,
                                                  *readiness.certificate,
@@ -1403,6 +1409,126 @@ end
   return true;
 }
 
+bool rootAccountingStressCertificates() {
+  constexpr std::string_view source = R"duj(
+struct Pair
+    Int64 first
+    Int64 second
+end
+function choose(Bool error) -> Int64 ? Bool!
+    if error
+        false
+    else
+        7
+    end
+end
+function partial(Bool error, Int64 seed) -> Pair ? Bool!
+    Pair(first=seed, second=try choose(error))
+end
+function bounded(Int64 limit) -> Int64
+    i = 0
+    sum = 0
+    while i < limit
+        local = (i + 1) * 2
+        if local > 10
+            sum = sum + local
+        end
+        i = i + 1
+    end
+    sum
+end
+function main() -> Unit
+end
+)duj";
+  const auto analysis = analyze(source);
+  expect(analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
+  const auto preparation = prepareReferenceProgram(analysis);
+  const auto bounded = symbol(analysis, "bounded");
+  const auto partial = symbol(analysis, "partial");
+  expect(bounded.has_value() && partial.has_value());
+  if (!bounded || !partial)
+    return false;
+
+  const auto run = [&](std::int64_t iterations, bool trace) {
+    std::optional<RuntimeValueRootAccountingSnapshot> final;
+    ReferenceExecutionControls controls;
+    controls.traceEnabled = trace;
+    controls.rootAccountingEnabled = true;
+    controls.rootAccountingObserver =
+        [&](const RuntimeValueRootAccountingSnapshot &snapshot) {
+          final = snapshot;
+        };
+    auto result = invokeValidatedCallable(
+        preparation, *bounded,
+        {ReferenceValidatedArgument::int64(iterations)}, controls);
+    expect(result.isNormal());
+    expect(final.has_value());
+    if (final) {
+      expect(final->consistent);
+      expect(final->totalMinted == final->retainedStoreEntries);
+      expect(final->currentOwnerRoots == 0);
+      expect(final->currentBorrowPins == 0);
+      expect(final->currentAggregateEdges == 0);
+      expect(final->transitiveAddressableValueInstances == 0);
+      expect(final->currentOrphanMintedValues == 0);
+    }
+    return std::pair{std::move(result), std::move(final)};
+  };
+
+  const auto [shortRun, shortAccounting] = run(32, false);
+  const auto [longRun, longAccounting] = run(4096, true);
+  expect(shortAccounting && longAccounting);
+  if (shortAccounting && longAccounting) {
+    expect(longAccounting->totalMinted > shortAccounting->totalMinted * 100);
+    expect(longAccounting->highWaterOwnerRoots ==
+           shortAccounting->highWaterOwnerRoots);
+    expect(longAccounting->highWaterAddressableValues ==
+           shortAccounting->highWaterAddressableValues);
+    expect(longAccounting->highWaterAddressableValues < 16);
+  }
+  expect(shortRun.trace.empty());
+  expect(!longRun.trace.empty());
+
+  std::optional<RuntimeValueRootAccountingSnapshot> unwind;
+  ReferenceExecutionControls budget;
+  budget.maxSteps = 10;
+  budget.rootAccountingEnabled = true;
+  budget.rootAccountingObserver =
+      [&](const RuntimeValueRootAccountingSnapshot &snapshot) {
+        unwind = snapshot;
+      };
+  const auto exhausted = invokeValidatedCallable(
+      preparation, *bounded, {ReferenceValidatedArgument::int64(4096)},
+      budget);
+  expect(exhausted.outcome.kind ==
+         ReferenceExecutionOutcomeKind::ResourceExhaustion);
+  expect(unwind && unwind->consistent);
+  expect(unwind && unwind->unwindRetiredValues != 0);
+  expect(unwind && unwind->transitiveAddressableValueInstances == 0);
+
+  std::optional<RuntimeValueRootAccountingSnapshot> partialAccounting;
+  ReferenceExecutionControls partialControls;
+  partialControls.rootAccountingEnabled = true;
+  partialControls.rootAccountingObserver =
+      [&](const RuntimeValueRootAccountingSnapshot &snapshot) {
+        partialAccounting = snapshot;
+      };
+  const auto partialResult = invokeValidatedCallable(
+      preparation, *partial,
+      {ReferenceValidatedArgument::boolean(true),
+       ReferenceValidatedArgument::int64(7)},
+      partialControls);
+  expect(partialResult.isNormal());
+  expect(partialResult.alternative &&
+         partialResult.alternative->role ==
+             FunctionResultAlternativeRole::Error);
+  expect(partialAccounting && partialAccounting->consistent);
+  expect(partialAccounting && partialAccounting->partialFailureValues == 1);
+  expect(partialAccounting &&
+         partialAccounting->transitiveAddressableValueInstances == 0);
+  return true;
+}
+
 } // namespace
 
 int main() {
@@ -1418,6 +1544,7 @@ int main() {
   budgetOutcomes();
   deterministicExecution();
   readinessEntryAndNestedCallable();
+  rootAccountingStressCertificates();
 
   // The historical suite reported 207.  The regenerated suite may grow but
   // is not allowed to shrink silently below that audited floor.

@@ -5,10 +5,12 @@
 #include "DualJ/Semantics/TypeObservation.h"
 #include "DualJ/Runtime/ExactAlgebraicValue.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <variant>
 #include <vector>
@@ -138,12 +140,54 @@ struct RuntimeTypeInfoPayload {
   semantics::ObservedType observed;
 };
 
+// TEST/RESEARCH-ONLY population observation. These counters describe the
+// physical contents of RuntimeValueStore; they are never semantic authority
+// and deliberately do not claim that a retained payload is runtime-live.
+// RM-R0 uses the distinction to measure execution-history retention before a
+// liveness/reclamation architecture exists.
+struct RuntimeValueStorePopulation {
+  std::uint64_t totalMintedIdentities = 0;
+  std::size_t retainedStoreEntries = 0;
+  std::size_t retainedScalarEntries = 0;
+  std::size_t retainedAggregateEntries = 0;
+  std::size_t retainedStringEntries = 0;
+  std::size_t retainedTypeInfoEntries = 0;
+  std::size_t retainedExactRealEntries = 0;
+  std::size_t releasedTombstones = 0;
+  std::size_t aggregateChildEdges = 0;
+};
+
+enum class RuntimeStoredValueKind : std::uint8_t {
+  Scalar,
+  Aggregate,
+  String,
+  TypeInfo,
+  ExactReal,
+};
+
+// RESEARCH-ONLY mint observation seam. The store remains the sole minting
+// authority and this observer cannot affect lookup, payload, identity, or
+// retention. It is absent in default execution. RM-R1 uses it to place every
+// successful mint into shadow MintedUnpublished state before the executor
+// publishes an owning carrier or an aggregate edge.
+class RuntimeValueStoreResearchObserver {
+public:
+  virtual ~RuntimeValueStoreResearchObserver() = default;
+  virtual void valueMinted(
+      RuntimeValueInstanceId value, RuntimeStoredValueKind kind,
+      std::span<const RuntimeValueInstanceId> aggregateChildren) = 0;
+};
+
 class RuntimeValueStore {
 public:
   RuntimeValueStore() = default;
 
   RuntimeValueStore(const RuntimeValueStore &) = delete;
   RuntimeValueStore &operator=(const RuntimeValueStore &) = delete;
+
+  void setResearchObserver(RuntimeValueStoreResearchObserver *observer) {
+    researchObserver_ = observer;
+  }
 
   [[nodiscard]] RuntimeValueInstanceId
   mintScalar(semantics::SemanticType type, RuntimeScalarPayload payload);
@@ -222,6 +266,8 @@ public:
   }
   [[nodiscard]] bool payloadReleased(RuntimeValueInstanceId value) const;
 
+  [[nodiscard]] RuntimeValueStorePopulation populationSnapshot() const;
+
   [[nodiscard]] const semantics::SemanticType *
   typeOf(RuntimeValueInstanceId value) const;
 
@@ -288,6 +334,7 @@ private:
 
   std::uint64_t nextId_ = 1;
   std::map<std::uint64_t, StoredValue> values_;
+  RuntimeValueStoreResearchObserver *researchObserver_ = nullptr;
 };
 
 } // namespace dualj::runtime

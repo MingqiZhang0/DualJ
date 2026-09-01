@@ -10,6 +10,8 @@ RuntimeValueStore::mintScalar(semantics::SemanticType type,
   const RuntimeValueInstanceId id{nextId_++};
   values_.emplace(id.value(),
                   StoredValue{type, payload});
+  if (researchObserver_ != nullptr)
+    researchObserver_->valueMinted(id, RuntimeStoredValueKind::Scalar, {});
   return id;
 }
 
@@ -22,6 +24,11 @@ RuntimeValueStore::mintAggregate(
       id.value(),
       StoredValue{type, std::make_shared<const RuntimeAggregateValue>(
                             RuntimeAggregateValue{type, std::move(children)})});
+  if (researchObserver_ != nullptr) {
+    const auto *published = aggregate(id);
+    researchObserver_->valueMinted(id, RuntimeStoredValueKind::Aggregate,
+                                   published->children);
+  }
   return id;
 }
 
@@ -55,6 +62,8 @@ RuntimeValueStore::mintString(semantics::SemanticType type, std::string bytes) {
       id.value(),
       StoredValue{type, std::make_shared<const RuntimeStringPayload>(
                             RuntimeStringPayload{std::move(bytes)})});
+  if (researchObserver_ != nullptr)
+    researchObserver_->valueMinted(id, RuntimeStoredValueKind::String, {});
   return id;
 }
 
@@ -77,6 +86,8 @@ RuntimeValueStore::mintTypeInfo(semantics::ObservedType observed) {
       StoredValue{semantics::SemanticType::builtin(
                       semantics::BuiltinTypeKind::TypeInfo),
                   RuntimeTypeInfoPayload{observed}});
+  if (researchObserver_ != nullptr)
+    researchObserver_->valueMinted(id, RuntimeStoredValueKind::TypeInfo, {});
   return id;
 }
 
@@ -111,6 +122,8 @@ std::optional<RuntimeValueInstanceId> RuntimeValueStore::mintExactReal(
     return std::nullopt;
   const RuntimeValueInstanceId id{nextId_++};
   values_.emplace(id.value(), StoredValue{type, std::move(payload)});
+  if (researchObserver_ != nullptr)
+    researchObserver_->valueMinted(id, RuntimeStoredValueKind::ExactReal, {});
   return id;
 }
 
@@ -169,6 +182,38 @@ bool RuntimeValueStore::payloadReleased(RuntimeValueInstanceId value) const {
   return std::holds_alternative<std::monostate>(found->second.payload);
 }
 
+RuntimeValueStorePopulation RuntimeValueStore::populationSnapshot() const {
+  RuntimeValueStorePopulation result;
+  result.totalMintedIdentities = nextId_ - 1;
+  result.retainedStoreEntries = values_.size();
+  for (const auto &[id, stored] : values_) {
+    (void)id;
+    if (std::holds_alternative<std::monostate>(stored.payload)) {
+      ++result.releasedTombstones;
+    } else if (std::holds_alternative<RuntimeScalarPayload>(stored.payload)) {
+      ++result.retainedScalarEntries;
+    } else if (const auto *aggregate =
+                   std::get_if<std::shared_ptr<const RuntimeAggregateValue>>(
+                       &stored.payload)) {
+      ++result.retainedAggregateEntries;
+      if (*aggregate != nullptr)
+        result.aggregateChildEdges += (*aggregate)->children.size();
+    } else if (std::holds_alternative<
+                   std::shared_ptr<const RuntimeStringPayload>>(
+                   stored.payload)) {
+      ++result.retainedStringEntries;
+    } else if (std::holds_alternative<RuntimeTypeInfoPayload>(
+                   stored.payload)) {
+      ++result.retainedTypeInfoEntries;
+    } else if (std::holds_alternative<
+                   std::shared_ptr<const RuntimeExactRealPayload>>(
+                   stored.payload)) {
+      ++result.retainedExactRealEntries;
+    }
+  }
+  return result;
+}
+
 const semantics::SemanticType *
 RuntimeValueStore::typeOf(RuntimeValueInstanceId value) const {
   const auto found = values_.find(value.value());
@@ -214,6 +259,9 @@ RuntimeValueStore::copyValueRecursive(RuntimeValueInstanceId source) {
   if (exactPayload != nullptr && *exactPayload != nullptr) {
     const RuntimeValueInstanceId id{nextId_++};
     values_.emplace(id.value(), StoredValue{stored.type, *exactPayload});
+    if (researchObserver_ != nullptr)
+      researchObserver_->valueMinted(id, RuntimeStoredValueKind::ExactReal,
+                                     {});
     return id;
   }
   const auto *aggregatePayload =
