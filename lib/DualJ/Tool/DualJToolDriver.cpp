@@ -345,22 +345,7 @@ DualJToolReport runDualJFile(const std::string &path,
   // readiness are deliberately outside this boundary. The .duj program
   // cannot observe the timer: it is host instrumentation around the
   // engine, never engine state.
-  // RM-R1 RESEARCH-ONLY hook. This is deliberately undocumented CLI
-  // surface and must be removed before a production freeze; the supported
-  // seam is ReferenceExecutionControls. Shadow accounting is default-off.
-  const bool rmR1RootAccountingReport = [] {
-    const char *requested = std::getenv("DUALJ_RM_R1_ROOT_ACCOUNTING");
-    return requested != nullptr && std::string_view(requested) == "1";
-  }();
-  std::optional<RuntimeValueRootAccountingSnapshot> rmR1Accounting;
-  ReferenceExecutionControls controls;
-  if (rmR1RootAccountingReport) {
-    controls.rootAccountingEnabled = true;
-    controls.rootAccountingObserver =
-        [&](const RuntimeValueRootAccountingSnapshot &snapshot) {
-          rmR1Accounting = snapshot;
-        };
-  }
+  const ReferenceExecutionControls controls;
   const auto executionStart = std::chrono::steady_clock::now();
   const auto execution = executeReferenceProgram(
       preparation, *readiness.certificate, controls);
@@ -376,47 +361,6 @@ DualJToolReport runDualJFile(const std::string &path,
           executionElapsed);
   const auto totalRunNanoseconds =
       std::chrono::duration_cast<std::chrono::nanoseconds>(totalRunElapsed);
-
-  if (rmR1Accounting.has_value()) {
-    const auto &accounting = *rmR1Accounting;
-    std::cout.flush();
-    std::cerr << "dualj-rm-r1-root-accounting: total_minted="
-              << accounting.totalMinted
-              << " retained_entries=" << accounting.retainedStoreEntries
-              << " high_water_retained_entries="
-              << accounting.highWaterRetainedStoreEntries
-              << " owner_roots=" << accounting.currentOwnerRoots
-              << " evaluator_roots=" << accounting.currentEvaluatorRoots
-              << " slot_owner_roots=" << accounting.currentSlotOwnerRoots
-              << " staging_roots=" << accounting.currentStagingRoots
-              << " borrow_pins=" << accounting.currentBorrowPins
-              << " cleanup_pins=" << accounting.currentCleanupPins
-              << " aggregate_edges=" << accounting.currentAggregateEdges
-              << " rooted_values=" << accounting.currentRootedValueInstances
-              << " addressable_values="
-              << accounting.transitiveAddressableValueInstances
-              << " orphan_minted=" << accounting.currentOrphanMintedValues
-              << " high_water_owner_roots="
-              << accounting.highWaterOwnerRoots
-              << " high_water_borrow_pins="
-              << accounting.highWaterBorrowPins
-              << " high_water_aggregate_edges="
-              << accounting.highWaterAggregateEdges
-              << " high_water_addressable_values="
-              << accounting.highWaterAddressableValues
-              << " active_cleanup_duties="
-              << accounting.activeCleanupDuties
-              << " atomic_owner_transfers="
-              << accounting.atomicOwnerTransfers
-              << " partial_failure_values="
-              << accounting.partialFailureValues
-              << " unwind_retired_values="
-              << accounting.unwindRetiredValues
-              << " consistent=" << (accounting.consistent ? 1 : 0);
-    if (!accounting.error.empty())
-      std::cerr << " error=" << accounting.error;
-    std::cerr << '\n';
-  }
 
   DualJToolReport report;
   // etu=<unit> is presentation only: the SAME measured duration is

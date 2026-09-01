@@ -40,8 +40,8 @@ namespace dualj::runtime {
 //   Rational  -> exactPresentation() canonical p/q   (backend-ON only)
 //   Irrational-> exactPresentation() exact form      (backend-ON only)
 //
-// Everything else — Float64, VectorFloat64, nominal aggregates, released
-// payload tombstones, unknown identities, and (backend-OFF) exact types
+// Everything else — Float64, VectorFloat64, nominal aggregates, retired
+// (erased) identities, unknown identities, and (backend-OFF) exact types
 // that cannot exist at runtime — is NOT printable: std::nullopt,
 // fail-closed. There is no fallback rendering and no approximation.
 [[nodiscard]] std::optional<std::string>

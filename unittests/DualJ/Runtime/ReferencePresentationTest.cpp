@@ -22,8 +22,8 @@ using namespace dualj::semantics;
 // never releases, never approximates. PRESENTATION != APPROXIMATION:
 // exact values render through the DualJ-owned exactPresentation() —
 // never a decimal. The fail-closed domain (VectorFloat64,
-// nominal aggregates, released tombstones, unknown identities) yields
-// std::nullopt, never a fallback spelling.
+// nominal aggregates, retired (erased) identities, unknown identities)
+// yields std::nullopt, never a fallback spelling.
 
 namespace {
 

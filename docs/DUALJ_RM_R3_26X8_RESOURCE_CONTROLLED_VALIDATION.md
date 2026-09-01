@@ -1,5 +1,11 @@
 # DUALJ RM-R3 — 26x8 Resource-Controlled Validation
 
+> **Addendum (RM-R4, 2026-09-01):** the `DUALJ_RM_R1_ROOT_ACCOUNTING`
+> environment hook used for the measurements below was REMOVED in RM-R4
+> with campaign closure; the C++ shadow seam remains test-only. The
+> measured evidence is unaffected. See
+> `DUALJ_RUNTIME_MEMORY_CAMPAIGN_CLOSURE.md`.
+
 Status: FINAL
 Date: 2026-09-01
 Campaign: Runtime Memory (RM-R0 -> RM-R1 -> RM-R2 -> RM-R3)

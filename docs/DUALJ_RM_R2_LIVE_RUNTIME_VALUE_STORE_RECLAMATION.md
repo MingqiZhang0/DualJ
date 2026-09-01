@@ -1,5 +1,12 @@
 # DUALJ RM-R2 — Live RuntimeValueStore Reclamation
 
+> **Addendum (RM-R4, 2026-09-01):** the `DUALJ_RM_R1_ROOT_ACCOUNTING`
+> environment hook referenced below was REMOVED in RM-R4 with campaign
+> closure; the C++ shadow seam (`ReferenceExecutionControls::
+> rootAccountingEnabled` / `rootAccountingObserver`) remains test-only.
+> All other content is current. See
+> `DUALJ_RUNTIME_MEMORY_CAMPAIGN_CLOSURE.md`.
+
 Status: FINAL
 Date: 2026-09-01
 Campaign: Runtime Memory (RM-R0 retention research -> RM-R1 shadow root

@@ -1,5 +1,14 @@
 # RM-R0 — Runtime Value Retention and Reclamation Architecture Research
 
+> **Historical record (RM-R4, 2026-09-01):** this document is preserved as
+> the campaign's original retention research. Its descriptions of the
+> pre-RM-R2 representation (execution-wide historical StoredValue
+> retention, payload tombstones) describe a store that no longer exists:
+> RM-R2 replaced it with live-store reclamation (O(L) retained
+> population, no tombstones). Measured pre-RM-R2 evidence below remains
+> valid as historical measurement, not as current behavior. See
+> `DUALJ_RUNTIME_MEMORY_CAMPAIGN_CLOSURE.md`.
+
 Status: **COMPLETE (research gate)**  
 Date: 2026-09-01  
 Verdict: **HOLD** on reclamation implementation  

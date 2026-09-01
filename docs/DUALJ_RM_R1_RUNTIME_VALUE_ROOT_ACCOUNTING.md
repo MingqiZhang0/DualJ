@@ -1,5 +1,14 @@
 # DualJ RM-R1 — Runtime Value Root Accounting
 
+> **Historical record (RM-R4, 2026-09-01):** this document is preserved as
+> the campaign's shadow-accounting verification record. Statements that no
+> production reclamation exists, that the store retains execution history,
+> and the `DUALJ_RM_R1_ROOT_ACCOUNTING` CLI hook describe the state at
+> RM-R1 time: RM-R2 implemented live-store reclamation, and RM-R4 removed
+> the environment hook (the C++ shadow seam remains test-only). Measured
+> evidence below remains valid for its era. See
+> `DUALJ_RUNTIME_MEMORY_CAMPAIGN_CLOSURE.md`.
+
 Status: RM-R1 verification gate complete; no RuntimeValueStore reclamation is
 enabled by this work.
 

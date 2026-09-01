@@ -74,8 +74,8 @@ presentRuntimeValue(const RuntimeValueStore &store,
     return scalar->boolValue ? std::string("true") : std::string("false");
   }
   case semantics::BuiltinTypeKind::String: {
-    // String values present as their own bytes verbatim. A released
-    // tombstone has no payload: fail closed.
+    // String values present as their own bytes verbatim. A retired
+    // (erased) identity has no store entry at all: fail closed.
     const auto *text = store.string(value);
     if (text == nullptr)
       return std::nullopt;
