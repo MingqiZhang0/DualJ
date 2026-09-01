@@ -484,11 +484,11 @@ int main() {
 
   // -----------------------------------------------------------------
   // D4: reassignment / ownership / cleanup stress. Exact classes are
-  // {Copy, no-cleanup}: every overwrite retires the old store reference
-  // exactly once (releaseExactRealPayload fails CLOSED on a double
-  // release, so execution Normal is itself the no-double-release
-  // certificate), the ledger never carries a duty for them, and the
-  // payload reference of every retired identity is dropped.
+  // {Copy, no-cleanup}: every overwrite retires the old production entry
+  // exactly once (retireOwnedTree fails CLOSED on a double retirement,
+  // so execution Normal is itself the no-double-retirement certificate),
+  // the ledger never carries a duty for them, and the payload reference
+  // of every retired identity is dropped with its entry.
   // -----------------------------------------------------------------
 
   // CERT-D4-1: repeated class crossings Q -> I -> Q -> ... including
@@ -496,7 +496,7 @@ int main() {
   // active class follows store.typeOf(current value) at the end.
   // Phase 2 re-runs the identical deterministic program and proves
   // through the TEST-ONLY store hook that EVERY identity ever
-  // committed into the slot had its payload reference released
+  // committed into the slot has left the live production store
   // (retired exactly once + frame teardown retired the last) - no
   // leaked ownership obligation, no stale ValueInstance in the slot.
   constexpr std::string_view kCrossingSource =
@@ -548,10 +548,13 @@ int main() {
         kCrossingSource,
         [&](const RuntimeValueStore &store,
             const ReferenceCleanupLedger &) {
+          // RM-R2: a retired identity keeps NO production store entry;
+          // absence from the live store is the retirement evidence (the
+          // ids came from this same run's BindingEstablished trace).
           for (const auto id : committedIds)
             retirementHolds =
                 retirementHolds &&
-                store.payloadReleased(RuntimeValueInstanceId{id});
+                !store.contains(RuntimeValueInstanceId{id});
         });
     ok &= expect(run.execution.isNormal());
     ok &= expect(!committedIds.empty() && retirementHolds);

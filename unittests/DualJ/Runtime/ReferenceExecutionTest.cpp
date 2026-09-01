@@ -1465,7 +1465,10 @@ end
     expect(final.has_value());
     if (final) {
       expect(final->consistent);
-      expect(final->totalMinted == final->retainedStoreEntries);
+      // RM-R2: the retained production store tracks the live set and is
+      // EMPTY at normal completion; mint history is monotonic issuance.
+      expect(final->retainedStoreEntries == 0);
+      expect(final->totalMinted > 0);
       expect(final->currentOwnerRoots == 0);
       expect(final->currentBorrowPins == 0);
       expect(final->currentAggregateEdges == 0);
@@ -1485,6 +1488,13 @@ end
     expect(longAccounting->highWaterAddressableValues ==
            shortAccounting->highWaterAddressableValues);
     expect(longAccounting->highWaterAddressableValues < 16);
+    // RM-R2 bounded-population certificate: iteration count scales mint
+    // history 100x, but the retained production high water is identical
+    // and bounded by the frame working set.
+    expect(longAccounting->highWaterRetainedStoreEntries ==
+           shortAccounting->highWaterRetainedStoreEntries);
+    expect(longAccounting->highWaterRetainedStoreEntries < 16);
+    expect(longAccounting->retainedStoreEntries == 0);
   }
   expect(shortRun.trace.empty());
   expect(!longRun.trace.empty());
@@ -1526,6 +1536,89 @@ end
   expect(partialAccounting && partialAccounting->partialFailureValues == 1);
   expect(partialAccounting &&
          partialAccounting->transitiveAddressableValueInstances == 0);
+  // RM-R2 transactional rollback: the partially minted construction
+  // prefix left NO production entries behind.
+  expect(partialAccounting && partialAccounting->retainedStoreEntries == 0);
+  return true;
+}
+
+// RM-R2 live-store reclamation certificates: across the everyday death
+// points (scalar temporaries, unary/binary chains, condition temporaries,
+// assignment overwrite, frame/loop-local teardown, staged/discarded
+// results, nested aggregate recursive retirement, aggregate fresh Copy,
+// Copy/Move self-assignment, while initializer), the retained production
+// population tracks the bounded live working set and normal completion
+// leaves an EMPTY store, while monotonic mint history grows.
+bool liveStoreReclamationCertificates() {
+  constexpr std::string_view source = R"duj(
+struct Pair
+    Int64 first
+    Int64 second
+end
+struct Nested
+    Pair inner
+    Int64 tag
+end
+function churn(Int64 rounds) -> Int64
+    i = 0
+    acc = 0
+    while i < rounds
+        tmp = -(-(i + 1) * 2 + 3)
+        if tmp > 4
+            acc = acc + tmp
+        end
+        p = Pair(first=i, second=acc)
+        n = Nested(inner=p, tag=tmp)
+        q = n
+        r = q
+        acc = acc + r.inner.second - n.tag
+        i += 1
+    end
+    acc
+end
+function main() -> Unit
+end
+)duj";
+  const auto analysis = analyze(source);
+  expect(analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
+  const auto preparation = prepareReferenceProgram(analysis);
+  const auto churn = symbol(analysis, "churn");
+  expect(churn.has_value());
+  if (!churn)
+    return false;
+
+  const auto run = [&](std::int64_t rounds) {
+    std::optional<RuntimeValueRootAccountingSnapshot> final;
+    ReferenceExecutionControls controls;
+    controls.rootAccountingEnabled = true;
+    controls.rootAccountingObserver =
+        [&](const RuntimeValueRootAccountingSnapshot &snapshot) {
+          final = snapshot;
+        };
+    auto result = invokeValidatedCallable(
+        preparation, *churn, {ReferenceValidatedArgument::int64(rounds)},
+        controls);
+    expect(result.isNormal());
+    expect(final.has_value() && final->consistent);
+    return final;
+  };
+
+  const auto small = run(4);
+  const auto large = run(4096);
+  expect(small.has_value() && large.has_value());
+  if (small && large) {
+    // Mint history scales with rounds; the addressable live high water
+    // and the retained production high water do not.
+    expect(large->totalMinted > small->totalMinted * 100);
+    expect(large->highWaterAddressableValues ==
+           small->highWaterAddressableValues);
+    expect(large->highWaterRetainedStoreEntries ==
+           small->highWaterRetainedStoreEntries);
+    expect(large->highWaterRetainedStoreEntries < 32);
+    expect(large->retainedStoreEntries == 0);
+    expect(large->currentAggregateEdges == 0);
+    expect(large->currentOrphanMintedValues == 0);
+  }
   return true;
 }
 
@@ -1545,6 +1638,7 @@ int main() {
   deterministicExecution();
   readinessEntryAndNestedCallable();
   rootAccountingStressCertificates();
+  liveStoreReclamationCertificates();
 
   // The historical suite reported 207.  The regenerated suite may grow but
   // is not allowed to shrink silently below that audited floor.

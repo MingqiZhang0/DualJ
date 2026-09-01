@@ -31,6 +31,10 @@ enum class RuntimeValueBorrowPinKind : std::uint8_t {
 struct RuntimeValueRootAccountingSnapshot {
   std::uint64_t totalMinted = 0;
   std::size_t retainedStoreEntries = 0;
+  // RM-R2: production live-store high water. Post-reclamation this must
+  // track the addressable live working set (bounded), while totalMinted
+  // keeps growing with execution history.
+  std::size_t highWaterRetainedStoreEntries = 0;
 
   std::size_t currentOwnerRoots = 0;
   std::size_t currentEvaluatorRoots = 0;
@@ -160,6 +164,7 @@ private:
   std::uint64_t atomicOwnerTransfers_ = 0;
   std::uint64_t partialFailureValues_ = 0;
   std::uint64_t unwindRetiredValues_ = 0;
+  bool unwindClosed_ = false;
   std::string error_;
 };
 

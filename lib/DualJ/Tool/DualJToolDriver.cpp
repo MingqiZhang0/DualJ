@@ -383,6 +383,8 @@ DualJToolReport runDualJFile(const std::string &path,
     std::cerr << "dualj-rm-r1-root-accounting: total_minted="
               << accounting.totalMinted
               << " retained_entries=" << accounting.retainedStoreEntries
+              << " high_water_retained_entries="
+              << accounting.highWaterRetainedStoreEntries
               << " owner_roots=" << accounting.currentOwnerRoots
               << " evaluator_roots=" << accounting.currentEvaluatorRoots
               << " slot_owner_roots=" << accounting.currentSlotOwnerRoots

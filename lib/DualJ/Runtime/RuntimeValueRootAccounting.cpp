@@ -389,6 +389,7 @@ void RuntimeValueRootAccounting::abandonUnpublishedAfter(
 
 void RuntimeValueRootAccounting::closeExecutionUnwind() {
   ++transitionCount_;
+  unwindClosed_ = true;
   unwindRetiredValues_ += active_.size();
   active_.clear();
   currentOwnerRoots_ = 0;
@@ -469,6 +470,7 @@ RuntimeValueRootAccountingSnapshot RuntimeValueRootAccounting::snapshot(
   RuntimeValueRootAccountingSnapshot result;
   result.totalMinted = totalMinted_;
   result.retainedStoreEntries = store.retainedStoreEntries;
+  result.highWaterRetainedStoreEntries = store.highWaterRetainedStoreEntries;
   result.currentOwnerRoots = currentOwnerRoots_;
   result.currentEvaluatorRoots =
       ownerRootsByKind_[ownerIndex(RuntimeValueOwnerRootKind::Evaluator)];
@@ -496,6 +498,17 @@ RuntimeValueRootAccountingSnapshot RuntimeValueRootAccounting::snapshot(
   std::string graphError;
   if (result.error.empty() && totalMinted_ != store.totalMintedIdentities)
     result.error = "shadow total_minted disagrees with RuntimeValueStore";
+  // RM-R2: production retention must equal the addressable live set plus
+  // bounded unpublished transaction state -- never execution history.
+  // Whole-engine unwind teardown (closeExecutionUnwind) is a different
+  // mechanism: the shadow domain is already closed while the production
+  // store still holds the mid-flight entries its own destructor is
+  // about to release, so the census cross-check does not apply there.
+  if (result.error.empty() && !unwindClosed_ &&
+      store.retainedStoreEntries !=
+          currentAddressableValues_ + currentOrphans_)
+    result.error = "retained store entries disagree with shadow "
+                   "addressable/unpublished census";
   if (result.error.empty() && currentCleanupPins_ != activeCleanupDuties)
     result.error = "cleanup pins disagree with active cleanup duties";
   if (result.error.empty() && !verifyGraph(graphError))

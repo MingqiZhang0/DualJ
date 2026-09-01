@@ -61,7 +61,7 @@ bool scalarStore() {
   expect(population.retainedStoreEntries == 2);
   expect(population.retainedScalarEntries == 2);
   expect(population.retainedAggregateEntries == 0);
-  expect(population.releasedTombstones == 0);
+  expect(population.highWaterRetainedStoreEntries == 2);
 
   // Copy of an unknown identity never fabricates a value.
   expect(!store.copyValue(RuntimeValueInstanceId{999}).has_value());
@@ -76,12 +76,15 @@ bool aggregateCopyFreshness() {
   const auto x = store.mintScalar(int64Type, RuntimeScalarPayload::int64(1));
   const auto y = store.mintScalar(int64Type, RuntimeScalarPayload::int64(2));
   const auto parent = store.mintAggregate(nominal, {x, y});
-  const auto *aggregate = store.aggregate(parent);
+  expect(parent.has_value());
+  if (!parent)
+    return false;
+  const auto *aggregate = store.aggregate(*parent);
   expect(aggregate != nullptr && aggregate->children.size() == 2);
   expect(aggregate->children[0] == x && aggregate->children[1] == y);
 
-  const auto copy = store.copyValue(parent);
-  expect(copy.has_value() && *copy != parent); // fresh parent
+  const auto copy = store.copyValue(*parent);
+  expect(copy.has_value() && *copy != *parent); // fresh parent
   const auto *copied = store.aggregate(*copy);
   expect(copied != nullptr && copied->children.size() == 2);
   expect(copied->children[0] != x); // recursively fresh children
@@ -89,7 +92,7 @@ bool aggregateCopyFreshness() {
   expect(store.scalar(copied->children[0])->int64Value == 1);
   expect(store.scalar(copied->children[1])->int64Value == 2);
   // Source graph untouched.
-  expect(store.aggregate(parent)->children[0] == x);
+  expect(store.aggregate(*parent)->children[0] == x);
   const auto population = store.populationSnapshot();
   expect(population.totalMintedIdentities == 6);
   expect(population.retainedStoreEntries == 6);
@@ -104,15 +107,85 @@ bool nestedAggregateCopy() {
   const auto nominal = int64Type;
   const auto leaf = store.mintScalar(int64Type, RuntimeScalarPayload::int64(7));
   const auto inner = store.mintAggregate(nominal, {leaf});
-  const auto outer = store.mintAggregate(nominal, {inner});
-  const auto copy = store.copyValue(outer);
-  expect(copy.has_value() && *copy != outer);
+  expect(inner.has_value());
+  if (!inner)
+    return false;
+  const auto outer = store.mintAggregate(nominal, {*inner});
+  expect(outer.has_value());
+  if (!outer)
+    return false;
+  const auto copy = store.copyValue(*outer);
+  expect(copy.has_value() && *copy != *outer);
   const auto *outerCopy = store.aggregate(*copy);
   expect(outerCopy != nullptr && outerCopy->children.size() == 1);
   const auto *innerCopy = store.aggregate(outerCopy->children[0]);
-  expect(innerCopy != nullptr && innerCopy != store.aggregate(inner));
+  expect(innerCopy != nullptr && innerCopy != store.aggregate(*inner));
   expect(innerCopy->children[0] != leaf);
   expect(store.scalar(innerCopy->children[0])->int64Value == 7);
+  return true;
+}
+
+// ---------------------------------------------------------------------
+// RM-R2 live-store reclamation: the retirement authority erases dead
+// production entries (recursively for exclusive aggregate trees), the
+// store population tracks the LIVE working set instead of mint history,
+// and monotonic ids are never reused.
+// ---------------------------------------------------------------------
+
+bool scalarRetirement() {
+  RuntimeValueStore store;
+  const auto a = store.mintScalar(int64Type, RuntimeScalarPayload::int64(42));
+  expect(store.transitionOwnership(a, RuntimeValueOwnershipKind::Unpublished,
+                                   RuntimeValueOwnershipKind::Slot));
+  // Churn: 5000 mint/retire cycles keep the retained population bounded
+  // by the live set while total minted grows with history.
+  for (int i = 0; i < 5000; ++i) {
+    const auto temp =
+        store.mintScalar(int64Type, RuntimeScalarPayload::int64(i));
+    expect(store.transitionOwnership(
+        temp, RuntimeValueOwnershipKind::Unpublished,
+        RuntimeValueOwnershipKind::Evaluator));
+    expect(store.retireOwnedTree(temp, RuntimeValueOwnershipKind::Evaluator));
+    expect(!store.contains(temp));
+  }
+  const auto population = store.populationSnapshot();
+  expect(population.totalMintedIdentities == 5001);
+  expect(population.retainedStoreEntries == 1); // only the slot value
+  expect(population.highWaterRetainedStoreEntries == 2);
+  expect(store.totalMintedIdentities() == 5001);
+  expect(store.retireOwnedTree(a, RuntimeValueOwnershipKind::Slot));
+  expect(store.populationSnapshot().retainedStoreEntries == 0);
+  return true;
+}
+
+bool nestedAggregateRecursiveRetirement() {
+  RuntimeValueStore store;
+  const auto nominal = int64Type;
+  const auto leaf = store.mintScalar(int64Type, RuntimeScalarPayload::int64(7));
+  const auto inner = store.mintAggregate(nominal, {leaf});
+  expect(inner.has_value());
+  if (!inner)
+    return false;
+  const auto outer = store.mintAggregate(nominal, {*inner});
+  expect(outer.has_value());
+  if (!outer)
+    return false;
+  expect(store.transitionOwnership(*outer,
+                                   RuntimeValueOwnershipKind::Unpublished,
+                                   RuntimeValueOwnershipKind::Slot));
+  // Retiring the parent recursively retires the exclusive child tree.
+  expect(store.retireOwnedTree(*outer, RuntimeValueOwnershipKind::Slot));
+  expect(!store.contains(*outer) && !store.contains(*inner) &&
+         !store.contains(leaf));
+  const auto population = store.populationSnapshot();
+  expect(population.retainedStoreEntries == 0);
+  expect(population.totalMintedIdentities == 3);
+  expect(population.highWaterRetainedStoreEntries == 3);
+  // A child can never outlive or be adopted past its parent edge:
+  // the erased child id fails lookup and is never reused.
+  expect(store.aggregate(*inner) == nullptr);
+  const auto fresh = store.mintScalar(int64Type, RuntimeScalarPayload::int64(0));
+  expect(fresh.value() == 4);
   return true;
 }
 
@@ -178,6 +251,8 @@ int main() {
   ok &= scalarStore();
   ok &= aggregateCopyFreshness();
   ok &= nestedAggregateCopy();
+  ok &= scalarRetirement();
+  ok &= nestedAggregateRecursiveRetirement();
   ok &= ledgerInvariants();
   ok &= ledgerMultiValue();
   if (ok && failureCount == 0)

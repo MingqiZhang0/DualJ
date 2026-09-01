@@ -153,14 +153,18 @@ int main() {
     std::setlocale(LC_ALL, "C");
   }
 
-  // Fail-closed domain: unknown identities and released tombstones have
-  // no presentation.
+  // Fail-closed domain: unknown identities and retired (erased) entries
+  // have no presentation.
   {
     expect(!presentRuntimeValue(store, RuntimeValueInstanceId(999999))
                 .has_value());
 
     const auto doomed = store.mintString(stringType, "gone");
-    expect(store.releaseDynamicPayload(doomed));
+    expect(store.transitionOwnership(doomed,
+                                     RuntimeValueOwnershipKind::Unpublished,
+                                     RuntimeValueOwnershipKind::Evaluator));
+    expect(store.retireOwnedTree(doomed,
+                                 RuntimeValueOwnershipKind::Evaluator));
     expect(!presentRuntimeValue(store, doomed).has_value());
 
     // A scalar payload whose kind disagrees with the declared type is an

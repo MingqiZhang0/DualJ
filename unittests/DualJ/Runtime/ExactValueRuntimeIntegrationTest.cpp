@@ -176,10 +176,15 @@ int main() {
     expect(store.typeOf(*b) != nullptr &&
            *store.typeOf(*b) == *store.typeOf(*a.instance));
 
-    // 3 (§19). Releasing the source drops only ITS payload reference;
-    // the copy stays fully valid and the shared payload stays alive.
-    expect(store.releaseDynamicPayload(*a.instance));
-    expect(store.payloadReleased(*a.instance));
+    // 3 (§19). Retiring the source erases only ITS store entry (one
+    // shared_ptr payload reference); the copy stays fully valid and the
+    // shared payload stays alive.
+    expect(store.transitionOwnership(*a.instance,
+                                     RuntimeValueOwnershipKind::Unpublished,
+                                     RuntimeValueOwnershipKind::Evaluator));
+    expect(store.retireOwnedTree(*a.instance,
+                                 RuntimeValueOwnershipKind::Evaluator));
+    expect(!store.contains(*a.instance));
     expect(store.exactReal(*b) != nullptr);
     expect(asAlgebraic(store.exactReal(*b))
                ->value()
@@ -280,20 +285,20 @@ int main() {
   }
 
   // -----------------------------------------------------------------
-  // N1.3.1 RUNTIME-LIFETIME CLOSURE. Dead exact payloads are reclaimed
-  // at runtime-death points — NOT at store teardown. The reclamation
-  // primitive exercised here (releaseExactRealPayload) is the SAME one
-  // the executor invokes at its real death points (temporary discharge
-  // in consumeTemporaryOutcome, slot retirement in retireSlotIfPresent,
-  // frame teardown in retireFrameObligations); source-level exact
-  // execution does not exist yet, so the store-level discipline is
-  // proven with the executor's own primitive.
+  // RM-R2 RUNTIME-LIFETIME CLOSURE. Dead exact values are reclaimed at
+  // runtime-death points — NOT at store teardown. The reclamation
+  // primitive exercised here (retireOwnedTree) is the SAME one the
+  // executor invokes at its real death points (temporary discharge in
+  // consumeTemporaryOutcome, slot retirement in retireSlotIfPresent,
+  // frame teardown in retireFrameObligations); erasing one identity's
+  // entry drops only that identity's shared immutable payload reference.
   // -----------------------------------------------------------------
 
-  // Bounded dead-temporary churn: 5000 create/consume cycles keep the
-  // live payload count bounded by the actual live set (0 here), not by
-  // the total historical value count. The identity tombstones stay in
-  // the store; only the expensive payloads are reclaimed.
+  // Bounded dead-temporary churn: 5000 construct/retire cycles keep the
+  // live payload count AND the retained production store population
+  // bounded by the actual live set (0 here), not by the total historical
+  // value count. Dead entries are erased; only monotonic id issuance
+  // remembers history.
   {
     RuntimeValueStore store;
     expect(ExactAlgebraicPayload::liveInstanceCount() == 0);
@@ -303,26 +308,30 @@ int main() {
                      .multiply(ExactAlgebraicValue::sqrtOfUnsigned(3)));
       expect(temp.status == ExactValueConstructionStatus::Constructed);
       expect(ExactAlgebraicPayload::liveInstanceCount() == 1);
-      // The value is provably dead (temporary consumed): reclaim NOW.
-      expect(store.releaseExactRealPayload(*temp.instance));
+      // The value is provably dead (temporary consumed): retire NOW.
+      expect(store.transitionOwnership(
+          *temp.instance, RuntimeValueOwnershipKind::Unpublished,
+          RuntimeValueOwnershipKind::Evaluator));
+      expect(store.retireOwnedTree(*temp.instance,
+                                   RuntimeValueOwnershipKind::Evaluator));
       expect(ExactAlgebraicPayload::liveInstanceCount() == 0);
-      // Tombstone laws: identity retained, type retained, payload gone,
-      // double release fails closed.
-      expect(store.contains(*temp.instance));
-      expect(store.typeOf(*temp.instance) != nullptr &&
-             *store.typeOf(*temp.instance) ==
-                 SemanticType::builtin(BuiltinTypeKind::Irrational));
+      // Reclamation laws: the entry is gone, lookup fails closed, double
+      // retirement fails closed, and the id is never reused.
+      expect(!store.contains(*temp.instance));
+      expect(store.typeOf(*temp.instance) == nullptr);
       expect(store.exactReal(*temp.instance) == nullptr);
-      expect(store.payloadReleased(*temp.instance));
-      expect(!store.releaseExactRealPayload(*temp.instance));
+      expect(!store.retireOwnedTree(*temp.instance,
+                                    RuntimeValueOwnershipKind::Evaluator));
     }
     expect(ExactAlgebraicPayload::liveInstanceCount() == 0);
+    expect(store.totalMintedIdentities() == 5000);
+    expect(store.populationSnapshot().retainedStoreEntries == 0);
+    expect(store.populationSnapshot().highWaterRetainedStoreEntries == 1);
   }
 
   // Shared-payload survival across reclamation: A and Copy(A) share one
-  // immutable payload. Reclaiming A's reference keeps B fully valid;
-  // reclaiming B's (the last live reference) finalizes the payload
-  // EXACTLY once.
+  // immutable payload. Retiring A's entry keeps B fully valid; retiring
+  // B's (the last live reference) finalizes the payload EXACTLY once.
   {
     RuntimeValueStore store;
     const auto a = constructExactRealValue(
@@ -331,7 +340,11 @@ int main() {
     const auto b = store.copyValue(*a.instance);
     expect(b.has_value());
     expect(ExactAlgebraicPayload::liveInstanceCount() == 1);
-    expect(store.releaseExactRealPayload(*a.instance));
+    expect(store.transitionOwnership(*a.instance,
+                                     RuntimeValueOwnershipKind::Unpublished,
+                                     RuntimeValueOwnershipKind::Evaluator));
+    expect(store.retireOwnedTree(*a.instance,
+                                 RuntimeValueOwnershipKind::Evaluator));
     // B is fully usable: identity, type, exact payload, mathematics.
     expect(store.exactReal(*b) != nullptr);
     expect(asAlgebraic(store.exactReal(*b))
@@ -339,10 +352,14 @@ int main() {
                .mathematicallyEquals(
                    ExactAlgebraicValue::sqrtOfUnsigned(2)));
     expect(ExactAlgebraicPayload::liveInstanceCount() == 1);
-    expect(store.releaseExactRealPayload(*b));
+    expect(store.transitionOwnership(*b,
+                                     RuntimeValueOwnershipKind::Unpublished,
+                                     RuntimeValueOwnershipKind::Evaluator));
+    expect(store.retireOwnedTree(*b, RuntimeValueOwnershipKind::Evaluator));
     expect(ExactAlgebraicPayload::liveInstanceCount() == 0);
-    expect(!store.releaseExactRealPayload(*b));
+    expect(!store.retireOwnedTree(*b, RuntimeValueOwnershipKind::Evaluator));
     expect(ExactAlgebraicPayload::liveInstanceCount() == 0);
+    expect(store.populationSnapshot().retainedStoreEntries == 0);
   }
 
   expect(ExactAlgebraicPayload::liveInstanceCount() == 0);

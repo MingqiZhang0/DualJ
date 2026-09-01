@@ -39,10 +39,16 @@ namespace dualj::runtime {
 // transfer: the SAME identity, a different carrier -- implemented by the
 // executor slots, never by this store.
 //
-// The store is per-execution and immutable once populated: identities are
-// minted monotonically, payloads are never mutated, and aggregates are
-// shared-const. This is a reference engine: no layout, no ABI, no
-// allocation strategy is frozen here.
+// RM-R2 live-store reclamation: the store holds CURRENTLY ADDRESSABLE
+// live RuntimeValueInstances plus narrowly bounded unpublished
+// transaction state -- NOT the execution-wide mint history. Identities
+// are still minted monotonically and are never reused (nextId_ never
+// moves backwards), payloads are never mutated, and aggregates are
+// shared-const exclusive trees. A dead value's production entry is
+// erased through the retirement authority below; the historical fact
+// that an id once existed requires no retained store node. This is a
+// reference engine: no layout, no ABI, no allocation strategy is frozen
+// here.
 // ---------------------------------------------------------------------
 
 struct RuntimeValueInstanceIdTag;
@@ -140,20 +146,37 @@ struct RuntimeTypeInfoPayload {
   semantics::ObservedType observed;
 };
 
+// RM-R2 production ownership state of one live store entry. This is the
+// smallest production encoding of the RM-R1-proven lifetime transitions:
+// every entry is either unpublished transaction state, rooted by exactly
+// one carrier (Evaluator/Slot/Staging), or exclusively owned by one
+// aggregate parent edge. Borrows and cleanup duties are NOT ownership and
+// are tracked elsewhere (shadow verification / cleanup ledger); they never
+// appear here. AggregateChild entries are retired only through their
+// parent's recursive retirement.
+enum class RuntimeValueOwnershipKind : std::uint8_t {
+  Unpublished,
+  Evaluator,
+  Slot,
+  Staging,
+  AggregateChild,
+};
+
 // TEST/RESEARCH-ONLY population observation. These counters describe the
-// physical contents of RuntimeValueStore; they are never semantic authority
-// and deliberately do not claim that a retained payload is runtime-live.
-// RM-R0 uses the distinction to measure execution-history retention before a
-// liveness/reclamation architecture exists.
+// physical contents of RuntimeValueStore; they are never semantic
+// authority. Post-RM-R2 the store holds live addressable entries plus
+// bounded unpublished transaction state, so retainedStoreEntries tracks
+// the live working set while totalMintedIdentities keeps growing
+// monotonically with execution history.
 struct RuntimeValueStorePopulation {
   std::uint64_t totalMintedIdentities = 0;
   std::size_t retainedStoreEntries = 0;
+  std::size_t highWaterRetainedStoreEntries = 0;
   std::size_t retainedScalarEntries = 0;
   std::size_t retainedAggregateEntries = 0;
   std::size_t retainedStringEntries = 0;
   std::size_t retainedTypeInfoEntries = 0;
   std::size_t retainedExactRealEntries = 0;
-  std::size_t releasedTombstones = 0;
   std::size_t aggregateChildEdges = 0;
 };
 
@@ -192,7 +215,15 @@ public:
   [[nodiscard]] RuntimeValueInstanceId
   mintScalar(semantics::SemanticType type, RuntimeScalarPayload payload);
 
-  [[nodiscard]] RuntimeValueInstanceId
+  // RM-R2 exclusive-tree enforcement at the live-store mutation boundary.
+  // A parent may adopt a child only if the child exists, is not the
+  // parent itself, occurs exactly once in the child list, has no existing
+  // aggregate parent, and is currently transferable (Unpublished or
+  // Evaluation-owned). Because the parent identity is freshly minted,
+  // these facts also exclude cycles. Any violation fails closed with
+  // std::nullopt and mutates nothing; successful adoption atomically
+  // re-roots every child as AggregateChild of the new parent.
+  [[nodiscard]] std::optional<RuntimeValueInstanceId>
   mintAggregate(semantics::SemanticType type,
                 std::vector<RuntimeValueInstanceId> children);
 
@@ -227,44 +258,59 @@ public:
   [[nodiscard]] const RuntimeExactRealPayload *
   exactReal(RuntimeValueInstanceId value) const;
 
-  // Host/runtime reclamation of a DEAD exact-real payload (N1.3.1).
-  //
-  // This is NOT source cleanup: the value carries no source-visible
-  // cleanup obligation (Rational/Irrational are Copy, requiresCleanup
-  // = false). It is host memory management of an expensive immutable
-  // representation, invoked by the executor at points where the value
-  // is provably runtime-dead (temporary discharge, slot retirement,
-  // frame teardown). The identity tombstone (id + SemanticType +
-  // released state) is retained exactly as releaseDynamicPayload keeps
-  // it; only the payload REFERENCE is dropped. A shared payload stays
-  // alive through the remaining references — only the last live
-  // reference finalizes it.
-  //
-  // Returns false for unknown, already-released, or non-exact values
-  // (fail-closed; callers treat false on a live expectation as an
-  // invariant violation).
-  [[nodiscard]] bool releaseExactRealPayload(RuntimeValueInstanceId value);
-
   // -----------------------------------------------------------------
-  // Storage-lifetime closeout (String v0): dynamic payload reclamation.
+  // RM-R2 production retirement authority. ALL production store deletion
+  // passes through retireOwnedTree / rollbackUnpublishedAfter; no caller
+  // erases values_ directly. Both fail closed.
   //
-  // Releasing a value drops its DYNAMIC payload (the String bytes; the
-  // aggregate payload clears too) but KEEPS the lightweight identity
-  // tombstone: ValueInstanceId + SemanticType + released state. The
-  // identity is never re-minted and historical trace references stay
-  // valid. Called by the executor exactly once, immediately after the
-  // final cleanup obligation of the value is retired. Returns false
-  // when the value is unknown or ALREADY released (double release
-  // fails closed instead of silently passing).
-  [[nodiscard]] bool releaseDynamicPayload(RuntimeValueInstanceId value);
+  // Ownership publication/transfer mirrors the RM-R1-proven carrier
+  // transitions on the production entry: a value is published from
+  // Unpublished to exactly one carrier root and transferred atomically
+  // between carriers (a Move is an ownership transfer, never death +
+  // resurrection -- store membership is uninterrupted).
+  [[nodiscard]] bool transitionOwnership(RuntimeValueInstanceId value,
+                                         RuntimeValueOwnershipKind from,
+                                         RuntimeValueOwnershipKind to);
+
+  // Retires a dead live value whose last strong carrier root has ended:
+  // validates the entry exists (unknown/already-retired fails closed on
+  // double retirement), validates the expected carrier ownership, then
+  // recursively retires the exclusive aggregate child tree (children in
+  // post-order before the parent) and erases the production entry.
+  // nextId_ is untouched; retired ids are never reused; further lookup
+  // of the id fails. For an exact-real value only THIS identity's
+  // shared_ptr payload reference is dropped; a shared immutable payload
+  // survives through other live fresh identities.
+  [[nodiscard]] bool retireOwnedTree(RuntimeValueInstanceId value,
+                                     RuntimeValueOwnershipKind expectedOwner);
+
+  // Transactional rollback of an unpublished mint prefix after a partial
+  // failure (recursive Copy prefix, partial aggregate construction).
+  // Erases every UNPUBLISHED tree minted after the checkpoint (ids are
+  // monotonic, so transaction roots have id > checkpoint; their exclusive
+  // children retire recursively). Published carrier-owned values above
+  // the checkpoint belong to other live flows (e.g. a propagated outcome
+  // minted by a nested call) and are never rolled back. nextId_ stays
+  // advanced; rolled-back ids are never reused. Fails closed if an
+  // unpublished tree is internally inconsistent.
+  [[nodiscard]] bool rollbackUnpublishedAfter(std::uint64_t checkpoint);
+
+  // Monotonic mint observation (never decreases, never reused). This is
+  // the production evidence for tests that need total execution mint
+  // history; the live store itself stays bounded.
+  [[nodiscard]] std::uint64_t totalMintedIdentities() const {
+    return nextId_ - 1;
+  }
 
   // TEST-ONLY runtime introspection (C++ engine APIs; .duj source has
   // no access).
   [[nodiscard]] std::size_t liveStringPayloadCount() const;
+  // Live (retained) store entries. Post-RM-R2 this tracks the addressable
+  // working set, NOT execution history; use totalMintedIdentities() for
+  // monotonic mint history.
   [[nodiscard]] std::size_t retainedIdentityCount() const {
     return values_.size();
   }
-  [[nodiscard]] bool payloadReleased(RuntimeValueInstanceId value) const;
 
   [[nodiscard]] RuntimeValueStorePopulation populationSnapshot() const;
 
@@ -282,11 +328,16 @@ public:
   // Exact real values (N1.3): a Copy mints a FRESH ValueInstance identity
   // sharing the SAME immutable payload object. What is fresh is the
   // identity; what is shared is the immutable exact number. This is
-  // sound here because payloads are never mutated and the store owns
-  // every value for the whole execution: the shared payload outlives
-  // every referencing identity. Mathematical equality of payloads never
+  // sound because payloads are never mutated and each live store entry
+  // holds its own shared_ptr reference: retiring one identity drops only
+  // that reference, and the shared payload stays alive through the
+  // remaining live identities. Mathematical equality of payloads never
   // defines ValueInstance identity, and payload pointer equality is
   // never used as value identity.
+  //
+  // A failed recursive Copy (e.g. a Move-only String descendant) is
+  // transactional: every partially minted prefix entry is rolled back
+  // before std::nullopt is returned.
   [[nodiscard]] std::optional<RuntimeValueInstanceId>
   copyValue(RuntimeValueInstanceId source);
 
@@ -317,11 +368,10 @@ private:
 
   struct StoredValue {
     semantics::SemanticType type;
-    // std::monostate = RELEASED tombstone: the dynamic payload was
-  // reclaimed; only the identity (map key) + type + released state
-  // remain. Scalar payloads are value-embedded (not dynamic) and
-  // this store never releases them.
-    std::variant<std::monostate, RuntimeScalarPayload,
+    RuntimeValueOwnershipKind ownership = RuntimeValueOwnershipKind::Unpublished;
+    // Payloads are immutable for the entry's whole live membership; the
+    // entry (and with it the payload reference) is erased at retirement.
+    std::variant<RuntimeScalarPayload,
                  std::shared_ptr<const RuntimeAggregateValue>,
                  std::shared_ptr<const RuntimeStringPayload>,
                  RuntimeTypeInfoPayload,
@@ -331,8 +381,12 @@ private:
 
   std::optional<RuntimeValueInstanceId>
   copyValueRecursive(RuntimeValueInstanceId source);
+  bool retireTreeRecursive(RuntimeValueInstanceId value,
+                           RuntimeValueOwnershipKind expectedOwner);
+  void noteMinted();
 
   std::uint64_t nextId_ = 1;
+  std::size_t highWaterEntries_ = 0;
   std::map<std::uint64_t, StoredValue> values_;
   RuntimeValueStoreResearchObserver *researchObserver_ = nullptr;
 };

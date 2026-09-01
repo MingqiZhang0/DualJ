@@ -94,6 +94,22 @@ struct StepOutcome {
 constexpr std::uint64_t kTemporaryCarrier =
     std::numeric_limits<std::uint64_t>::max();
 
+// RM-R2: map an RM-R1 carrier root kind onto the production store
+// ownership state. Unpublished/AggregateChild states have no carrier root
+// kind and never pass through this mapping.
+[[nodiscard]] constexpr RuntimeValueOwnershipKind
+storeOwnership(RuntimeValueOwnerRootKind kind) {
+  switch (kind) {
+  case RuntimeValueOwnerRootKind::Evaluator:
+    return RuntimeValueOwnershipKind::Evaluator;
+  case RuntimeValueOwnerRootKind::Slot:
+    return RuntimeValueOwnershipKind::Slot;
+  case RuntimeValueOwnerRootKind::Staging:
+    return RuntimeValueOwnershipKind::Staging;
+  }
+  return RuntimeValueOwnershipKind::Unpublished; // unreachable
+}
+
 class ReferenceExecutionEngine {
 public:
   ReferenceExecutionEngine(const ReferenceProgramPreparation &preparation,
@@ -179,6 +195,12 @@ public:
   }
 
   void finishRootAccounting() {
+    // RM-R2 production invariant: normal completion leaves NO retained
+    // live-store entries -- every minted value was either retired through
+    // the retirement authority or rolled back. A leak here means a death
+    // point was missed; fail closed instead of silently retaining.
+    if (store_.size() != 0)
+      fault("RM-R2 live store is not empty at normal completion");
     if (!rootAccounting_.has_value())
       return;
     const auto report = rootAccounting_->snapshot(
@@ -208,27 +230,43 @@ public:
 
   void publishOwner(RuntimeValueInstanceId value,
                     RuntimeValueOwnerRootKind kind) {
-    if (!rootAccounting_)
-      return;
-    rootAccounting_->publishOwner(value, kind);
-    checkRootAccounting();
+    if (rootAccounting_) {
+      rootAccounting_->publishOwner(value, kind);
+      checkRootAccounting();
+    }
+    if (!store_.transitionOwnership(value,
+                                    RuntimeValueOwnershipKind::Unpublished,
+                                    storeOwnership(kind)))
+      fault("RM-R2 ownership publication invariant failed");
   }
 
   void transferOwner(RuntimeValueInstanceId value,
                      RuntimeValueOwnerRootKind from,
                      RuntimeValueOwnerRootKind to) {
-    if (!rootAccounting_)
-      return;
-    rootAccounting_->transferOwner(value, from, to);
-    checkRootAccounting();
+    if (rootAccounting_) {
+      rootAccounting_->transferOwner(value, from, to);
+      checkRootAccounting();
+    }
+    // A Move is an atomic carrier transfer of the SAME identity: store
+    // membership is uninterrupted (no erase + re-mint).
+    if (!store_.transitionOwnership(value, storeOwnership(from),
+                                    storeOwnership(to)))
+      fault("RM-R2 ownership transfer invariant failed");
   }
 
   void releaseOwner(RuntimeValueInstanceId value,
                     RuntimeValueOwnerRootKind kind) {
-    if (!rootAccounting_)
-      return;
-    rootAccounting_->releaseOwner(value, kind);
-    checkRootAccounting();
+    // Shadow verification runs FIRST: it proves there is no active borrow
+    // pin or cleanup pin on the value or its descendants before the last
+    // strong owner ends. Only then does the production retirement
+    // authority erase the live entry (recursively for aggregate trees).
+    if (rootAccounting_) {
+      rootAccounting_->releaseOwner(value, kind);
+      checkRootAccounting();
+    }
+    if (!store_.retireOwnedTree(value, storeOwnership(kind)))
+      fault("RM-R2 retirement invariant failed (unknown value, double "
+            "retirement, or wrong carrier)");
   }
 
   void beginBorrow(RuntimeValueInstanceId value,
@@ -288,6 +326,9 @@ public:
     const auto checkpoint = rootAccounting_
                                 ? rootAccounting_->mintCheckpoint()
                                 : 0;
+    // store_.copyValue is itself transactional: a failed recursive Copy
+    // rolls back the partially minted production prefix internally. The
+    // shadow model needs its own matching abandon for verification.
     const auto copy = store_.copyValue(source);
     if (!copy.has_value() && rootAccounting_) {
       rootAccounting_->abandonUnpublishedAfter(checkpoint);
@@ -344,6 +385,7 @@ public:
     frame.slots[0] =
         ReferenceRuntimeSlot{ReferenceRuntimeSlot::State::PresentOwned,
                              occupant};
+    publishOwner(occupant, RuntimeValueOwnerRootKind::Slot);
 
     // The contradictory declaration: introduces a binding into a
     // slot that is already Present with no legitimate discharge in
@@ -364,8 +406,8 @@ public:
       result.outcome = ReferenceExecutionOutcome::engineFault(error.message);
     }
     result.occupantSurvivedRejection =
-        probe.requiresCleanup && store_.liveStringPayloadCount() == 1 &&
-        !store_.payloadReleased(occupant);
+        probe.requiresCleanup && store_.contains(occupant) &&
+        store_.liveStringPayloadCount() == 1;
     // Frame teardown must still retire the untouched occupant exactly
     // once: no double release, no leaked cleanup responsibility. A
     // teardown fault here (e.g. a fail-open guard that already retired
@@ -409,15 +451,22 @@ public:
       fault("result payload type is unavailable during consumption");
     const auto semantics = semantics::intrinsicTypeSemantics(*type);
     if (!semantics.has_value() || !semantics->requiresCleanup) {
-      // N1.3.1 host reclamation (NOT source cleanup): a dead temporary
-      // carrying an exact-real payload drops its store reference HERE,
-      // at the point the value is provably runtime-dead. The identity
-      // tombstone survives; a shared payload stays alive through its
-      // remaining references. No-op for every other payload kind.
-      store_.releaseExactRealPayload(value.id);
+      // Cleanup-free value (scalar, TypeInfo, aggregate, exact real):
+      // its temporary lifetime ends HERE; finishEvaluationUse retires
+      // the production entry through the retirement authority. For an
+      // exact real, erasure drops only THIS identity's shared immutable
+      // payload reference.
       finishEvaluationUse(value);
       return;
     }
+    if (value.sourceSlot.has_value())
+      fault("cleanup-bearing value reached temporary consumption through "
+            "a binding read");
+    // Frozen cleanup order (RM-R2): the semantic cleanup duty is retired
+    // exactly once and the cleanup pin ends BEFORE the owning root ends;
+    // the production entry (and its dynamic payload) is then erased by
+    // the retirement authority inside finishEvaluationUse. A second
+    // consumption of the same identity fails closed: the entry is gone.
     const auto *duty = ledger_.find(value.id);
     if (duty != nullptr && duty->active) {
       const auto error = ledger_.retire(value.id, duty->carrierSlot);
@@ -426,8 +475,6 @@ public:
       retireCleanupPin(value.id);
     }
     trace(ReferenceTraceEventKind::Cleanup, value.id.value());
-    if (!store_.releaseDynamicPayload(value.id))
-      fault("result payload was cleaned more than once");
     finishEvaluationUse(value);
   }
 
@@ -966,17 +1013,12 @@ public:
         fault("cleanup ledger retirement failed: " + *error);
       retireCleanupPin(slot.value);
       trace(ReferenceTraceEventKind::Cleanup, slot.value.value(), slotIndex);
-      // Final-owner cleanup: reclaim the dynamic payload NOW. The
-      // identity tombstone (id + type + released state) survives; only
-      // the dynamic String bytes are released, exactly once.
-      if (!store_.releaseDynamicPayload(slot.value))
-        fault("dynamic payload double release");
-    } else {
-      // N1.3.1 host reclamation: the dead slot value's exact-real
-      // payload reference is dropped at slot retirement/overwrite.
-      // No-op for scalars and other non-exact payloads.
-      store_.releaseExactRealPayload(slot.value);
     }
+    // Final-owner retirement: the cleanup duty (if any) is already
+    // retired above; the retirement authority now erases the production
+    // entry (and with it the dynamic String bytes / this identity's
+    // exact payload reference / the exclusive aggregate child tree)
+    // exactly once.
     releaseOwner(slot.value, RuntimeValueOwnerRootKind::Slot);
     slot.state = ReferenceRuntimeSlot::State::Empty;
     slot.value = RuntimeValueInstanceId{0};
@@ -1002,12 +1044,11 @@ public:
       }
       if (slot.state != ReferenceRuntimeSlot::State::PresentOwned)
         continue;
-      // N1.3.1 host reclamation: at frame teardown every slot-resident
-      // value is dead — Copy results were staged as FRESH identities
-      // and Move results already vacated their source slot — so a
-      // slot-held exact-real payload reference is dropped now. No-op
-      // for non-exact payloads.
-      store_.releaseExactRealPayload(slot.value);
+      // Frame teardown: every slot-resident value is dead — Copy results
+      // were staged as FRESH identities and Move results already vacated
+      // their source slot. The cleanup duty (if any) retires first; the
+      // retirement authority then erases the production entry exactly
+      // once (payload reference and exclusive child tree included).
       const auto *obligation = ledger_.find(slot.value);
       if (obligation != nullptr && obligation->active) {
         const auto error = ledger_.retire(slot.value, i);
@@ -1015,8 +1056,6 @@ public:
           fault("cleanup ledger retirement failed: " + *error);
         retireCleanupPin(slot.value);
         trace(ReferenceTraceEventKind::Cleanup, slot.value.value(), i);
-        if (!store_.releaseDynamicPayload(slot.value))
-          fault("dynamic payload double release");
       }
       releaseOwner(slot.value, RuntimeValueOwnerRootKind::Slot);
     }
@@ -1531,14 +1570,22 @@ public:
     const auto checkpoint = rootAccounting_
                                 ? rootAccounting_->mintCheckpoint()
                                 : 0;
+    const auto storeCheckpoint = store_.totalMintedIdentities();
     std::vector<RuntimeValueInstanceId> children;
     std::vector<ExecValue> adoptedEvaluations;
     children.reserve(expression.constructFields.size());
     for (const auto &field : expression.constructFields) {
       const auto value = executeExpression(*field, frame);
       if (value.isResultOutcome()) {
+        // Transactional failure: discharge the adopted evaluation-owned
+        // temporaries, roll back every unpublished production prefix
+        // entry minted by this construction (deep field Copies), and
+        // abandon the matching shadow records. The source trees are
+        // unchanged and rolled-back ids are never reused.
         for (const auto &adopted : adoptedEvaluations)
           finishEvaluationUse(adopted);
+        if (!store_.rollbackUnpublishedAfter(storeCheckpoint))
+          fault("RM-R2 construction rollback reached a published value");
         if (rootAccounting_) {
           rootAccounting_->abandonUnpublishedAfter(checkpoint);
           checkRootAccounting();
@@ -1561,9 +1608,11 @@ public:
     if (!expression.type.has_value() ||
         !expression.type->mvmType.has_value())
       fault("construction has no ordinary result type");
-    return ExecValue::value(publishEvaluator(
-        store_.mintAggregate(*expression.type->mvmType,
-                             std::move(children))));
+    const auto aggregate = store_.mintAggregate(*expression.type->mvmType,
+                                                std::move(children));
+    if (!aggregate.has_value())
+      fault("aggregate construction violated the exclusive tree invariant");
+    return ExecValue::value(publishEvaluator(*aggregate));
   }
 
   [[nodiscard]] ExecValue
@@ -1911,8 +1960,12 @@ public:
             mintValidatedArgument(argument.fields[i], field.type, nested)
                 .id);
       }
-      return ExecValue::value(publishEvaluator(
-          store_.mintAggregate(expected, std::move(children))));
+      const auto aggregate =
+          store_.mintAggregate(expected, std::move(children));
+      if (!aggregate.has_value())
+        fault("direct invocation aggregate violated the exclusive tree "
+              "invariant");
+      return ExecValue::value(publishEvaluator(*aggregate));
     }
     const auto builtin = expected.asBuiltin();
     if (!builtin.has_value())

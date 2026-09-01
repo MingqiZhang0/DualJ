@@ -16,10 +16,11 @@
 // DualJ String v0 STORAGE-LIFETIME certificates (closeout). These
 // distinguish FOUR objects explicitly:
 //
-//   ValueInstance identity retention - historical ids are kept (a
-//     lightweight id+type+released tombstone may survive forever);
+//   ValueInstance identity history - monotonic mint counting only (ids
+//     are never reused); dead identities retain NO store entry post-RM-R2;
 //   dynamic payload reclamation - the String BYTES are released
-//     exactly once, at the final owner's cleanup retirement;
+//     exactly once, at the final owner's cleanup retirement, when the
+//     production entry is erased;
 //   active cleanup obligation - bounded by live duties;
 //   historical cleanup trace - event history, never erased.
 //
@@ -49,7 +50,8 @@ struct Observation {
   std::size_t liveStrings = 0;
   std::size_t activeDuties = 0;
   std::size_t ledgerEntries = 0;
-  std::size_t retainedIdentities = 0;
+  std::size_t retainedIdentities = 0; // LIVE store entries (post-RM-R2)
+  std::uint64_t totalMinted = 0;      // monotonic mint history
 };
 
 struct HostObservation {
@@ -75,7 +77,8 @@ struct ProgramRun {
                                   const ReferenceCleanupLedger &ledger) {
   return Observation{store.liveStringPayloadCount(),
                      ledger.activeCount(), ledger.entryCount(),
-                     store.retainedIdentityCount()};
+                     store.retainedIdentityCount(),
+                     store.totalMintedIdentities()};
 }
 
 [[nodiscard]] ProgramRun runProgram(std::string_view source) {
@@ -273,24 +276,34 @@ int main() {
     ok &= expect(run.observation.final.liveStrings == 0);
   }
 
-  // J: double release fails closed (store-level; the ledger-level
-  // double-retirement law is frozen-covered).
+  // J: double retirement fails closed (store-level; the ledger-level
+  // double-retirement law is frozen-covered). RM-R2: retirement erases
+  // the production entry -- there is no permanent tombstone.
   {
     RuntimeValueStore store;
     const auto value = store.mintString(
         SemanticType::builtin(BuiltinTypeKind::String), "payload");
     ok &= expect(store.liveStringPayloadCount() == 1);
-    ok &= expect(store.releaseDynamicPayload(value));
+    ok &= expect(store.transitionOwnership(
+        value, RuntimeValueOwnershipKind::Unpublished,
+        RuntimeValueOwnershipKind::Slot));
+    ok &= expect(store.retireOwnedTree(value, RuntimeValueOwnershipKind::Slot));
     ok &= expect(store.liveStringPayloadCount() == 0);
-    ok &= expect(store.payloadReleased(value));
-    ok &= expect(!store.releaseDynamicPayload(value)); // double release
-    ok &= expect(store.retainedIdentityCount() == 1);   // tombstone kept
+    ok &= expect(!store.contains(value));
+    ok &= expect(!store.retireOwnedTree(value,
+                                        RuntimeValueOwnershipKind::Slot));
+    ok &= expect(store.retainedIdentityCount() == 0); // entry erased
+    ok &= expect(store.totalMintedIdentities() == 1); // id never reused
+    const auto fresh = store.mintString(
+        SemanticType::builtin(BuiltinTypeKind::String), "next");
+    ok &= expect(fresh.value() == value.value() + 1);
   }
 
   // K: large repeated temporary-String workload: 5000 iterations x 2
-  // temporaries. Historical identity count GROWS (intentional), but
-  // live payload count stays bounded by live ownership (1 mid-loop,
-  // 0 final) and the ledger's retained tombstones stay bounded.
+  // temporaries. Monotonic mint history GROWS (intentional), but the
+  // live payload count and the retained production entries stay bounded
+  // by live ownership (1 mid-loop, 0 final), and the ledger's retained
+  // tombstones stay bounded.
   {
     auto run = runProgram(
         "function main() -> Unit\n"
@@ -309,14 +322,16 @@ int main() {
     ok &= expect(run.execution.isNormal());
     ok &= expect(run.observation.calls.size() == 1);
     // Mid-loop: exactly one live String payload (the current t),
-    // regardless of how many temporaries were already released.
+    // regardless of how many temporaries were already retired.
     ok &= expect(run.observation.calls[0].liveStrings == 1);
     ok &= expect(run.observation.calls[0].activeDuties == 1);
     ok &= expect(run.observation.sawFinal);
     ok &= expect(run.observation.final.liveStrings == 0);
     ok &= expect(run.observation.final.activeDuties == 0);
-    // Identity history is intentionally retained and grows:
-    ok &= expect(run.observation.final.retainedIdentities >= 10000);
+    // RM-R2 population split: mint history grows with iterations while
+    // the retained production store is EMPTY at normal completion.
+    ok &= expect(run.observation.final.totalMinted >= 10000);
+    ok &= expect(run.observation.final.retainedIdentities == 0);
     // Ledger metadata is bounded (active duties + retired window):
     ok &= expect(run.observation.final.ledgerEntries <=
                  ReferenceCleanupLedger::kRetiredTombstoneWindow + 1);
@@ -415,9 +430,9 @@ int main() {
   }
 
   // P: repeated borrowed String temporaries remain storage-bounded. Exactly
-  // one payload/duty is live at each host observation, final live state is
-  // empty, and retired cleanup metadata remains within the ledger tombstone
-  // window even though historical value identities keep growing.
+  // one payload/duty is live at each host observation, the final live store
+  // is empty even though monotonic mint history kept growing, and retired
+  // cleanup metadata remains within the ledger tombstone window.
   {
     auto run = runProgram(
         "function main() -> Unit\n"
@@ -440,7 +455,8 @@ int main() {
                  run.observation.calls.back().activeDuties == 1);
     ok &= expect(run.observation.final.liveStrings == 0);
     ok &= expect(run.observation.final.activeDuties == 0);
-    ok &= expect(run.observation.final.retainedIdentities >= 5000);
+    ok &= expect(run.observation.final.totalMinted >= 5000);
+    ok &= expect(run.observation.final.retainedIdentities == 0);
     ok &= expect(run.observation.final.ledgerEntries <=
                  ReferenceCleanupLedger::kRetiredTombstoneWindow + 1);
     ok &= expect(countTrace(run, ReferenceTraceEventKind::Cleanup) == 5000);
