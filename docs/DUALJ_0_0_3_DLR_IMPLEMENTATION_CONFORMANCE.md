@@ -54,7 +54,7 @@ per-area counts; totals are the sum of audited claims.
 - Partial / restricted: see "Deliberate restrictions" (all documented;
   none are contradictions)
 - Corrected overclaims: **2** (exact-classification.md ×2)
-- Under-documented corrections: **8** (incl. 1 stale example pair, 1
+- Under-documented corrections: **9** (incl. 1 stale example pair, 1
   stale domain table, 1 internal contradiction alignment)
 - Deferred / Not 0.0.3 confirmed: **40** boundary-map claims (38 verified
   absent/rejected, 2 were contradictions and are now fixed)
