@@ -1,0 +1,5 @@
+function main() -> Unit
+    Rational ? Irrational x
+    Rational ? Irrational y
+    println(x.type() == y.type())
+end

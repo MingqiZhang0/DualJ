@@ -1,13 +1,13 @@
 ---
 title: Built-in Types
-applies_to: "0.0.2"
+applies_to: "0.0.3"
 document_kind: language-reference
 surface_ids: [L32]
 ---
 
 # Built-in Types
 
-Applies to: **DualJ 0.0.2**
+Applies to: **DualJ 0.0.3**
 
 ## Type inventory
 
@@ -20,7 +20,7 @@ Applies to: **DualJ 0.0.2**
 | `Rational` | Copy | no | `sqrt`, closed exact arithmetic — see [Exact Classification](exact-classification.md) |
 | `Irrational` | Copy | no | `sqrt`, closed exact arithmetic — see [Exact Classification](exact-classification.md) |
 | `TypeInfo` | Copy | no | `x.type()` on a classification binding — see [Typestate Observation and Narrowing](../values/typestate-observation.md) |
-| `VectorFloat64` | Move | yes | no literal or constructor in 0.0.2 |
+| `VectorFloat64` | Move | yes | no literal or constructor in 0.0.3 |
 | `String` | Move | yes | String literal, interpolated String |
 | `Unit` | flow/result type | no | `()` |
 
@@ -30,7 +30,7 @@ Nominal Struct types are user-declared types rather than built-in spellings.
 
 ## Exact-type discipline
 
-DualJ 0.0.2 does not perform implicit numeric promotion or conversion. In particular, approximate (`Float32`/`Float64`) and exact (`Rational`/`Irrational`) values never convert implicitly in either direction; the only crossing is the explicit `approx.float32`/`approx.float64` intrinsics.
+DualJ 0.0.3 does not perform implicit numeric promotion or conversion. In particular, approximate (`Float32`/`Float64`) and exact (`Rational`/`Irrational`) values never convert implicitly in either direction; the only crossing is the explicit `approx.float32`/`approx.float64` intrinsics.
 
 These are invalid:
 

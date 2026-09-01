@@ -1,15 +1,15 @@
 ---
 title: Expressions
-applies_to: "0.0.2"
+applies_to: "0.0.3"
 document_kind: language-reference
 surface_ids: [L6, L7, L8, L9, L10, L15, L17, L29, L30]
 ---
 
 # Expressions
 
-Applies to: **DualJ 0.0.2**
+Applies to: **DualJ 0.0.3**
 
-The programmer-visible expression forms in 0.0.2 are:
+The programmer-visible expression forms in 0.0.3 are:
 
 1. non-Unit literal (`Int64`, `Float64`, `Bool`, `String`);
 2. Unit literal `()`;
@@ -78,4 +78,4 @@ Quantity-variable and reserved quantity-reference forms are defined in [Quantity
 
 ## Assignment is not an expression
 
-`=` is statement-level assignment. It is not an expression operator, so forms such as `f(x = 1)` are not assignment expressions in DualJ 0.0.2.
+`=` is statement-level assignment. It is not an expression operator, so forms such as `f(x = 1)` are not assignment expressions in DualJ 0.0.3.

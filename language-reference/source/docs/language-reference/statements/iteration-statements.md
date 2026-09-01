@@ -1,13 +1,13 @@
 ---
 title: Iteration Statements
-applies_to: "0.0.2"
+applies_to: "0.0.3"
 document_kind: language-reference
 surface_ids: [L24, L25, L26]
 ---
 
 # Iteration Statements
 
-Applies to: **DualJ 0.0.2**
+Applies to: **DualJ 0.0.3**
 
 ## Plain `while`
 
@@ -21,7 +21,7 @@ The condition must produce `Bool`. It is evaluated before each iteration. The bo
 
 ## Initialized `while`
 
-DualJ 0.0.2 also defines:
+DualJ 0.0.3 also defines:
 
 ```text
 while initializer; condition
@@ -87,6 +87,6 @@ for x in expression
 end
 ```
 
-are recognized, but usable iteration semantics are **Not-0.0.2**. The production authority does not establish a valid iterable effect for ordinary source programs in 0.0.2.
+are recognized, but usable iteration semantics are **Not-0.0.3**. The production authority does not establish a valid iterable effect for ordinary source programs in 0.0.3.
 
 See [Limitations and Deferred Syntax](../appendices/reserved-and-deferred-syntax.md).

@@ -5,7 +5,7 @@
 Write the program in `.duj`.
 Let execution policy decide *how* it runs without changing *what* it means.
 
-> **Target release:** DualJ 0.0.2 — pre-release development snapshot.
+> **Target release:** DualJ 0.0.3 — pre-release development snapshot.
 
 ---
 
@@ -72,7 +72,7 @@ fibonacci(10) = 55
 
 ## Result Alternatives
 
-DualJ 0.0.2 also includes an explicit result model.
+DualJ 0.0.3 also includes an explicit result model.
 
 ```duj
 function parseValue(Bool fail) -> Int64 ? String!
@@ -123,7 +123,7 @@ This is not an exception system and not a general-purpose union type. The full r
 
 ## Predictable evaluation
 
-DualJ 0.0.2 defines deterministic evaluation for its current eager expression surface.
+DualJ 0.0.3 defines deterministic evaluation for its current eager expression surface.
 
 For example:
 
@@ -141,7 +141,7 @@ The exact rules are part of the DLR rather than duplicated here.
 
 ---
 
-## What works in 0.0.2?
+## What works in 0.0.3?
 
 The first release is intentionally small, but it already includes a usable language/toolchain slice:
 
@@ -170,7 +170,7 @@ The first release is intentionally small, but it already includes a usable langu
 - a command-line tool with `check` and `run`;
 - local execution logs and execution-time display.
 
-The 0.0.2 development surface also supports multiline layout and trailing
+The 0.0.3 development surface also supports multiline layout and trailing
 commas in ordinary parenthesized calls, parameters, constructions, and groups;
 `>` / `>=`; true `Int64` / `Float64` prefix negation; scientific notation;
 and between-digit numeric separators. See
@@ -276,7 +276,7 @@ The README is intentionally only an introduction.
 
 For exact language rules, use the documentation:
 
-- **[DualJ Language Reference 0.0.2](language-reference/source/docs/language-reference/README.md)** — the programmer-facing language reference for the current 0.0.2 surface, including exact numbers, print/println, interpolation, approximation, persistent exact classification, and typestate observation/narrowing.
+- **[DualJ Language Reference 0.0.3](language-reference/source/docs/language-reference/README.md)** — the programmer-facing language reference for the current 0.0.3 surface, including exact numbers, print/println, interpolation, approximation, persistent exact classification, and typestate observation/narrowing.
 - **[Offline Language Reference Reader](language-reference/README.md)** — bundled local reader.
 - **[`dualj` CLI Reference](language-reference/source/docs/tool-reference/dualj-cli.md)** — full command-line behavior.
 
@@ -299,13 +299,13 @@ Some longer-term areas include:
 - parallel execution;
 - inspectable optimization decisions.
 
-These are directions, not promises about the current 0.0.2 surface.
+These are directions, not promises about the current 0.0.3 surface.
 
 ---
 
 ## Status
 
-DualJ 0.0.2 is an early development release intended for language implementation, experimentation, and hands-on testing.
+DualJ 0.0.3 is an early development release intended for language implementation, experimentation, and hands-on testing.
 
 Interfaces and behavior may still change.
 

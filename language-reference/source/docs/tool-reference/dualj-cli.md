@@ -1,19 +1,19 @@
 ---
 title: dualj CLI
-applies_to: "0.0.2"
+applies_to: "0.0.3"
 document_kind: tool-reference
 surface_ids: [L33, T1, T2, T3, T4]
 ---
 
 # `dualj` CLI
 
-Applies to: **DualJ 0.0.2**
+Applies to: **DualJ 0.0.3**
 
 The `dualj` command-line tool checks DualJ source, executes programs with the Reference Engine, controls execution-time presentation, and can write local per-invocation tool logs. These facilities are Tool behavior; they do not change `.duj` language semantics.
 
 ## Installation from a source checkout
 
-DualJ 0.0.2 supports a standard CMake installation of the real `dualj` executable. A per-user install under `~/.local` is recommended for development and early testing because it does not require `sudo` and gives the shell a stable `dualj` command independent of the build-tree path.
+DualJ 0.0.3 supports a standard CMake installation of the real `dualj` executable. A per-user install under `~/.local` is recommended for development and early testing because it does not require `sudo` and gives the shell a stable `dualj` command independent of the build-tree path.
 
 ### 1. Configure and build
 
@@ -86,10 +86,10 @@ dualj check examples/first.duj
 dualj run examples/first.duj
 ```
 
-For DualJ 0.0.2, `dualj --version` begins with:
+For DualJ 0.0.3, `dualj --version` begins with:
 
 ```text
-dualj 0.0.2
+dualj 0.0.3
 ```
 
 `check examples/first.duj` should complete successfully, and `run examples/first.duj` should complete with normal execution.
@@ -131,7 +131,7 @@ dualj --where
 dualj --version
 ```
 
-The option order shown above is part of the 0.0.2 Tool surface. DualJ 0.0.2 does not define arbitrary option permutation.
+The option order shown above is part of the 0.0.3 Tool surface. DualJ 0.0.3 does not define arbitrary option permutation.
 
 The top-level informational invocations `dualj --help`, `dualj -h`, `dualj --version`, and `dualj --where` accept no additional arguments. Supplying an additional argument is a command-line usage error: the tool writes one concise diagnostic line to stderr, writes nothing to stdout, and exits with code 2. It does not print the help text or welcome message automatically after this error.
 
@@ -169,7 +169,7 @@ function main() -> Unit
 end
 ```
 
-`dualj c` is an alias of `dualj create`. The command refuses to overwrite an existing file; failure to create the source file exits with code 11. Creating a file performs no parsing, semantic analysis, or execution.
+`dualj c` is an alias of `dualj create`. The command refuses to overwrite an existing file; failure to create the source file exits with code 11. The target path must end in `.duj`; a target without the `.duj` extension is invalid command-line usage and exits with code 2. Creating a file performs no parsing, semantic analysis, or execution.
 
 ## `dualj check`
 
@@ -185,7 +185,7 @@ A semantically valid program can therefore pass `check` and later be NotExec und
 
 The default entry-selection policy selects the root-level function named `main`.
 
-For the 0.0.2 tool, an executable entry must satisfy the current entry policy, including:
+For the 0.0.3 tool, an executable entry must satisfy the current entry policy, including:
 
 - root-level function;
 - no source parameters;
@@ -254,7 +254,7 @@ A successful invocation has the following terminal shape:
 
 ```text
 examples/first.duj: execution Normal
-execution time: 49.904 μs
+execution time: 49.904 μs | total run time: 380.217 μs
 log file first.log saved to ~/dev/projects/DualJ/examples/first.log
 ```
 
@@ -270,7 +270,7 @@ dualj -log etu=ms run examples/first.duj logs/first-run.log
 
 Only the explicit log path is used; the default sibling log is not additionally created.
 
-The parent directory must already exist. DualJ 0.0.2 does not create missing log directories automatically.
+The parent directory must already exist. DualJ 0.0.3 does not create missing log directories automatically.
 
 ### Append behavior
 
@@ -298,7 +298,7 @@ A successful `run` entry can have this shape:
 DualJ Tool Log
 ============================================================
 
-version: dualj 0.0.2
+version: dualj 0.0.3
 timestamp: 2026-08-16T18:09:12+08:00
 mode: run
 source: examples/first.duj
@@ -310,7 +310,7 @@ STDOUT
 ------------------------------------------------------------
 
 examples/first.duj: execution Normal
-execution time: 54.001 μs
+execution time: 54.001 μs | total run time: 391.586 μs
 
 ------------------------------------------------------------
 STDERR
@@ -352,13 +352,13 @@ If the requested log cannot be created, written, flushed, or closed, the Tool fa
 
 ### Logging privacy boundary
 
-The 0.0.2 log records the invocation metadata and output described above. It does not automatically dump the process environment, API keys/tokens, PATH contents, SSH configuration, arbitrary machine inventory, or the full `.duj` source text.
+The 0.0.3 log records the invocation metadata and output described above. It does not automatically dump the process environment, API keys/tokens, PATH contents, SSH configuration, arbitrary machine inventory, or the full `.duj` source text.
 
 ## Public diagnostic hygiene
 
 User-facing diagnostics, stdout/stderr, Tool logs, help/version output, and public production API names describe current language/Tool behavior rather than internal development chronology.
 
-Internal development-step and milestone identifiers are not part of the public DualJ 0.0.2 Tool vocabulary and must not appear in user-facing diagnostics or logs. They may remain in developer comments, tests, audit notes, or historical provenance where they help maintainers locate the origin of a rule or implementation.
+Internal development-step and milestone identifiers are not part of the public DualJ 0.0.3 Tool vocabulary and must not appear in user-facing diagnostics or logs. They may remain in developer comments, tests, audit notes, or historical provenance where they help maintainers locate the origin of a rule or implementation.
 
 For example, an unsupported-operation diagnostic may state that `Int64 division is not supported`; it should not require a user to know which internal development step introduced the Reference Engine behavior. Exact diagnostic prose is not otherwise frozen by this paragraph.
 

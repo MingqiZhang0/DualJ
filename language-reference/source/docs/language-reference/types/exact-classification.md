@@ -1,14 +1,14 @@
 ---
 title: Exact Classification
-applies_to: "0.0.2"
+applies_to: "0.0.3"
 document_kind: language-reference
 ---
 
 # Exact Classification
 
-Applies to: **DualJ 0.0.2**
+Applies to: **DualJ 0.0.3**
 
-DualJ 0.0.2 defines two exact real-number classification types, `Rational` and `Irrational`, and a dedicated persistent declaration form whose binding may hold either class over its lifetime.
+DualJ 0.0.3 defines two exact real-number classification types, `Rational` and `Irrational`, and a dedicated persistent declaration form whose binding may hold either class over its lifetime.
 
 ## Exact values
 
@@ -21,11 +21,11 @@ Irrational x = sqrt(2)
 Rational y = sqrt(4)
 ```
 
-`sqrt` accepts a non-negative `Int64`. Its result class is value-dependent: the square root of a perfect square is `Rational`, otherwise `Irrational`.
+`sqrt` accepts exactly one argument, which must be a non-negative `Int64` literal; a computed or bound `Int64` argument is not accepted in 0.0.3. Its result class is value-dependent: the square root of a perfect square is `Rational`, otherwise `Irrational`.
 
 Exact `+`, `-`, and `*` are closed over the exact classes. Some exact operations have a value-dependent result class; for example, `Irrational * Irrational` is statically a numeric classification fork with the two NORMAL alternatives `Irrational ? Rational`, which must be resolved through the ordinary result-alternative machinery (`handle`, `try` where applicable, `discard`, direct forwarding, or absorption into a classification binding as defined below). See [Function Result Alternatives](../functions/result-alternatives.md).
 
-Exact division and exact comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`) have no classification authority in 0.0.2: applying them to an exact-class operand is invalid.
+Exact division and exact comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`) have no classification authority in 0.0.3: applying them to an exact-class operand is invalid.
 
 The only exact-to-approximate crossing is the explicit approximation intrinsics `approx.float32(x)` and `approx.float64(x)`, which accept an exact (`Int64`, `Rational`, or `Irrational`) argument and produce a `Float32` or `Float64` value. Applying them to an already-approximate argument is invalid; there is no approximate-to-exact path.
 
@@ -39,7 +39,7 @@ declares ONE persistent binding whose **declared domain** is exactly `{Rational,
 
 This is a dedicated contextual declaration form. It is NOT a general union type:
 
-- there is no `TypeExpr ? TypeExpr` grammar; `A ? B` never appears in expression position, parameter position, or a result annotation;
+- there is no general `TypeExpr ? TypeExpr` grammar: outside this declaration form, `?` appears only in function result contracts (see [Function Result Alternatives](../functions/result-alternatives.md)), never in ordinary TypeExpr positions such as expression or parameter types;
 - `Rational ? Rational x`, `Irrational ? Irrational x`, and arbitrary domains such as `Int64 ? Float64 x` are invalid;
 - no Optional, no nullable value, no third runtime numeric type, and no general sum type is introduced.
 

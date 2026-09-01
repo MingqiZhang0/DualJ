@@ -20,6 +20,10 @@
 //   moveSelfAssignmentPreservesCarrier
 //     Direct Move self-assignment is a transactional SAME-V transfer: no
 //     premature cleanup/Consume, payload survives, and scope exit cleans once.
+//   parameterRebindingRetiresBorrowExactlyOnce
+//     Assign-to-parameter and compound-assign-to-parameter (gcd-shaped while
+//     loop) rebind a CallerRetains borrowed slot: the borrow ends, the
+//     caller's value survives, and the replacement is retired exactly once.
 //   unitDiscardTailAndControl
 //     Unit, empty/bare return, typed reinitialization, discard expression and
 //     tail/non-tail/nested-branch discard blocks, explicit results, and
@@ -684,6 +688,50 @@ end
   expect(establishments == 2);
   expect(consumes == 0);
   expect(cleanups == 1);
+  return true;
+}
+
+bool parameterRebindingRetiresBorrowExactlyOnce() {
+  // Rebinding a CallerRetains (borrowed) parameter: the overwrite ends the
+  // BorrowedSlot pin instead of retiring the caller-owned value (RM-R2
+  // wrong-carrier fault), and the fresh replacement is owned by the callee
+  // slot and retired exactly once at frame exit.
+  constexpr std::string_view source = R"duj(
+function rebind(Int64 a) -> Int64
+    a = 5
+    a
+end
+function gcd(Int64 a, Int64 b) -> Int64
+    while a != b
+        if a < b
+            b -= a
+        else
+            a -= b
+        end
+    end
+    a
+end
+function main() -> Unit
+    Int64 x = 41
+    println(rebind(x))
+    println(x)
+    println(gcd(48, 18))
+end
+)duj";
+  const auto run = runHosted(source);
+  expect(run.analysis.unitStatus() == CompilationUnitCheckStatus::Valid);
+  expect(run.readiness.ready());
+  expect(run.execution.isNormal());
+  expect(run.execution.outcome.kind == ReferenceExecutionOutcomeKind::Normal);
+  // The caller's borrowed argument is untouched by the callee's rebinding.
+  expect(run.output == "5\n41\n6\n");
+  const auto gcdSymbol = symbol(run.analysis, "gcd");
+  expect(gcdSymbol.has_value());
+  if (gcdSymbol) {
+    expect(run.preparation.isSupported(*gcdSymbol));
+    expect(intResult(run.preparation, *gcdSymbol, {48, 18}) == 6);
+    expect(intResult(run.preparation, *gcdSymbol, {17, 5}) == 1);
+  }
   return true;
 }
 
@@ -1630,6 +1678,7 @@ int main() {
   eagerBinaryOperandsAreLeftToRight();
   stringOwnershipAndInvalidOperators();
   moveSelfAssignmentPreservesCarrier();
+  parameterRebindingRetiresBorrowExactlyOnce();
   unitDiscardTailAndControl();
   structConstructionAndProjection();
   capabilityAndValiditySeparation();

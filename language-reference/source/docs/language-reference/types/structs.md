@@ -1,13 +1,13 @@
 ---
 title: Structs
-applies_to: "0.0.2"
+applies_to: "0.0.3"
 document_kind: language-reference
 surface_ids: [L28, L29, L30, L31]
 ---
 
 # Structs
 
-Applies to: **DualJ 0.0.2**
+Applies to: **DualJ 0.0.3**
 
 Structs define nominal aggregate types.
 
@@ -30,9 +30,9 @@ struct Point
 end
 ```
 
-`Float64 x, y, z` is exactly three ordered fields `x`, `y`, `z`; declaration order is preserved. Field initializers are not a 0.0.2 form (`Float64 x = 1.0` inside a struct is invalid). The pre-0.0.1 field spelling `name : Type` is rejected as invalid source.
+`Float64 x, y, z` is exactly three ordered fields `x`, `y`, `z`; declaration order is preserved. Field initializers are not a 0.0.3 form (`Float64 x = 1.0` inside a struct is invalid). The pre-0.0.1 field spelling `name : Type` is rejected as invalid source.
 
-Nested Struct declarations are invalid in 0.0.2.
+Nested Struct declarations are invalid in 0.0.3.
 
 Field types can be built-in or nominal types. Nominal references can be formed across declarations, but a by-value recursive type cycle is invalid.
 
@@ -72,7 +72,7 @@ Chained field access is supported:
 value = outer.inner.x
 ```
 
-An arbitrary rvalue expression is not a valid field-access root in 0.0.2.
+An arbitrary rvalue expression is not a valid field-access root in 0.0.3.
 
 A field is not a binding: a field has no independent declaration, no assignment authority of its own (field mutation is not defined), and no independent typestate. The field belongs to its containing aggregate value.
 
@@ -80,19 +80,19 @@ A field is not a binding: a field has no independent declaration, no assignment 
 
 A Struct is Copy if every field is Copy. If any field is Move, the Struct is Move.
 
-Reading a Copy field produces a fresh, independently owned copy. Reading a Move-typed field yields a borrowed projection of the field value: the field stays owned by its aggregate, and moving the value out of a field (field MoveOut) is not part of 0.0.2.
+Reading a Copy field produces a fresh, independently owned copy. Reading a Move-typed field yields a borrowed projection of the field value: the field stays owned by its aggregate, and moving the value out of a field (field MoveOut) is not part of 0.0.3.
 
-The Reference Engine executes aggregates whose fields are all cleanup-free. A cleanup-bearing Struct (one with a Move field) is language-valid but NotExec in the 0.0.2 Reference Engine, including construction and field reads of such an aggregate.
+The Reference Engine executes aggregates whose fields are all cleanup-free. A cleanup-bearing Struct (one with a Move field) is language-valid but NotExec in the 0.0.3 Reference Engine, including construction and field reads of such an aggregate.
 
 General Copy/Move rules are defined in [Ownership and Lifetime](../values/ownership-and-lifetime.md).
 
 ## Functions
 
-Copy Structs can be passed and returned through Copy semantics. Move Structs can cross a consuming parameter boundary.
+Copy Structs can be passed and returned through Copy semantics. Move Structs can cross a consuming parameter boundary. A `consuming` parameter is also accepted for Copy Structs; the boundary then transfers the same value instance instead of copying it.
 
-## Operations not present in 0.0.2
+## Operations not present in 0.0.3
 
-DualJ 0.0.2 does not define:
+DualJ 0.0.3 does not define:
 
 - field mutation such as `p.x = 2`;
 - field MoveOut;
@@ -105,4 +105,4 @@ DualJ 0.0.2 does not define:
 
 ## Comparisons
 
-Same-type nominal Struct comparison with `==`, `!=`, `<`, and `<=` is language-valid at the type-analysis level, but the 0.0.2 Reference Engine does not execute these nominal comparisons. The canonical operator matrix is in [Operators](../expressions/operators.md).
+Same-type nominal Struct comparison with `==`, `!=`, `<`, `<=`, `>`, and `>=` is language-valid at the type-analysis level, but the 0.0.3 Reference Engine does not execute these nominal comparisons. The canonical operator matrix is in [Operators](../expressions/operators.md).

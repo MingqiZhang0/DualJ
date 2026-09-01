@@ -1,6 +1,6 @@
 # DualJ DLR Reader v0.2
 
-A zero-install, offline reader for the frozen DualJ 0.0.2 documentation snapshot.
+A zero-install, offline reader for the frozen DualJ 0.0.3 documentation snapshot.
 
 ## Open it
 
@@ -19,7 +19,7 @@ No local server, Node.js, Electron, account, database, or network connection is 
 - Full-text page/heading search (`Ctrl+K`).
 - Right-side “On this page” table of contents on wide screens.
 - Syntax Index / Glossary / Limitations are normal navigable reference pages.
-- The 0.0.2 snapshot includes Function Result Alternatives (`A ? E!`), `try`, exhaustive `handle` statements, result-aware `discard`, direct forwarding, the EO-0 deterministic sequencing rules, persistent exact-classification bindings (`Rational ? Irrational x`), and typestate observation with flow narrowing (`x.type()`, `x.istype(...)`).
+- The 0.0.3 snapshot includes Function Result Alternatives (`A ? E!`), `try`, exhaustive `handle` statements, result-aware `discard`, direct forwarding, the EO-0 deterministic sequencing rules, persistent exact-classification bindings (`Rational ? Irrational x`), and typestate observation with flow narrowing (`x.type()`, `x.istype(...)`).
 - Internal Markdown links resolve inside the reader.
 - Dark/light appearance persisted locally.
 - Copy button on code blocks.

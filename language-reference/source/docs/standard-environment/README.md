@@ -1,16 +1,16 @@
 ---
 title: DualJ Standard Environment
-applies_to: "0.0.2"
+applies_to: "0.0.3"
 document_kind: standard-environment
 ---
 
 # DualJ Standard Environment
 
-Applies to: **DualJ 0.0.2**
+Applies to: **DualJ 0.0.3**
 
 The Standard Environment contains canonical source-visible facilities that are available to `.duj` programs but are not declared by user source.
 
-DualJ 0.0.2 provides the compiler-owned output intrinsics:
+DualJ 0.0.3 provides the compiler-owned output intrinsics:
 
 - [`print(x) -> Unit`](output.md)
 - [`println(x) -> Unit`](output.md)

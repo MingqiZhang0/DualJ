@@ -388,7 +388,7 @@ def main():
     for doc_id in ids:
         docs.append(parse_document(os.path.join(DOCS, doc_id), doc_id))
     data = {
-        "version": "0.0.2",
+        "version": "0.0.3",
         "defaultDoc": "language-reference/README.md",
         "docs": docs,
         "nav": NAV,

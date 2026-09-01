@@ -1,13 +1,13 @@
 ---
 title: Operators
-applies_to: "0.0.2"
+applies_to: "0.0.3"
 document_kind: language-reference
 surface_ids: [L12, L13]
 ---
 
 # Operators
 
-Applies to: **DualJ 0.0.2**
+Applies to: **DualJ 0.0.3**
 
 This page is the canonical owner of operator legality, precedence, associativity, result types, and Reference Engine capability.
 
@@ -24,15 +24,15 @@ Higher levels bind more tightly.
 
 Binary operators associate left-to-right at the parser level. Unary minus binds more tightly than every binary operator.
 
-The single-backslash token `\` occupies the parser precedence table but has no authorized operator semantics in DualJ 0.0.2, so a binary expression using it is invalid.
+The single-backslash token `\` occupies the parser precedence table but has no authorized operator semantics in DualJ 0.0.3, so a binary expression using it is invalid.
 
 ## Unary minus
 
-`-x` negates a numeric operand. It is defined for `Int64` and `Float64` and is executable by the 0.0.2 Reference Engine. Exact-class (`Rational`/`Irrational`) and non-numeric operands are invalid: there is no authorized scalar negation for them.
+`-x` negates a numeric operand. It is defined for `Int64` and `Float64` and is executable by the 0.0.3 Reference Engine. Exact-class (`Rational`/`Irrational`) and non-numeric operands are invalid: there is no authorized scalar negation for them.
 
 ## Type and engine matrix
 
-| Operator | Language-valid operand types | Result | Reference Engine 0.0.2 |
+| Operator | Language-valid operand types | Result | Reference Engine 0.0.3 |
 |---|---|---|---|
 | `+ - *` | `Int64, Int64`; `Float64, Float64` | operand type | executable |
 | `+ - *` | exact-class operands (`Rational`/`Irrational`, including mixed exact pairs) | exact class or numeric classification fork — see [Exact Classification](../types/exact-classification.md) | executable with the exact algebraic backend; otherwise NotExec |
@@ -52,7 +52,7 @@ x = 1 + 2.0
 
 ## Int64 arithmetic
 
-`+`, `-`, and `*` are executable by the 0.0.2 Reference Engine using its defined wrapping Int64 behavior.
+`+`, `-`, and `*` are executable by the 0.0.3 Reference Engine using its defined wrapping Int64 behavior.
 
 Int64 `/` is language-valid but the Reference Engine reports it as not executable.
 
@@ -78,13 +78,13 @@ Prefix `++i` / `--i` and chained forms are not part of the surface; see [Reserve
 
 ## String operators
 
-All binary operators with a String operand are source-invalid in 0.0.2. String comparison and concatenation are not defined.
+All binary operators with a String operand are source-invalid in 0.0.3. String comparison and concatenation are not defined.
 
 ## VectorFloat64 operators
 
 VectorFloat64 arithmetic (`+ - * /`) is source-invalid.
 
-VectorFloat64 comparison (`== != < <=`) is language-valid at the type-analysis layer but NotExec in the 0.0.2 Reference Engine. No VectorFloat64 value can be directly produced by ordinary 0.0.2 source syntax, so these cases are primarily part of the type-level surface.
+VectorFloat64 comparison (`== != < <=`) is language-valid at the type-analysis layer but NotExec in the 0.0.3 Reference Engine. No VectorFloat64 value can be directly produced by ordinary 0.0.3 source syntax, so these cases are primarily part of the type-level surface.
 
 ## Nominal Struct comparisons
 

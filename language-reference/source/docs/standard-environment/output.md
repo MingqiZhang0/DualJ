@@ -1,15 +1,15 @@
 ---
 title: Output
-applies_to: "0.0.2"
+applies_to: "0.0.3"
 document_kind: standard-environment
 surface_ids: [SE1, SE2]
 ---
 
 # Output
 
-Applies to: **DualJ 0.0.2**
+Applies to: **DualJ 0.0.3**
 
-DualJ 0.0.2 provides two canonical compiler-owned output intrinsics, `print` and `println`.
+DualJ 0.0.3 provides two canonical compiler-owned output intrinsics, `print` and `println`.
 
 ```duj
 function main() -> Unit
@@ -29,7 +29,7 @@ Both return `Unit`. Calling them does not consume a Move argument binding.
 
 ## Printable domain
 
-The argument must be a single value of a printable type. The printable domain in 0.0.2 is exactly:
+The argument must be a single value of a printable type. The printable domain in 0.0.3 is exactly:
 
 - `String` (including interpolated Strings);
 - `Int64`;
@@ -47,4 +47,4 @@ Presentation of an exact value renders the exact value (for example `sqrt(2)`), 
 
 `print` and `println` are compiler-owned intrinsics, not `print` statements and not grammar primitives. They are resolved only when the callee name does not resolve to a user-declared function.
 
-The 0.0.2 Standard Environment defines no stdin API, file I/O API, or additional print variants.
+The 0.0.3 Standard Environment defines no stdin API, file I/O API, or additional print variants.

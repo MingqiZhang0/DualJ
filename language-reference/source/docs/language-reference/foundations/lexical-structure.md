@@ -1,13 +1,13 @@
 ---
 title: Lexical Structure
-applies_to: "0.0.2"
+applies_to: "0.0.3"
 document_kind: language-reference
 surface_ids: [L1, L2, L3, L4, L5, L9, L11a, L11b, L11c, L13, L14]
 ---
 
 # Lexical Structure
 
-Applies to: **DualJ 0.0.2**
+Applies to: **DualJ 0.0.3**
 
 ## Source text and whitespace
 
@@ -32,7 +32,7 @@ A `#` starts a line comment and extends to the end of the physical line.
 message = "# is data inside this String"
 ```
 
-DualJ 0.0.2 has no block-comment syntax.
+DualJ 0.0.3 has no block-comment syntax.
 
 ## Identifiers
 
@@ -56,7 +56,7 @@ function end if else elseif return discard handle case try for in while break co
 
 Capitalized variants such as `Function` or `IF` are ordinary identifiers.
 
-`for` and `in` are reserved even though usable for-loop semantics are not part of 0.0.2. See [Limitations and Deferred Syntax](../appendices/reserved-and-deferred-syntax.md).
+`for` and `in` are reserved even though usable for-loop semantics are not part of 0.0.3. See [Limitations and Deferred Syntax](../appendices/reserved-and-deferred-syntax.md).
 
 ## Contextual spellings
 
@@ -79,7 +79,7 @@ Elsewhere it is an ordinary identifier.
 
 An integer literal is one or more decimal digits, with `_` permitted as a separator between digits (`1_000_000`). Leading zeros are legal and have no special radix meaning.
 
-A floating-point literal is decimal digits with an optional fractional part and an optional exponent; when a `.` is present, digits are required on both sides of it:
+A floating-point literal is decimal digits with an optional fractional part and an optional exponent; when a `.` is present, digits are required on both sides of it. The exponent marker accepts both lowercase `e` and uppercase `E` (`1e5`, `1E5`):
 
 ```text
 12.5
@@ -88,7 +88,7 @@ A floating-point literal is decimal digits with an optional fractional part and 
 2.5e-4
 ```
 
-The following are not floating-point literal forms in 0.0.2:
+The following are not floating-point literal forms in 0.0.3:
 
 ```text
 1.
@@ -97,7 +97,7 @@ The following are not floating-point literal forms in 0.0.2:
 1e+
 ```
 
-There is no hexadecimal, binary, or octal syntax in 0.0.2.
+There is no hexadecimal, binary, or octal syntax in 0.0.3.
 
 ## String tokenization
 
@@ -131,9 +131,9 @@ A backslash run beginning with two backslashes introduces a quantity-symbol cand
 \\alpha_(1)
 ```
 
-The first two are quantity-variable forms. Element and iteration references are grammar-recognized but are not part of the established 0.0.2 semantics.
+The first two are quantity-variable forms. Element and iteration references are grammar-recognized but are not part of the established 0.0.3 semantics.
 
-A single `\` is tokenized as `LeftDivide`, but no operator semantics are authorized for it in 0.0.2.
+A single `\` is tokenized as `LeftDivide`, but no operator semantics are authorized for it in 0.0.3.
 
 See [Quantity Symbols](../expressions/quantity-symbols.md).
 
@@ -146,7 +146,7 @@ Source-visible punctuation/tokens include:
 += -= *= /= ++ --
 ```
 
-`{ } [ ] _` are used by quantity suffix forms. `.` is Struct field access and introduces the dedicated typestate-observation forms `x.type()` and `x.istype(...)` on a classification binding. `=` is statement-level assignment, not an expression operator.
+`[ ] _` are used by quantity suffix forms. `{` and `}` delimit the interpolation holes of an interpolated String (see [String](../types/string.md)). `.` is Struct field access and introduces the dedicated typestate-observation forms `x.type()` and `x.istype(...)` on a classification binding. `=` is statement-level assignment, not an expression operator.
 
 `+= -= *= /=` are the compound-assignment token family and `++` / `--` the postfix increment/decrement tokens. They are single longest-match tokens: `x+=1` and `x += 1` produce the same compound token, while `x + = 1` does not. See [Operators](../expressions/operators.md).
 
@@ -154,4 +154,4 @@ The `:` token remains tokenized but no production accepts it: the pre-0.0.1 colo
 
 `?` connects alternatives in function result contracts and separates the two class spellings in a persistent exact-classification declaration (`Rational ? Irrational x`). It is not accepted by ordinary TypeExpr positions. `!` marks the ERROR role only on result alternatives and exact case selectors; it is not a unary operator.
 
-Tokens such as `&&`, `||`, `%`, `&`, and `|` are not part of the 0.0.2 token set.
+Tokens such as `&&`, `||`, `%`, `&`, and `|` are not part of the 0.0.3 token set.

@@ -1,13 +1,13 @@
 ---
 title: Bindings and Assignment
-applies_to: "0.0.2"
+applies_to: "0.0.3"
 document_kind: language-reference
 surface_ids: [L21, L22]
 ---
 
 # Bindings and Assignment
 
-Applies to: **DualJ 0.0.2**
+Applies to: **DualJ 0.0.3**
 
 DualJ distinguishes the existence of a binding from the current value held by that binding.
 
@@ -18,7 +18,7 @@ Int64 count
 Float64 value = 1.0
 ```
 
-A typed declaration writes the type first, then the binding name: `Type name`. The pre-0.0.1 colon spelling `name : Type` is not part of DualJ 0.0.2; it is rejected as invalid source.
+A typed declaration writes the type first, then the binding name: `Type name`. The pre-0.0.1 colon spelling `name : Type` is not part of DualJ 0.0.3; it is rejected as invalid source.
 
 A typed declaration can omit its initializer. The binding then exists but has no initialized value and cannot be read until assigned.
 
@@ -48,7 +48,7 @@ If no binding named `x` exists in the current scope, a bare assignment creates o
 x = 42
 ```
 
-There is no `let`, `var`, or `auto` keyword in DualJ 0.0.2. Type-first declarations do not replace implicit first binding.
+There is no `let`, `var`, or `auto` keyword in DualJ 0.0.3. Type-first declarations do not replace implicit first binding.
 
 ## Existing binding assignment
 

@@ -19,12 +19,12 @@ namespace {
 // The canonical version-number authority. `dualj --version` prints the
 // three-line version block: this number, the fixed development-release
 // notice, and the fixed release-metadata line (never a dynamic date).
-constexpr std::string_view kToolVersion = "0.0.2";
+constexpr std::string_view kToolVersion = "0.0.3";
 constexpr std::string_view kDevelopmentReleaseNotice =
     "Internal development release. Features, behavior, and interfaces "
     "are subject to change.";
 constexpr std::string_view kReleaseMetadataLine =
-    "2026.08.25  Mingqi Zhang";
+    "2026.09.01  Mingqi Zhang";
 
 void printWelcome(std::ostream &out) {
   out << "Welcome to DualJ.\n\n"

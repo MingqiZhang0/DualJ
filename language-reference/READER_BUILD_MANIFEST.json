@@ -1,6 +1,6 @@
 {
   "reader_version": "v0.2",
-  "dualj_version": "0.0.2",
+  "dualj_version": "0.0.3",
   "source_root": "source/docs",
   "pages": 38,
   "navigation_entries": 38,
@@ -20,7 +20,7 @@
     "handle keyword and ordinary result identifier"
   ],
   "language_reference_update": [
-    "DualJ 0.0.2 version scope",
+    "DualJ 0.0.3 version scope",
     "persistent exact-classification bindings (Gate D)",
     "typestate observation and flow narrowing (Gate G)",
     "elseif keyword",

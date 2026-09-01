@@ -1,14 +1,14 @@
 ---
 title: Typestate Observation and Narrowing
-applies_to: "0.0.2"
+applies_to: "0.0.3"
 document_kind: language-reference
 ---
 
 # Typestate Observation and Narrowing
 
-Applies to: **DualJ 0.0.2**
+Applies to: **DualJ 0.0.3**
 
-DualJ 0.0.2 defines two dedicated observation forms for a persistent exact-classification binding (see [Exact Classification](../types/exact-classification.md)) and the flow-sensitive narrowing that follows from them.
+DualJ 0.0.3 defines two dedicated observation forms for a persistent exact-classification binding (see [Exact Classification](../types/exact-classification.md)) and the flow-sensitive narrowing that follows from them.
 
 ## Three separate facts
 
@@ -49,7 +49,7 @@ Observation is not an ordinary value read. It is therefore legal while the slot 
 | Rational (Q) | `Rational` |
 | Irrational (I) | `Irrational` |
 
-`TypeInfo` is printable through the ordinary output intrinsics. DualJ 0.0.2 defines no user construction of `TypeInfo`, no String conversion, no equality or dispatch over it, and no `TypeInfo`-to-type conversion. This is not unrestricted reflection.
+`TypeInfo` is printable through the ordinary output intrinsics. DualJ 0.0.3 defines no user construction of `TypeInfo`, no String conversion, no equality or dispatch over it, and no `TypeInfo`-to-type conversion. This is not unrestricted reflection.
 
 ### `istype(...)` and TypePattern
 
@@ -88,7 +88,7 @@ if x.istype(Rational)
 
 The false branch is NOT simply Irrational: Empty may still be possible. Refinement is exact finite-set intersection and difference; there are no pattern-specific else shortcuts.
 
-A stored `Bool` carries no predicate provenance, and DualJ 0.0.2 defines no `!`, `&&`, or `||` narrowing rules: only the direct guard form narrows.
+A stored `Bool` carries no predicate provenance, and DualJ 0.0.3 defines no `!`, `&&`, or `||` narrowing rules: only the direct guard form narrows.
 
 Narrowed ordinary reads become flow-sensitive. When the compiler knows the typestate is exactly `{Q}`, reading the binding in an ordinary context yields a `Rational` value, and likewise for `{I}`:
 
@@ -132,4 +132,4 @@ A `break` taken while a binding is known Rational therefore preserves Rational a
 
 ## Deferred observation features
 
-DualJ 0.0.2 does not define: general unions, Optional/null, algebraic sums, generic `TypeExpr` syntax, general methods or receivers, narrowing of arbitrary expressions or fields, narrowing of unstable places, dynamic type patterns, `Bool` predicate provenance, logical predicate composition (`!`, `&&`, `||`) for narrowing, arbitrary `TypeInfo` construction/equality/dispatch, or general reflection. See [Limitations and Deferred Syntax](../appendices/reserved-and-deferred-syntax.md).
+DualJ 0.0.3 does not define: general unions, Optional/null, algebraic sums, generic `TypeExpr` syntax, general methods or receivers, narrowing of arbitrary expressions or fields, narrowing of unstable places, dynamic type patterns, `Bool` predicate provenance, logical predicate composition (`!`, `&&`, `||`) for narrowing, arbitrary `TypeInfo` construction/equality/dispatch, or general reflection. See [Limitations and Deferred Syntax](../appendices/reserved-and-deferred-syntax.md).

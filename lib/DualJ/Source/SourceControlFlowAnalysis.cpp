@@ -2719,6 +2719,20 @@ private:
       result.completeness = SourceFlowCompleteness::Invalid;
       return result;
     }
+    // 0.0.3 comparison authority (DLR operator matrix): comparisons are
+    // authorized only for Int64/Float64 (executable) and Bool/
+    // VectorFloat64/nominal Struct (language-valid, NotExec). Float32
+    // and TypeInfo have NO comparison operators; like String, they fail
+    // closed as ordinary source-level operand-type errors rather than
+    // leaking a never-executable Valid verdict.
+    if (type == MvmTypeKind::Float32 || type == MvmTypeKind::TypeInfo) {
+      diagnose(SourceControlFlowDiagnosticKind::InvalidOperandType, node.span,
+               type == MvmTypeKind::Float32
+                   ? "Float32 has no comparison operators in v0"
+                   : "TypeInfo has no comparison operators in v0");
+      result.completeness = SourceFlowCompleteness::Invalid;
+      return result;
+    }
     if (comparison)
       result.value =
           Value{SourceFlowValueType::mvm(MvmTypeKind::Bool), std::nullopt};

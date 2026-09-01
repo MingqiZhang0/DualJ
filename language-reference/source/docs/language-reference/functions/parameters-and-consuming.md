@@ -1,13 +1,13 @@
 ---
 title: Parameters and consuming
-applies_to: "0.0.2"
+applies_to: "0.0.3"
 document_kind: language-reference
 surface_ids: [L3, L18]
 ---
 
 # Parameters and `consuming`
 
-Applies to: **DualJ 0.0.2**
+Applies to: **DualJ 0.0.3**
 
 ## Ordinary parameters borrow
 

@@ -51,9 +51,9 @@ assert short_help.stderr == "", repr(short_help.stderr)
 version = invoke(binary, "--version")
 assert version.returncode == 0, version
 assert version.stdout == (
-    "dualj 0.0.2\n"
+    "dualj 0.0.3\n"
     "Internal development release. Features, behavior, and interfaces are subject to change.\n"
-    "2026.08.25  Mingqi Zhang\n"
+    "2026.09.01  Mingqi Zhang\n"
 ), repr(version.stdout)
 assert version.stderr == "", repr(version.stderr)
 

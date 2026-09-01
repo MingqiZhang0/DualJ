@@ -1,13 +1,13 @@
 ---
 title: Ownership and Lifetime
-applies_to: "0.0.2"
+applies_to: "0.0.3"
 document_kind: language-reference
 surface_ids: [L31]
 ---
 
 # Ownership and Lifetime
 
-Applies to: **DualJ 0.0.2**
+Applies to: **DualJ 0.0.3**
 
 DualJ's programmer-visible value model distinguishes bindings from values and value instances.
 
@@ -23,7 +23,7 @@ A Move preserves the same value instance while changing which binding or functio
 
 ## Copy types
 
-The 0.0.2 Copy types are:
+The 0.0.3 Copy types are:
 
 - `Int64`;
 - `Float64`;
@@ -44,7 +44,7 @@ println(y)
 
 ## Move types
 
-The 0.0.2 Move types include:
+The 0.0.3 Move types include:
 
 - `String`;
 - `VectorFloat64`;
@@ -78,7 +78,7 @@ Reassigning the binding is legal and establishes a new current value.
 
 ## Field reads and field MoveOut
 
-Reading a Copy-typed Struct field copies the field value. Reading a Move-typed field yields a borrowed projection: the value stays owned by its aggregate. DualJ 0.0.2 does not authorize moving a Move-typed value out of a Struct field (field MoveOut). See [Structs](../types/structs.md).
+Reading a Copy-typed Struct field copies the field value. Reading a Move-typed field yields a borrowed projection: the value stays owned by its aggregate. DualJ 0.0.3 does not authorize moving a Move-typed value out of a Struct field (field MoveOut). See [Structs](../types/structs.md).
 
 ## Cleanup responsibility
 

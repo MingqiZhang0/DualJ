@@ -18,7 +18,7 @@
 // RUNOK: {{.*}}execution Normal
 // RUNOK: execution time: {{[0-9]+\.[0-9][0-9][0-9] (ns|μs|ms|s)}} | total run time: {{[0-9]+\.[0-9][0-9][0-9] (ns|μs|ms|s)}}{{$}}
 // RUNOK: log file {{.*}}.log saved to {{.*}}
-// LOGENTRY: version: dualj 0.0.2
+// LOGENTRY: version: dualj 0.0.3
 // LOGENTRY: timestamp: {{[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9][+-][0-9][0-9]:[0-9][0-9]}}
 // LOGENTRY: mode: run
 // LOGENTRY: source: {{.*}}.duj

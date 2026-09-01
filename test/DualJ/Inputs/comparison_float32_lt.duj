@@ -1,0 +1,5 @@
+function main() -> Unit
+    Float32 a = approx.float32(1)
+    Float32 b = approx.float32(2)
+    println(a < b)
+end

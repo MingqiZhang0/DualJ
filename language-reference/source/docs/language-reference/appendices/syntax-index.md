@@ -1,20 +1,20 @@
 ---
 title: Syntax Index
-applies_to: "0.0.2"
+applies_to: "0.0.3"
 document_kind: language-reference-index
 ---
 
 # Syntax Index
 
-Applies to: **DualJ 0.0.2**
+Applies to: **DualJ 0.0.3**
 
 The Syntax Index is a reverse lookup from source spelling or source form to its canonical reference page. It is navigational: the linked page owns the rule.
 
 Status notes in this index preserve an important distinction:
 
-- **Defined** — part of DualJ 0.0.2 language semantics.
-- **Invalid** — recognized or parseable spelling that is not authorized as a valid 0.0.2 semantic form.
-- **Not-0.0.2** — source-visible or grammar-recognized surface whose semantics are not established for 0.0.2.
+- **Defined** — part of DualJ 0.0.3 language semantics.
+- **Invalid** — recognized or parseable spelling that is not authorized as a valid 0.0.3 semantic form.
+- **Not-0.0.3** — source-visible or grammar-recognized surface whose semantics are not established for 0.0.3.
 
 For execution capability, see the linked reference page. Language validity and Reference Engine capability are separate dimensions.
 
@@ -33,8 +33,8 @@ For execution capability, see the linked reference page. Language validity and R
 | `case` | Defined inside a `handle` statement | exact result-alternative branch — [Function Result Alternatives](../functions/result-alternatives.md) |
 | `result` | Ordinary identifier | no special syntax or handler meaning |
 | `try` | Defined | expose the sole NORMAL payload and propagate exact ERROR alternatives — [Function Result Alternatives](../functions/result-alternatives.md) |
-| `for` | Defined as a reserved keyword; for-statement semantics Not-0.0.2 | [Iteration Statements](../statements/iteration-statements.md) and [Limitations and Deferred Syntax](reserved-and-deferred-syntax.md) |
-| `in` | Defined as a reserved keyword; for-statement semantics Not-0.0.2 | [Iteration Statements](../statements/iteration-statements.md) and [Limitations and Deferred Syntax](reserved-and-deferred-syntax.md) |
+| `for` | Defined as a reserved keyword; for-statement semantics Not-0.0.3 | [Iteration Statements](../statements/iteration-statements.md) and [Limitations and Deferred Syntax](reserved-and-deferred-syntax.md) |
+| `in` | Defined as a reserved keyword; for-statement semantics Not-0.0.3 | [Iteration Statements](../statements/iteration-statements.md) and [Limitations and Deferred Syntax](reserved-and-deferred-syntax.md) |
 | `while` | Defined | iteration statement — [Iteration Statements](../statements/iteration-statements.md) |
 | `break` | Defined inside an enclosing loop | loop transfer — [Iteration Statements](../statements/iteration-statements.md) |
 | `continue` | Defined inside an enclosing loop | loop transfer — [Iteration Statements](../statements/iteration-statements.md) |
@@ -61,16 +61,16 @@ The eighteen lowercase keywords are globally reserved. `consuming` and `Unit` ar
 | `;` | Defined separator; also has a specific initialized-`while` header role | [Lexical Structure](../foundations/lexical-structure.md) and [Iteration Statements](../statements/iteration-statements.md) |
 | `\\cmd` | Defined quantity-variable form for catalog commands | [Quantity Symbols](../expressions/quantity-symbols.md) |
 | `\\cmd_{d}` | Defined identity-labelled quantity-variable form | [Quantity Symbols](../expressions/quantity-symbols.md) |
-| `\\cmd_[d]` | Not-0.0.2 | quantity element reference — [Quantity Symbols](../expressions/quantity-symbols.md) |
-| `\\cmd_(d)` | Not-0.0.2 | quantity iteration reference — [Quantity Symbols](../expressions/quantity-symbols.md) |
+| `\\cmd_[d]` | Not-0.0.3 | quantity element reference — [Quantity Symbols](../expressions/quantity-symbols.md) |
+| `\\cmd_(d)` | Not-0.0.3 | quantity iteration reference — [Quantity Symbols](../expressions/quantity-symbols.md) |
 
 ## Punctuation and delimiters
 
 | Spelling | Role | Canonical reference |
 |---|---|---|
 | `(` `)` | parameter/call delimiters, grouping, Unit literal, quantity suffix form | [Lexical Structure](../foundations/lexical-structure.md) |
-| `{` `}` | quantity identity-label suffix only in 0.0.2 | [Quantity Symbols](../expressions/quantity-symbols.md) |
-| `[` `]` | quantity element-reference suffix only; element semantics Not-0.0.2 | [Quantity Symbols](../expressions/quantity-symbols.md) |
+| `{` `}` | quantity identity-label suffix only in 0.0.3 | [Quantity Symbols](../expressions/quantity-symbols.md) |
+| `[` `]` | quantity element-reference suffix only; element semantics Not-0.0.3 | [Quantity Symbols](../expressions/quantity-symbols.md) |
 | `_` | quantity suffix marker when tokenized separately; otherwise not a standalone source form | [Lexical Structure](../foundations/lexical-structure.md) |
 | `,` | parameter, argument, construction-clause, field-list, and declarator-list separator | [Functions and Calls](../functions/functions-and-calls.md) / [Structs](../types/structs.md) / [Bindings and Assignment](../values/bindings-and-assignment.md) |
 | `:` | Invalid — the pre-0.0.1 colon-typed declaration spelling (`name : Type`) is removed source | [Bindings and Assignment](../values/bindings-and-assignment.md), [Functions and Calls](../functions/functions-and-calls.md), [Structs](../types/structs.md), [Reserved and Deferred Syntax](reserved-and-deferred-syntax.md) |
@@ -96,21 +96,21 @@ The eighteen lowercase keywords are globally reserved. `consuming` and `Unit` ar
 | `>` | Defined comparison for authorized same-type operands; engine capability differs by type | [Operators](../expressions/operators.md) |
 | `>=` | Defined comparison for authorized same-type operands; engine capability differs by type | [Operators](../expressions/operators.md) |
 | `-` unary | Defined negation for `Int64` and `Float64` operands | [Operators](../expressions/operators.md) |
-| `\` | Invalid as a semantic binary operator in 0.0.2; `\=` does not exist | [Operators](../expressions/operators.md) |
+| `\` | Invalid as a semantic binary operator in 0.0.3; `\=` does not exist | [Operators](../expressions/operators.md) |
 | `+=` | Defined compound-assignment statement over an existing initialized assignable binding; inherits the frozen binary operator matrix | [Operators](../expressions/operators.md) / [Bindings and Assignment](../values/bindings-and-assignment.md) |
 | `-=` | Defined compound-assignment statement; inherits the frozen binary operator matrix | [Operators](../expressions/operators.md) / [Bindings and Assignment](../values/bindings-and-assignment.md) |
 | `*=` | Defined compound-assignment statement; inherits the frozen binary operator matrix | [Operators](../expressions/operators.md) / [Bindings and Assignment](../values/bindings-and-assignment.md) |
 | `/=` | Defined compound-assignment statement; Int64 NotExec, Float64 executable | [Operators](../expressions/operators.md) / [Bindings and Assignment](../values/bindings-and-assignment.md) |
 | `++` postfix | Defined statement-only increment; Int64 binding only; Unit result | [Bindings and Assignment](../values/bindings-and-assignment.md) / [Operators](../expressions/operators.md) |
 | `--` postfix | Defined statement-only decrement; Int64 binding only; Unit result | [Bindings and Assignment](../values/bindings-and-assignment.md) / [Operators](../expressions/operators.md) |
-| `++` prefix | Not part of the 0.0.2 surface — see [Reserved and Deferred Syntax](reserved-and-deferred-syntax.md) | [Operators](../expressions/operators.md) |
-| `--` prefix | Not part of the 0.0.2 surface — see [Reserved and Deferred Syntax](reserved-and-deferred-syntax.md) | [Operators](../expressions/operators.md) |
+| `++` prefix | Not part of the 0.0.3 surface — see [Reserved and Deferred Syntax](reserved-and-deferred-syntax.md) | [Operators](../expressions/operators.md) |
+| `--` prefix | Not part of the 0.0.3 surface — see [Reserved and Deferred Syntax](reserved-and-deferred-syntax.md) | [Operators](../expressions/operators.md) |
 
-`&&`, `||`, unary `!`, and `%` are not DualJ 0.0.2 operators. The `!` token exists only as a result-alternative role marker. Chained increment forms (`i++++`, `++i++`) are closed, not backlog features. See [Limitations and Deferred Syntax](reserved-and-deferred-syntax.md).
+`&&`, `||`, unary `!`, and `%` are not DualJ 0.0.3 operators. The `!` token exists only as a result-alternative role marker. Chained increment forms (`i++++`, `++i++`) are closed, not backlog features. See [Limitations and Deferred Syntax](reserved-and-deferred-syntax.md).
 
 ## Built-in type spellings
 
-| Spelling | 0.0.2 role | Canonical reference |
+| Spelling | 0.0.3 role | Canonical reference |
 |---|---|---|
 | `Int64` | built-in Copy scalar type | [Built-in Types](../types/builtin-types.md) |
 | `Float64` | built-in Copy scalar type | [Built-in Types](../types/builtin-types.md) |
@@ -120,7 +120,7 @@ The eighteen lowercase keywords are globally reserved. `consuming` and `Unit` ar
 | `Irrational` | built-in exact Copy type; classification-domain member | [Exact Classification](../types/exact-classification.md) |
 | `TypeInfo` | built-in Copy typestate descriptor; produced only by `x.type()` | [Typestate Observation and Narrowing](../values/typestate-observation.md) |
 | `String` | built-in Move type | [String](../types/string.md) |
-| `VectorFloat64` | built-in Move type; no ordinary 0.0.2 source value constructor/literal | [Built-in Types](../types/builtin-types.md) |
+| `VectorFloat64` | built-in Move type; no ordinary 0.0.3 source value constructor/literal | [Built-in Types](../types/builtin-types.md) |
 | `Unit` | special flow/result type; not an ordinary bindable value type | [Built-in Types](../types/builtin-types.md) |
 
 `Unclarified` is not a type spelling: it is an `istype(...)` pattern family only. See [Typestate Observation and Narrowing](../values/typestate-observation.md).
@@ -139,7 +139,7 @@ User-declared `struct` names are nominal type spellings. See [Structs](../types/
 | `if cond ... [elseif cond ...] [else ...] end` | Defined | [Conditional Statements](../statements/conditional-statements.md) |
 | `while cond ... end` | Defined | [Iteration Statements](../statements/iteration-statements.md) |
 | `while init; cond ... end` | Defined | [Iteration Statements](../statements/iteration-statements.md) |
-| `for x in expr ... end` | Not-0.0.2 semantics | [Iteration Statements](../statements/iteration-statements.md) / [Limitations and Deferred Syntax](reserved-and-deferred-syntax.md) |
+| `for x in expr ... end` | Not-0.0.3 semantics | [Iteration Statements](../statements/iteration-statements.md) / [Limitations and Deferred Syntax](reserved-and-deferred-syntax.md) |
 | `break` | Defined inside a loop | [Iteration Statements](../statements/iteration-statements.md) |
 | `continue` | Defined inside a loop | [Iteration Statements](../statements/iteration-statements.md) |
 | `return expr` | Defined subject to the established function-result rules | [Return Statements](../statements/return-statements.md) |
@@ -173,7 +173,7 @@ User-declared `struct` names are nominal type spellings. See [Structs](../types/
 | `$"...{expr}..."` | Defined interpolated String | [String](../types/string.md) |
 | `x.type()` | Defined typestate observation over a persistent classification binding; produces `TypeInfo` | [Typestate Observation and Narrowing](../values/typestate-observation.md) |
 | `x.istype(P)` | Defined static type-pattern predicate over a persistent classification binding; produces `Bool` | [Typestate Observation and Narrowing](../values/typestate-observation.md) |
-| quantity occurrence | Defined or Not-0.0.2 depending on suffix form | [Quantity Symbols](../expressions/quantity-symbols.md) |
+| quantity occurrence | Defined or Not-0.0.3 depending on suffix form | [Quantity Symbols](../expressions/quantity-symbols.md) |
 
 ## Reverse lookup for common questions
 

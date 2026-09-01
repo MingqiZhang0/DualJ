@@ -1,12 +1,12 @@
 ---
 title: Grammar Summary
-applies_to: "0.0.2"
+applies_to: "0.0.3"
 document_kind: language-reference-grammar
 ---
 
 # Grammar Summary
 
-Applies to: **DualJ 0.0.2**
+Applies to: **DualJ 0.0.3**
 
 This is a compact descriptive grammar summary. Semantic validity is defined by the referenced pages; parser recognition alone is not a validity certificate.
 
@@ -20,7 +20,7 @@ statement            := function-declaration
                        | result-handling-statement
                        | classification-handling-statement
                        | discard-statement
-                       | for-statement              # semantics Not-0.0.2
+                       | for-statement              # semantics Not-0.0.3
                        | while-statement
                        | break-statement
                        | continue-statement
@@ -46,7 +46,7 @@ parameter-name       := identifier | quantity-variable
 struct-declaration   := "struct" type-name separator field-line* "end"
 field-line           := type field-name ("," field-name)* separator
                          # one TypeExpr per line; field order preserved;
-                         # field initializers are not a 0.0.2 form
+                         # field initializers are not a 0.0.3 form
 
 if-statement         := "if" expression separator body
                          ("elseif" expression separator body)*
@@ -60,7 +60,7 @@ while-header-init    := assignment | variable-declaration
                          # appear in a header
 
 for-statement        := "for" name "in" expression separator body "end"
-                         # grammar-recognized; usable semantics Not-0.0.2
+                         # grammar-recognized; usable semantics Not-0.0.3
 
 return-statement     := "return" expression?
 
@@ -85,10 +85,14 @@ exact-class-declaration := "Rational" "?" "Irrational" declarator ("," declarato
                          # dedicated contextual declaration form;
                          # canonicalizes to the declared domain
                          # {Rational, Irrational}; NOT a general TypeExpr
-assignment           := identifier "=" expression
-                         # quantity-variable declaration/parameter/read forms
-                         # are documented separately; this summary does not
-                         # infer additional quantity assignment semantics.
+assignment           := assignment-target "=" expression
+assignment-target    := identifier | quantity-variable
+                         # the parser also grammar-recognizes quantity
+                         # element/iteration references here, but their
+                         # semantics are Not-0.0.3 (see the limitations
+                         # appendix); quantity-variable
+                         # declaration/parameter/read forms are documented
+                         # separately.
 
 compound-assignment  := compound-target compound-op expression
 compound-op          := "+=" | "-=" | "*=" | "/="
@@ -133,8 +137,8 @@ primary              := integer-literal
 interpolated-string  := "$\"" (string-segment | "{" expression "}")* "\""
 
 quantity-occurrence  := quantity-variable
-                       | quantity-element-reference     # Not-0.0.2 semantics
-                       | quantity-iteration-reference   # Not-0.0.2 semantics
+                       | quantity-element-reference     # Not-0.0.3 semantics
+                       | quantity-iteration-reference   # Not-0.0.3 semantics
 quantity-variable    := "\\cmd" | "\\cmd_{d}"
 
 call                 := name "(" argument-list? ")"
@@ -149,7 +153,7 @@ field-clause-list    := field-clause ("," field-clause)*
 field-clause         := name "=" expression
 
 binary-op            := "+" | "-" | "*" | "/" | "<" | "<=" | ">" | ">=" | "==" | "!=" | "\\"
-                         # "\\" has no authorized 0.0.2 operator semantics
+                         # "\\" has no authorized 0.0.3 operator semantics
 ```
 
 The pre-0.0.1 colon-typed declaration spelling (`name : Type` in statement, parameter, or struct-field position) is removed source and reports a dedicated invalid-syntax diagnostic; it appears in no production above.

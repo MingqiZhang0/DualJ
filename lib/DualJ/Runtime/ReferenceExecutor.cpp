@@ -1007,6 +1007,16 @@ public:
                            const semantics::TypeSemantics &semantics) {
     if (!slot.present())
       return;
+    if (slot.state == ReferenceRuntimeSlot::State::PresentBorrowed) {
+      // Rebinding a borrowed binding (a CallerRetains parameter): this
+      // frame never owned the value and never established a cleanup duty
+      // for it, so there is nothing to retire -- the BorrowedSlot pin
+      // simply ends and the caller keeps its ownership exactly once.
+      endBorrow(slot.value, RuntimeValueBorrowPinKind::BorrowedSlot);
+      slot.state = ReferenceRuntimeSlot::State::Empty;
+      slot.value = RuntimeValueInstanceId{0};
+      return;
+    }
     if (semantics.requiresCleanup) {
       const auto error = ledger_.retire(slot.value, slotIndex);
       if (error.has_value())

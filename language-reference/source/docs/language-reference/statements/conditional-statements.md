@@ -1,13 +1,13 @@
 ---
 title: Conditional Statements
-applies_to: "0.0.2"
+applies_to: "0.0.3"
 document_kind: language-reference
 surface_ids: [L23]
 ---
 
 # Conditional Statements
 
-Applies to: **DualJ 0.0.2**
+Applies to: **DualJ 0.0.3**
 
 ## Syntax
 

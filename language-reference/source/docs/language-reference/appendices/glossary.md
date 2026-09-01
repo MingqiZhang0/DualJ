@@ -1,12 +1,12 @@
 ---
 title: Glossary
-applies_to: "0.0.2"
+applies_to: "0.0.3"
 document_kind: language-reference-glossary
 ---
 
 # Glossary
 
-Applies to: **DualJ 0.0.2**
+Applies to: **DualJ 0.0.3**
 
 The glossary gives short programmer-facing definitions. A linked canonical reference page owns the full rule; glossary text does not create a second specification.
 
@@ -14,7 +14,7 @@ The glossary gives short programmer-facing definitions. A linked canonical refer
 
 ### Analysis unavailable
 
-A state in which the current semantic analysis cannot establish the required 0.0.2 semantics for a recognized form. It is distinct from **Invalid**: unavailable analysis does not certify a valid program. The stock tool reports this state separately from source-invalidity. See [Status and Scope](../foundations/status-and-scope.md).
+A state in which the current semantic analysis cannot establish the required 0.0.3 semantics for a recognized form. It is distinct from **Invalid**: unavailable analysis does not certify a valid program. The stock tool reports this state separately from source-invalidity. See [Status and Scope](../foundations/status-and-scope.md).
 
 ### approx
 
@@ -22,7 +22,7 @@ The compiler-owned approximation intrinsics `approx.float32(x)` and `approx.floa
 
 ### Argument
 
-An expression supplied to a function call. Function arguments are evaluated left-to-right in DualJ 0.0.2. See [Functions and Calls](../functions/functions-and-calls.md) and [Parameters and `consuming`](../functions/parameters-and-consuming.md).
+An expression supplied to a function call. Function arguments are evaluated left-to-right in DualJ 0.0.3. See [Functions and Calls](../functions/functions-and-calls.md) and [Parameters and `consuming`](../functions/parameters-and-consuming.md).
 
 ## B
 
@@ -76,7 +76,7 @@ The permanent classification metadata of a persistent exact-classification bindi
 
 ### Defined
 
-A language-status label meaning the source form or semantic rule is part of DualJ 0.0.2. Defined does not imply that every type/variant is executable by the 0.0.2 Reference Engine. See [Status and Scope](../foundations/status-and-scope.md).
+A language-status label meaning the source form or semantic rule is part of DualJ 0.0.3. Defined does not imply that every type/variant is executable by the 0.0.3 Reference Engine. See [Status and Scope](../foundations/status-and-scope.md).
 
 ### Discard
 
@@ -84,7 +84,7 @@ A statement form that intentionally ignores an authorized produced result. DualJ
 
 ### Discardability
 
-The semantic property governing whether an explicitly produced result may be discarded. In 0.0.2, explicit discard is deliberately narrower than “any value can be ignored.” See [Discard Statements](../statements/discard-statements.md).
+The semantic property governing whether an explicitly produced result may be discarded. In 0.0.3, explicit discard is deliberately narrower than “any value can be ignored.” See [Discard Statements](../statements/discard-statements.md).
 
 ## E
 
@@ -94,7 +94,7 @@ The state of a persistent classification binding whose slot holds no runtime val
 
 ### Entry
 
-The callable selected by an execution product to start a program. In DualJ 0.0.2, `main` is an ordinary language-level function name; default root-`main` selection and entry eligibility belong to the Tool Reference. See [`dualj` CLI](../../tool-reference/dualj-cli.md).
+The callable selected by an execution product to start a program. In DualJ 0.0.3, `main` is an ordinary language-level function name; default root-`main` selection and entry eligibility belong to the Tool Reference. See [`dualj` CLI](../../tool-reference/dualj-cli.md).
 
 ### Exact classification
 
@@ -102,7 +102,7 @@ The exact numeric discipline over the `Rational` and `Irrational` classes: exact
 
 ### Executable
 
-A Reference Engine capability label meaning that semantically valid uses of the described surface can be executed by the DualJ 0.0.2 Reference Engine. It is not a synonym for “valid DualJ.” See [Status and Scope](../foundations/status-and-scope.md).
+A Reference Engine capability label meaning that semantically valid uses of the described surface can be executed by the DualJ 0.0.3 Reference Engine. It is not a synonym for “valid DualJ.” See [Status and Scope](../foundations/status-and-scope.md).
 
 ### Explicit return
 
@@ -112,7 +112,7 @@ A `return expression` or bare `return` statement that exits a function directly,
 
 ### Field
 
-A named component declared by a Struct type. A field is not a binding: it has no independent declaration, assignment authority, or typestate. Field access in 0.0.2 is binding-rooted, and Move-typed field MoveOut is not defined. See [Structs](../types/structs.md).
+A named component declared by a Struct type. A field is not a binding: it has no independent declaration, assignment authority, or typestate. Field access in 0.0.3 is binding-rooted, and Move-typed field MoveOut is not defined. See [Structs](../types/structs.md).
 
 ### Field access
 
@@ -150,11 +150,11 @@ A String-producing expression of the form `$"...{expression}..."` whose holes ar
 
 ### Invalid
 
-A language-status label meaning the source violates an established DualJ 0.0.2 semantic rule. Invalid is distinct from Not-0.0.2 or analysis-unavailable forms. See [Status and Scope](../foundations/status-and-scope.md).
+A language-status label meaning the source violates an established DualJ 0.0.3 semantic rule. Invalid is distinct from Not-0.0.3 or analysis-unavailable forms. See [Status and Scope](../foundations/status-and-scope.md).
 
 ### Int64
 
-The built-in Copy integer type produced by integer literals. Some syntactically valid integer literal digit strings are outside the 0.0.2 Reference Engine decode range. See [Built-in Types](../types/builtin-types.md) and [Literals](../types/literals.md).
+The built-in Copy integer type produced by integer literals. Some syntactically valid integer literal digit strings are outside the 0.0.3 Reference Engine decode range. See [Built-in Types](../types/builtin-types.md) and [Literals](../types/literals.md).
 
 ### Irrational
 
@@ -172,7 +172,7 @@ A source region that governs name visibility and the lifetime of bindings declar
 
 ### Literal
 
-A source form that directly denotes a value or Unit outcome. DualJ 0.0.2 has integer, floating-point, Bool, String, and Unit literal families. See [Literals](../types/literals.md).
+A source form that directly denotes a value or Unit outcome. DualJ 0.0.3 has integer, floating-point, Bool, String, and Unit literal families. See [Literals](../types/literals.md).
 
 ## M
 
@@ -198,13 +198,13 @@ Flow-sensitive refinement of the compiler's knowledge about a classification bin
 
 A user-declared Struct type whose identity comes from its declaration, rather than only from its field shape. See [Structs](../types/structs.md).
 
-### Not-0.0.2
+### Not-0.0.3
 
-A language-status label for a source-visible or grammar-recognized form whose semantics are not part of DualJ 0.0.2. Parser recognition alone does not make a form a usable language feature. See [Status and Scope](../foundations/status-and-scope.md) and [Limitations and Deferred Syntax](reserved-and-deferred-syntax.md).
+A language-status label for a source-visible or grammar-recognized form whose semantics are not part of DualJ 0.0.3. Parser recognition alone does not make a form a usable language feature. See [Status and Scope](../foundations/status-and-scope.md) and [Limitations and Deferred Syntax](reserved-and-deferred-syntax.md).
 
 ### NotExec
 
-A Reference Engine capability label meaning that a program or operation may be valid DualJ while the 0.0.2 Reference Engine cannot execute the relevant surface. See [Status and Scope](../foundations/status-and-scope.md).
+A Reference Engine capability label meaning that a program or operation may be valid DualJ while the 0.0.3 Reference Engine cannot execute the relevant surface. See [Status and Scope](../foundations/status-and-scope.md).
 
 ## O
 
@@ -224,13 +224,13 @@ A change of ownership/authority over the same value instance, such as Move assig
 
 ### Parameter
 
-A named function-boundary slot declared in a function header. Parameters require an established type for a valid 0.0.2 function contract. See [Functions and Calls](../functions/functions-and-calls.md).
+A named function-boundary slot declared in a function header. Parameters require an established type for a valid 0.0.3 function contract. See [Functions and Calls](../functions/functions-and-calls.md).
 
 ## Q
 
 ### Quantity symbol
 
-A catalog-backed source name introduced by a double-backslash command spelling such as `\\alpha`. Variable forms are Defined in 0.0.2; element/iteration suffix forms are grammar-recognized but Not-0.0.2. See [Quantity Symbols](../expressions/quantity-symbols.md).
+A catalog-backed source name introduced by a double-backslash command spelling such as `\\alpha`. Variable forms are Defined in 0.0.3; element/iteration suffix forms are grammar-recognized but Not-0.0.3. See [Quantity Symbols](../expressions/quantity-symbols.md).
 
 ## R
 
@@ -240,7 +240,7 @@ The built-in exact Copy type of exact rational values, produced by `sqrt` of a p
 
 ### Reference Engine
 
-The execution engine used by the DualJ 0.0.2 toolchain to run the subset of valid DualJ that it can execute. Reference Engine capability is a separate dimension from language validity. See [Status and Scope](../foundations/status-and-scope.md).
+The execution engine used by the DualJ 0.0.3 toolchain to run the subset of valid DualJ that it can execute. Reference Engine capability is a separate dimension from language validity. See [Status and Scope](../foundations/status-and-scope.md).
 
 ### Reinitialization
 
@@ -266,11 +266,11 @@ Declaration of an inner-scope binding whose name matches a binding in an outer s
 
 ### Standard Environment
 
-Canonical source-visible host-adjacent facilities that are not language grammar. DualJ 0.0.2 provides the compiler-owned `print`/`println` output intrinsics. See [Standard Environment](../../standard-environment/README.md).
+Canonical source-visible host-adjacent facilities that are not language grammar. DualJ 0.0.3 provides the compiler-owned `print`/`println` output intrinsics. See [Standard Environment](../../standard-environment/README.md).
 
 ### String
 
-The built-in immutable UTF-8 Move type produced by String literals and interpolated Strings. DualJ 0.0.2 defines ownership movement, borrowing, and interpolation for String but no String binary operators. See [String](../types/string.md).
+The built-in immutable UTF-8 Move type produced by String literals and interpolated Strings. DualJ 0.0.3 defines ownership movement, borrowing, and interpolation for String but no String binary operators. See [String](../types/string.md).
 
 ### Struct
 
@@ -288,7 +288,7 @@ Documentation for the `dualj` command-line product behavior, including `check`, 
 
 ### TypeInfo
 
-The immutable, Copy, compiler-created descriptor value produced by `x.type()`, presenting the currently observed typestate (`Rational`, `Irrational`, or `Unclarified<...>`). DualJ 0.0.2 defines no user construction, equality, dispatch, or conversion for it. See [Typestate Observation and Narrowing](../values/typestate-observation.md).
+The immutable, Copy, compiler-created descriptor value produced by `x.type()`, presenting the currently observed typestate (`Rational`, `Irrational`, or `Unclarified<...>`). DualJ 0.0.3 defines no user construction, equality, dispatch, or conversion for it. See [Typestate Observation and Narrowing](../values/typestate-observation.md).
 
 ### Typestate observation
 
@@ -302,7 +302,7 @@ The observation-family name for the Empty typestate of a classification binding,
 
 ### Unit
 
-The special flow/result type represented by `()`. In DualJ 0.0.2 it is not an ordinary bindable value type. See [Built-in Types](../types/builtin-types.md) and [Literals](../types/literals.md).
+The special flow/result type represented by `()`. In DualJ 0.0.3 it is not an ordinary bindable value type. See [Built-in Types](../types/builtin-types.md) and [Literals](../types/literals.md).
 
 ### Uninitialized binding
 
@@ -320,7 +320,7 @@ The semantic identity tracked across ownership movement. Move preserves the same
 
 ### VectorFloat64
 
-A built-in Move type present in the 0.0.2 type system. Ordinary 0.0.2 source provides no literal or constructor that directly produces a VectorFloat64 value. See [Built-in Types](../types/builtin-types.md).
+A built-in Move type present in the 0.0.3 type system. Ordinary 0.0.3 source provides no literal or constructor that directly produces a VectorFloat64 value. See [Built-in Types](../types/builtin-types.md).
 
 ## See also
 

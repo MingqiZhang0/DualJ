@@ -12,8 +12,8 @@ DOCS = os.path.join(ROOT, "source", "docs")
 
 CASES = [
     (
-        "Applies to: **DualJ 0.0.1**",
-        'Applies to: <strong>DualJ 0.0.1</strong>',
+        "Applies to: **DualJ 0.0.3**",
+        'Applies to: <strong>DualJ 0.0.3</strong>',
     ),
     (
         "The semantics of `.duj` source.",

@@ -1,15 +1,15 @@
 ---
 title: Literals
-applies_to: "0.0.2"
+applies_to: "0.0.3"
 document_kind: language-reference
 surface_ids: [L6, L7, L8, L9, L10]
 ---
 
 # Literals
 
-Applies to: **DualJ 0.0.2**
+Applies to: **DualJ 0.0.3**
 
-DualJ 0.0.2 has five literal families.
+DualJ 0.0.3 has five literal families.
 
 | Literal family | Example | Semantic type |
 |---|---|---|
@@ -21,7 +21,7 @@ DualJ 0.0.2 has five literal families.
 
 ## Integer literals
 
-A decimal digit sequence (with optional `_` separators between digits) has `Int64` type at the language-analysis level. The 0.0.2 Reference Engine requires the value to fit its Int64 runtime representation; an out-of-range integer can therefore be valid DualJ but **NotExec**.
+A decimal digit sequence (with optional `_` separators between digits) has `Int64` type at the language-analysis level. The 0.0.3 Reference Engine requires the value to fit its Int64 runtime representation; an out-of-range integer can therefore be valid DualJ but **NotExec**.
 
 ## Floating-point literals
 
@@ -41,4 +41,4 @@ Each String literal evaluation produces a fresh String value instance. String is
 
 ## Unit literal
 
-`()` produces the Unit flow value. Unit is not a normal storable binding value in 0.0.2; for example, a variable of type `Unit` is not supported.
+`()` produces the Unit flow value. Unit is not a normal storable binding value in 0.0.3; for example, a variable of type `Unit` is not supported.

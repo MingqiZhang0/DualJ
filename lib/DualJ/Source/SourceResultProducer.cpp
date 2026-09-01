@@ -5648,8 +5648,13 @@ private:
                               node.text == "*" || node.text == "/";
       // String v0 has NO operators: comparison/concatenation fail closed
       // through the ordinary operand-type authority (the flow layer
-      // carries the authoritative Invalid verdict).
-      if (mvm != MvmTypeKind::String) {
+      // carries the authoritative Invalid verdict). Float32 and TypeInfo
+      // likewise have no comparison authority in 0.0.3 (the DLR operator
+      // matrix authorizes comparisons only for Int64, Float64, Bool,
+      // VectorFloat64, and nominal Struct); excluding them here drops
+      // their comparisons into the same InvalidOperandType rejection.
+      if (mvm != MvmTypeKind::String && mvm != MvmTypeKind::Float32 &&
+          mvm != MvmTypeKind::TypeInfo) {
         if (comparison)
           type = FunctionResultValueType::mvm(MvmTypeKind::Bool);
         else if (arithmetic &&

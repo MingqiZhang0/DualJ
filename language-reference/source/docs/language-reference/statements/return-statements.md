@@ -1,13 +1,13 @@
 ---
 title: Return Statements
-applies_to: "0.0.2"
+applies_to: "0.0.3"
 document_kind: language-reference
 surface_ids: [L20]
 ---
 
 # Return Statements
 
-Applies to: **DualJ 0.0.2**
+Applies to: **DualJ 0.0.3**
 
 ## Syntax
 
@@ -28,7 +28,7 @@ Statements after an unconditional return can be unreachable without becoming syn
 
 ## Interaction with discard
 
-One function frame cannot mix explicit `return` and explicit `discard` forms under the 0.0.2 result-production rules.
+One function frame cannot mix explicit `return` and explicit `discard` forms under the 0.0.3 result-production rules.
 
 ## Loop-body caution
 

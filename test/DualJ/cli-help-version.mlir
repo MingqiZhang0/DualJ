@@ -52,9 +52,9 @@
 // CHECK-HELP: 11  source file could not be created{{$}}
 // The exact three-line version block, in order, whole lines, with
 // exact whitespace (the two spaces before "Mingqi" are required).
-// CHECK-VERSION: dualj 0.0.2{{$}}
+// CHECK-VERSION: dualj 0.0.3{{$}}
 // CHECK-VERSION: Internal development release. Features, behavior, and interfaces are subject to change.{{$}}
-// CHECK-VERSION: 2026.08.25  Mingqi Zhang{{$}}
+// CHECK-VERSION: 2026.09.01  Mingqi Zhang{{$}}
 // CHECK-WELCOME: Welcome to DualJ.{{$}}
 // CHECK-WELCOME-EMPTY:
 // CHECK-WELCOME-NEXT: DualJ is an experimental programming language for scientific and systems programming,{{$}}
