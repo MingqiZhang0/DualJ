@@ -29,7 +29,7 @@ dualj 0.0.3
 Internal development release. Features, behavior, and interfaces are subject to change.
 2026.09.01  Mingqi Zhang
 $ dualj --where
-/home/mingqi-zhang/dev/projects/DualJ/build-release-f73i1/bin/dualj
+<REPO_ROOT>/build-release-f73i1/bin/dualj
 ```
 
 Release date: **2026.09.01**. Version: **0.0.3**.
